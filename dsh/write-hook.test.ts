@@ -25,6 +25,7 @@ import { resolveTarget } from "../src/fs-write.js";
 import { canonDigest, initHasher } from "../src/hashline/hash-identity.js";
 import { createSessionHandle } from "../src/served-session/index.js";
 import type { FileIO } from "./contracts.js";
+import { createLocalFileIO } from "./fs.js";
 import {
   AUTO_READ_HEADING,
   createWriteHooks,
@@ -323,7 +324,9 @@ describe("default dependency set over a real file", () => {
     await writeFile(path, "alpha\nbeta\n", "utf-8");
     const sessionKey = "session-write-hook";
     const warnings: string[] = [];
-    const hooks = createWriteHooks(defaultWriteHookDeps((message) => warnings.push(message)));
+    const hooks = createWriteHooks(
+      defaultWriteHookDeps((message) => warnings.push(message), createLocalFileIO()),
+    );
 
     const decision = await hooks.postExecute(
       fakeExec({

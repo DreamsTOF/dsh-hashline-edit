@@ -35,7 +35,10 @@
     "flow": ["read", "edit anchor F2hf", "undo_last_edit after session resume"],
     "sha256Before": "9AED7D04410BE0AEE21B86570884FC6662A5CAEAD66EBB9BF1AB3B30FF4F14CA",
     "sha256After": "9AED7D04410BE0AEE21B86570884FC6662A5CAEAD66EBB9BF1AB3B30FF4F14CA",
-    "evidence": ["D:\\dsh-pulgn\\.tmp\\hashline-smoke\\run3.jsonl", "D:\\dsh-pulgn\\.tmp\\hashline-smoke\\run4.jsonl"]
+    "evidence": [
+      "D:\\dsh-pulgn\\.tmp\\hashline-smoke\\run3.jsonl",
+      "D:\\dsh-pulgn\\.tmp\\hashline-smoke\\run4.jsonl"
+    ]
   },
   "checks": {
     "typecheck": "pass",

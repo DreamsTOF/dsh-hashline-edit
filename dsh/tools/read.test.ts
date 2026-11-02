@@ -434,22 +434,32 @@ describe("dsh read tool — verbatim mode", () => {
   });
 });
 
-describe("dsh read tool — encoding override", () => {
-  it("reopens a UTF-16LE file only when the encoding is named", async () => {
+describe("dsh read tool — encoding governance", () => {
+  it("detects a UTF-16LE BOM and decodes it without an encoding hint", async () => {
     const dir = await tempDir();
-    // WHY utf16le rather than a legacy codec: Node can encode this one without a
-    // new dependency, and the loader itself classifies the BOM as binary.
     await writeFile(join(dir, "utf16.txt"), Buffer.from("\uFEFFalpha\nbeta\n", "utf16le"));
     const { exec } = makeExec(dir);
 
-    await expect(tool.execute({ path: "utf16.txt" }, exec)).rejects.toSatisfy(
-      (error: unknown) => codeOf(error) === "E_UNSUPPORTED_FILE",
+    const decoded = (await tool.execute({ path: "utf16.txt" }, exec)) as { text: string };
+    expect(anchorRows(decoded.text).map((row) => row.content)).toEqual(["alpha", "beta"]);
+  });
+
+  it("refuses a legacy code page without a hint and decodes it when named", async () => {
+    const dir = await tempDir();
+    // GBK bytes for "你好\n": not valid UTF-8, so governance refuses without a hint.
+    await writeFile(join(dir, "gbk.txt"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));
+    const { exec } = makeExec(dir);
+
+    await expect(tool.execute({ path: "gbk.txt" }, exec)).rejects.toSatisfy(
+      (error: unknown) =>
+        codeOf(error) === "E_UNSUPPORTED_FILE" &&
+        String((error as Error).message).includes("top guesses: gbk"),
     );
 
-    const decoded = (await tool.execute({ path: "utf16.txt", encoding: "UTF-16LE" }, exec)) as {
+    const decoded = (await tool.execute({ path: "gbk.txt", encoding: "gbk" }, exec)) as {
       text: string;
     };
-    expect(anchorRows(decoded.text).map((row) => row.content)).toEqual(["alpha", "beta"]);
+    expect(anchorRows(decoded.text).map((row) => row.content)).toEqual(["你好"]);
   });
 
   it("refuses an unknown encoding with the payload vocabulary", async () => {

@@ -52,8 +52,20 @@ import {
   trackServedWriteRefusal,
 } from "../src/served-session/serve-render.js";
 import { snapshotHashFor, upsertSnapshotsFor } from "../src/snapshot-store/index.js";
+import { SERVED_MAX_LINES } from "../src/constants.js";
 import { splitLines } from "../src/utils.js";
 import type { FileIO } from "./contracts.js";
+import {
+  DEFAULT_ENCODING_CONFIG,
+  decodeForOpen,
+  encodeForSave,
+  encodingStateFor,
+  lossyDegradeWarning,
+  recordEncodingState,
+  stateFromDecode,
+  versionOfStat,
+  type EncodingState,
+} from "./encoding.js";
 
 /** The heading the post-write auto-read appends to the write result. */
 export const AUTO_READ_HEADING = "--- Auto-read (hashline anchors) ---";
@@ -66,6 +78,15 @@ export interface ServedSnapshot {
   readonly canonDigests: readonly (string | null)[];
 }
 
+/** A write's captured encoding state: the restore target taken before the tool wrote. */
+export interface CapturedEncodingState {
+  readonly absolutePath: string;
+  readonly state: EncodingState;
+}
+
+/** Bound on pending per-call captures; a write whose post hook never runs must not leak. */
+const MAX_PENDING_ENCODING_WRITES = 64;
+
 /** Everything the hook needs from the host, injectable for tests. */
 export interface WriteHookDeps {
   /** Resolve a model-supplied path against the session cwd; must match the read/edit path keys. */
@@ -74,6 +95,27 @@ export interface WriteHookDeps {
   loadServedState(sessionKey: string, absolutePath: string): Promise<ServedSnapshot>;
   /** Read + serve the just-written file, returning the model-facing anchored text. */
   autoRead(rawPath: string, cwd: string, sessionKey: string, signal?: AbortSignal): Promise<string>;
+  /**
+   * Optional pre-write capture of the encoding state this write must restore.
+   * WHY before the write: the write changes the file version the state is gated
+   * on, so a capture taken afterwards could never match what the read recorded.
+   */
+  captureEncodingState?(
+    rawPath: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<CapturedEncodingState | undefined>;
+  /**
+   * Optional host step between the committed write and the auto-read: re-encode
+   * the built-in tool's UTF-8 bytes to the captured encoding. Returns a
+   * model-facing warning when the bytes had to stay UTF-8.
+   */
+  finalizeWrite?(
+    captured: CapturedEncodingState | undefined,
+    rawPath: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
   /** Host diagnostic sink; the hook must never throw through this. */
   warn(message: string): void;
 }
@@ -190,6 +232,20 @@ async function servedHashEchoReason(
  * `agentCtx.on` binding over them.
  */
 export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
+  // WHY: keyed by call id — the encoding a write must restore is captured before
+  // WHY: the tool writes, and it is consumed by that call's post-execute listener.
+  const capturedByCall = new Map<string, CapturedEncodingState>();
+  function rememberCapture(callId: string, captured: CapturedEncodingState | undefined): void {
+    if (captured === undefined) return;
+    capturedByCall.delete(callId);
+    capturedByCall.set(callId, captured);
+    while (capturedByCall.size > MAX_PENDING_ENCODING_WRITES) {
+      for (const oldest of capturedByCall.keys()) {
+        capturedByCall.delete(oldest);
+        break;
+      }
+    }
+  }
   return {
     async preExecute(exec, next) {
       if (exec.name !== "write") return next();
@@ -206,7 +262,10 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
           sessionKey,
           exec.signal,
         );
-        return reason === undefined ? next() : { kind: "deny", reason };
+        if (reason !== undefined) return { kind: "deny", reason };
+        const captured = await deps.captureEncodingState?.(request.rawPath, cwd, exec.signal);
+        rememberCapture(exec.callId, captured);
+        return next();
       } catch (error) {
         if (exec.signal.aborted) throw error;
         deps.warn(`pre-write hash-echo guard failed open: ${errorMessage(error)}`);
@@ -215,6 +274,8 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
     },
 
     async postExecute(exec, result, next) {
+      const captured = capturedByCall.get(exec.callId);
+      capturedByCall.delete(exec.callId);
       const decision = await next();
       if (exec.name !== "write" || result.isError || decision.kind !== "accept") return decision;
       // WHY: a custom value projection has no content channel to extend; leave it exactly as the tool produced it rather than replacing its value.
@@ -224,11 +285,20 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
       const { cwd, sessionKey } = execContext(exec);
       if (sessionKey === undefined) return decision;
       try {
+        const finalizedWarning = await deps.finalizeWrite?.(
+          captured,
+          request.rawPath,
+          cwd,
+          exec.signal,
+        );
         const text = await deps.autoRead(request.rawPath, cwd, sessionKey, exec.signal);
         return {
           kind: "accept",
           content: [
             ...(decision.content ?? result.content),
+            ...(finalizedWarning === undefined
+              ? []
+              : [{ type: "text" as const, text: finalizedWarning }]),
             { type: "text", text: `\n\n${AUTO_READ_HEADING}\n${text}` },
           ],
         };
@@ -242,19 +312,84 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
 }
 
 /**
- * The production auto-read: read and serve the whole written file through the
- * same core admission the `read` tool uses, materialize its snapshot and served
- * leases in ONE transaction (the read path's contract — a lease must never
- * outlive a missing snapshot), record the served mirror, and return the
- * rendered preview. A truncated admission serves only what it showed.
+ * Capture the encoding this file was read in, before the write changes its
+ * version. WHY not re-resolve in the post hook: the state is version-gated, and
+ * the committed write always moves the version past what the read recorded.
+ */
+async function captureEncodingStateForWrite(
+  io: FileIO,
+  rawPath: string,
+  cwd: string,
+  signal: AbortSignal | undefined,
+): Promise<CapturedEncodingState | undefined> {
+  const absolutePath = await resolveTarget(toCwd(rawPath, cwd));
+  const state = encodingStateFor(absolutePath, versionOfStat(await io.stat(absolutePath, signal)));
+  if (state === undefined || (state.encoding === "utf8" && !state.hasBOM)) return undefined;
+  return { absolutePath, state };
+}
+
+/**
+ * Re-encode a completed built-in `write` to the encoding this file was read in.
+ *
+ * WHY this step exists: dsh's built-in write only speaks UTF-8, so a UTF-16 or
+ * legacy code-page file would silently change encoding on a whole-file write.
+ * The recorded state is inverted over the written text here; a legacy code page
+ * that cannot represent the new text stays UTF-8 and returns a model-facing
+ * warning, so the degradation is never silent.
+ */
+async function finalizeWrittenEncoding(
+  io: FileIO,
+  captured: CapturedEncodingState,
+  _signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  const { absolutePath, state } = captured;
+  try {
+    const written = new TextDecoder("utf-8", { fatal: true }).decode(await io.read(absolutePath));
+    const saved = encodeForSave(written, state);
+    await io.write(absolutePath, saved.bytes);
+    recordEncodingState(absolutePath, {
+      ...saved.state,
+      version: versionOfStat(await io.stat(absolutePath).catch(() => undefined)),
+    });
+    return saved.degraded ? lossyDegradeWarning(state) : undefined;
+  } catch {
+    return (
+      `Warning: the file stays UTF-8 because restoring the recorded ${state.encoding} encoding ` +
+      "failed. Re-read the file before the next edit."
+    );
+  }
+}
+
+/**
+ * The production auto-read: decode the written bytes through the host encoding
+ * governance, render + record the same served page the `read` tool does, and
+ * return the model-facing preview. Materializing the snapshot and the served
+ * leases in ONE transaction is the read path's contract — a lease must never
+ * outlive a missing snapshot.
  */
 async function defaultAutoRead(
+  io: FileIO,
   rawPath: string,
   cwd: string,
   sessionKey: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const prepared = await prepareFile(rawPath, cwd, signal === undefined ? {} : { signal });
+  const absolutePath = await resolveTarget(toCwd(rawPath, cwd));
+  // WHY: the recorded encoding is the hint — after a built-in write on a legacy
+  // WHY: or UTF-16 file the bytes are decoded through this same state, so the
+  // WHY: auto-read must not fall back to a bare UTF-8 admission.
+  const version = versionOfStat(await io.stat(absolutePath, signal).catch(() => undefined));
+  const recorded = encodingStateFor(absolutePath, version);
+  const decoded = decodeForOpen(await io.read(absolutePath, signal), DEFAULT_ENCODING_CONFIG, {
+    displayPath: rawPath,
+    ...(recorded === undefined ? {} : { encodingHint: recorded.encoding }),
+  });
+  const prepared = await prepareFile(rawPath, cwd, {
+    ...(signal === undefined ? {} : { signal }),
+    maxLines: SERVED_MAX_LINES,
+    noPersist: true,
+    preloadedFile: { kind: "text", text: decoded.text },
+  });
   if (prepared.kind !== "text") {
     throw new Error(`auto-read target is a ${prepared.kind}, not text`);
   }
@@ -287,13 +422,16 @@ async function defaultAutoRead(
     ...(isFullRead ? { fullReadHashes: fullHashes } : {}),
     isFullRead,
   });
+  // WHY: bind the recorded encoding to the version this auto-read observed, so
+  // WHY: the next save inverts exactly these bytes and a stale entry cannot steer it.
+  recordEncodingState(prepared.absolutePath, stateFromDecode(decoded, version));
   // WHY: the committed write is the clear boundary for the refusal tally; the pre-write guard must keep the count for a resubmission.
   clearServedRefusals(sessionKey, prepared.absolutePath);
   return prepared.preview;
 }
 
-/** The production dependency set: core served state, core read pipeline, local paths. */
-export function defaultWriteHookDeps(warn: (message: string) => void): WriteHookDeps {
+/** The production dependency set: the byte seam plus core served state, core read pipeline, local paths. */
+export function defaultWriteHookDeps(warn: (message: string) => void, io: FileIO): WriteHookDeps {
   return {
     async resolvePath(rawPath, cwd, signal) {
       signal?.throwIfAborted();
@@ -313,7 +451,15 @@ export function defaultWriteHookDeps(warn: (message: string) => void): WriteHook
       }
       return { served, canonDigests };
     },
-    autoRead: defaultAutoRead,
+    async captureEncodingState(rawPath, cwd, signal) {
+      return captureEncodingStateForWrite(io, rawPath, cwd, signal);
+    },
+    async finalizeWrite(captured, _rawPath, _cwd, signal) {
+      return captured === undefined ? undefined : finalizeWrittenEncoding(io, captured, signal);
+    },
+    autoRead(rawPath, cwd, sessionKey, signal) {
+      return defaultAutoRead(io, rawPath, cwd, sessionKey, signal);
+    },
     warn,
   };
 }
@@ -329,12 +475,12 @@ function warnVia(rootCtx: Context, message: string): void {
  * @param rootCtx - host context, used only for diagnostics.
  * @param agentCtx - the agent's scoped context; the listeners see only that
  *   agent's tool calls.
- * @param _io - the M1 file seam; retained for the fixed host signature, unused
- *   while the correct path is the core read/served pipeline (see module doc).
+ * @param io - the host byte seam: the auto-read decodes through it and the
+ *   post-write step inverts the recorded encoding with it.
  * @returns the exact disposer that unregisters both listeners.
  */
-export function registerWriteHook(rootCtx: Context, agentCtx: Context, _io: FileIO): () => void {
-  const hooks = createWriteHooks(defaultWriteHookDeps((message) => warnVia(rootCtx, message)));
+export function registerWriteHook(rootCtx: Context, agentCtx: Context, io: FileIO): () => void {
+  const hooks = createWriteHooks(defaultWriteHookDeps((message) => warnVia(rootCtx, message), io));
   const disposeGuard = agentCtx.on("tools/pre-execute", (exec, next) =>
     hooks.preExecute(exec, next),
   );

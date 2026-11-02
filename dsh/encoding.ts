@@ -117,6 +117,13 @@ export interface DecodeOptions {
 export interface SaveResult {
   readonly bytes: Uint8Array;
   readonly state: EncodingState;
+  /**
+   * True when a legacy code page could not represent the edited text and the
+   * bytes were written as UTF-8 instead. Callers must surface this on the
+   * model-facing channel; a silent degradation is data loss the model cannot
+   * see.
+   */
+  readonly degraded: boolean;
 }
 
 /** Caller-supplied save overrides. */
@@ -456,9 +463,13 @@ function concatBytes(prefix: Uint8Array, payload: Uint8Array): Uint8Array {
   return bytes;
 }
 
-function utf8Save(text: string, lineEnding: LineEnding): SaveResult {
+function utf8Save(text: string, lineEnding: LineEnding, degraded: boolean): SaveResult {
   const bytes = new TextEncoder().encode(text);
-  return { bytes, state: { encoding: "utf8", hasBOM: false, lineEnding, version: undefined } };
+  return {
+    bytes,
+    state: { encoding: "utf8", hasBOM: false, lineEnding, version: undefined },
+    degraded,
+  };
 }
 
 /**
@@ -495,13 +506,37 @@ export function encodeForSave(
         message: `Cannot encode the edited text as ${encoding} without loss`,
       });
     }
-    return utf8Save(text, lineEnding);
+    return utf8Save(text, lineEnding, true);
   }
 
   const bom = bomBytesFor(encoding);
   const hasBOM = bom !== undefined || (!explicit && (existing?.hasBOM ?? false));
   const bytes = bom !== undefined ? concatBytes(bom, payload) : payload;
-  return { bytes, state: { encoding, hasBOM, lineEnding, version: undefined } };
+  return { bytes, state: { encoding, hasBOM, lineEnding, version: undefined }, degraded: false };
+}
+
+/**
+ * Whether the core's UTF-8 read/write path handles this recorded state without
+ * a host bridge. UTF-8 (with or without a BOM) is the only class the core can
+ * read back verbatim: its loader strips/reattaches the BOM and restores line
+ * endings itself. Every other recorded code page has to be staged as UTF-8 for
+ * the core and re-encoded afterwards.
+ */
+export function isUtf8Native(state: EncodingState): boolean {
+  return state.encoding === "utf8" || state.encoding === "utf8bom";
+}
+
+/**
+ * The model-facing note for a save that had to degrade a legacy code page to
+ * UTF-8 because the edited text is not representable in it. Phrased as a fact
+ * plus the next action: the bytes on disk are now UTF-8 and future reads see
+ * that, so a re-read re-syncs the encoding state.
+ */
+export function lossyDegradeWarning(state: EncodingState): string {
+  return (
+    `Warning: the file was written as UTF-8 because the recorded ${state.encoding} encoding ` +
+    "cannot represent the edited text. Re-read the file before the next edit."
+  );
 }
 
 const statesByTarget = new Map<string, EncodingState>();

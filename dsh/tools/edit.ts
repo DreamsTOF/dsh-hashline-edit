@@ -21,7 +21,21 @@ import { DomainError } from "../../src/domain-errors.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { createEditTool } from "../../src/edit-tool.js";
 import { EDIT_DESCRIPTION, prepareEditArguments } from "../../src/payload-contract.js";
-import type { SandboxArgs, ToolDependencies } from "../contracts.js";
+import { reportDiagnostic } from "../../src/diagnostics.js";
+import { resolveTarget } from "../../src/fs-write.js";
+import { toCwd } from "../../src/paths.js";
+import type { FileIO, SandboxArgs, ToolDependencies } from "../contracts.js";
+import {
+  DEFAULT_ENCODING_CONFIG,
+  decodeForOpen,
+  encodeForSave,
+  encodingStateFor,
+  isUtf8Native,
+  lossyDegradeWarning,
+  recordEncodingState,
+  versionOfStat,
+  type EncodingState,
+} from "../encoding.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
 import { toDshToolError } from "./errors.js";
 import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
@@ -138,6 +152,117 @@ const EDIT_PARAMETERS = {
   },
 } as const;
 
+/** One staged UTF-8 bridge: the bytes to restore on failure, the state to invert on success. */
+interface EncodingBridge {
+  readonly absolutePath: string;
+  readonly rawBytes: Uint8Array;
+  readonly state: EncodingState;
+}
+
+/**
+ * Whether the host supplied a usable byte seam. WHY check instead of trusting the type: a
+ * minimal composition may pass a stub, and the encoding bridge is optional wiring — a missing
+ * seam keeps the core's UTF-8 behavior instead of breaking every edit.
+ */
+function hasByteSeam(io: FileIO): boolean {
+  const candidate = io as Partial<FileIO>;
+  return (
+    typeof candidate.read === "function" &&
+    typeof candidate.write === "function" &&
+    typeof candidate.stat === "function"
+  );
+}
+
+/** The version token an encoding state is gated on; an unreadable file yields no state. */
+async function statVersion(
+  io: FileIO,
+  absolutePath: string,
+  signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  try {
+    return versionOfStat(await io.stat(absolutePath, signal));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Stage a legacy-encoded file as UTF-8 for the core edit pipeline and remember the bytes to
+ * restore on failure.
+ *
+ * WHY the double write: `createEditTool()` reads and writes through the core's own node:fs
+ * path, and that loader only speaks UTF-8 — the host cannot hand it a non-UTF-8 byte stream.
+ * So the file is staged as UTF-8 (the decoded text, byte-for-byte otherwise unchanged), the
+ * core edits it, and `finishEncoding` inverts the recorded state over the core's UTF-8 output.
+ * UTF-8 and UTF-8-BOM states need no bridge: the core's loader strips the BOM and reattaches
+ * it on write itself.
+ */
+async function stageEncoding(
+  io: FileIO,
+  file: unknown,
+  cwd: string,
+  signal: AbortSignal | undefined,
+): Promise<EncodingBridge | undefined> {
+  if (typeof file !== "string" || !hasByteSeam(io)) return undefined;
+  const absolutePath = await resolveTarget(toCwd(file, cwd));
+  const state = encodingStateFor(absolutePath, await statVersion(io, absolutePath, signal));
+  if (state === undefined || isUtf8Native(state)) return undefined;
+  const rawBytes = await io.read(absolutePath, signal);
+  const decoded = decodeForOpen(rawBytes, DEFAULT_ENCODING_CONFIG, {
+    encodingHint: state.encoding,
+    displayPath: file,
+  });
+  try {
+    await io.write(absolutePath, decoded.text);
+  } catch (error) {
+    // WHY: a staging write can truncate before it fails, so put the captured bytes back.
+    await io.write(absolutePath, rawBytes).catch(() => undefined);
+    throw error;
+  }
+  return { absolutePath, rawBytes, state };
+}
+
+/**
+ * Invert the recorded encoding over the core's UTF-8 result. A legacy code page that cannot
+ * represent the edited text degrades to UTF-8 and says so (never silent corruption).
+ */
+async function finishEncoding(io: FileIO, bridge: EncodingBridge): Promise<string | undefined> {
+  try {
+    const written = new TextDecoder("utf-8", { fatal: true }).decode(
+      await io.read(bridge.absolutePath),
+    );
+    const saved = encodeForSave(written, bridge.state);
+    await io.write(bridge.absolutePath, saved.bytes);
+    recordEncodingState(bridge.absolutePath, {
+      ...saved.state,
+      version: await statVersion(io, bridge.absolutePath, undefined),
+    });
+    return saved.degraded ? lossyDegradeWarning(bridge.state) : undefined;
+  } catch (error) {
+    reportDiagnostic("edit", "Failed to restore the recorded file encoding after edit:", error);
+    return (
+      `Warning: the file was written as UTF-8 because restoring the recorded ` +
+      `${bridge.state.encoding} encoding failed. Re-read the file before the next edit.`
+    );
+  }
+}
+
+/** Put the captured pre-edit bytes back so a refused edit leaves the encoding untouched. */
+async function restoreEncoding(io: FileIO, bridge: EncodingBridge): Promise<void> {
+  try {
+    await io.write(bridge.absolutePath, bridge.rawBytes);
+    recordEncodingState(bridge.absolutePath, {
+      ...bridge.state,
+      version: await statVersion(io, bridge.absolutePath, undefined),
+    });
+  } catch (error) {
+    reportDiagnostic(
+      "edit",
+      "Failed to restore the pre-edit file bytes after a refused edit:",
+      error,
+    );
+  }
+}
 /**
  * Build the dsh `edit` tool for one agent install.
  * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
@@ -160,12 +285,20 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         args as unknown as SandboxArgs,
         exec,
       );
+      let bridge: EncodingBridge | undefined;
       try {
         const admitted = admit(args);
         const toolCtx = resolveToolContext(exec);
+        bridge = await stageEncoding(deps.io, admitted.file, toolCtx.cwd, toolCtx.signal);
         const result = await tool.execute(admitted, toolCtx.signal, upstreamContext(toolCtx));
-        return toCanonicalValue(result);
+        const canonical = toCanonicalValue(result);
+        if (bridge !== undefined) {
+          const warning = await finishEncoding(deps.io, bridge);
+          if (warning !== undefined) canonical.content.push({ type: "text", text: warning });
+        }
+        return canonical;
       } catch (error) {
+        if (bridge !== undefined) await restoreEncoding(deps.io, bridge);
         // WHY: the pi registration re-attributes a routed E_BAD_PAYLOAD to this tool at its own
         // WHY: boundary; dsh mirrors that so an engine-emitted payload refusal names the call the
         // WHY: model must repair instead of the neutral clause. Other codes pass through unchanged.
