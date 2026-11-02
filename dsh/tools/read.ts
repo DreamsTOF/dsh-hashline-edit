@@ -27,7 +27,15 @@
 
 import { defineTool, type ToolDefinition, type ToolRunContext } from "@deepseek-ai/dsh-tools";
 
-import type { FileIO, ToolDependencies } from "../contracts.js";
+import type { ToolDependencies } from "../contracts.js";
+import {
+  DEFAULT_ENCODING_CONFIG,
+  decodeForOpen,
+  recordEncodingState,
+  stateFromDecode,
+  versionOfStat,
+  type DecodeResult,
+} from "../encoding.js";
 import {
   decodeNormText,
   fileSnap,
@@ -67,57 +75,11 @@ const READ_DESCRIPTION =
   "(offset/limit or around_anchor ± radius), and an explicit text encoding for files that are not " +
   "UTF-8.";
 
-/** The canonical encoding names this tool can decode, in the order the refusal lists them. */
-const SUPPORTED_ENCODINGS = [
-  "utf8",
-  "utf16le",
-  "utf16be",
-  "gbk",
-  "big5",
-  "shift_jis",
-  "euc-kr",
-  "windows-1251",
-  "iso-8859-1",
-] as const;
-
 /** The non-UTF-8 names the model-facing schema advertises. */
 const ADVERTISED_ENCODINGS = "gbk, big5, shift_jis, euc-kr, windows-1251, utf16le";
 
 /** The render modes admission accepts; `served` is the default. */
 const RENDER_MODES = ["served", "verbatim"] as const;
-
-/**
- * Case-insensitive aliases collapsed onto a WHATWG decoder label. WHY a local
- * table instead of a dependency: every label below is served by Node's own
- * `TextDecoder` (full-ICU builds), so reopening a legacy-encoded file needs no
- * new package.
- */
-const ENCODING_LABELS: Readonly<Record<string, string>> = {
-  utf8: "utf-8",
-  utf8bom: "utf-8",
-  utf16le: "utf-16le",
-  utf16be: "utf-16be",
-  gbk: "gbk",
-  gb18030: "gb18030",
-  gb2312: "gbk",
-  big5: "big5",
-  shiftjis: "shift_jis",
-  sjis: "shift_jis",
-  euckr: "euc-kr",
-  windows1251: "windows-1251",
-  cp1251: "windows-1251",
-  iso88591: "iso-8859-1",
-  latin1: "iso-8859-1",
-};
-
-/** Resolve one user-supplied encoding name to a decoder label, or `undefined`. */
-function normalizeEncoding(input: string): string | undefined {
-  const compact = input
-    .trim()
-    .toLowerCase()
-    .replace(/[-_\s]/g, "");
-  return ENCODING_LABELS[compact];
-}
 
 /** The `{ text, warning? }` value the tool returns; `warning` is a separate second block. */
 interface ReadResult {
@@ -126,39 +88,77 @@ interface ReadResult {
 }
 
 /**
- * Decode the file's raw bytes under an explicit encoding. WHY this reads
- * through `deps.io` instead of the core's node:fs-bound loader: the encoding
- * override is a host concern (the platform lane owns byte-level decode
- * governance), and the `FileIO` seam is where a dsh deployment's bytes are
- * read. The decoded text is then handed back to the core as a preloaded file,
- * so admission and anchor derivation still run on the core's normalized text.
+ * Decode the file's raw bytes through the host encoding governance (explicit hint
+ * → BOM sniff → strict UTF-8 → autoGuess gate → Top-3). WHY through `deps.io`:
+ * byte-level encoding is a host concern and the `FileIO` seam is where a dsh
+ * deployment's bytes live; the decoded text is handed back to the core as a
+ * preloaded file so admission and anchor derivation still run on the core's
+ * normalized text.
  */
-async function decodeWithEncoding(
-  io: FileIO,
+function decodeGoverned(
+  bytes: Uint8Array,
+  displayPath: string,
+  encodingHint: string | undefined,
+): DecodeResult {
+  return decodeForOpen(bytes, DEFAULT_ENCODING_CONFIG, {
+    displayPath,
+    ...(encodingHint === undefined ? {} : { encodingHint }),
+  });
+}
+
+/**
+ * Load the target and decode it through governance. WHY the loader still runs
+ * first on the no-hint path: it classifies a directory or an image and enforces
+ * the byte/sniff guard, which a decode refusal alone cannot name; a target the
+ * loader calls `binary` is still decode-first, because a BOM (UTF-16 is not
+ * UTF-8) is exactly the case governance resolves that the loader rejects.
+ */
+async function loadGovernedText(
+  deps: ToolDependencies,
   absolutePath: string,
-  input: string,
+  displayPath: string,
+  encoding: string | undefined,
   signal: AbortSignal | undefined,
-): Promise<string> {
-  const label = normalizeEncoding(input);
-  if (label === undefined) {
-    throw new DomainError("E_BAD_PAYLOAD", {
-      message: `Unknown encoding: ${input}. Supported: ${SUPPORTED_ENCODINGS.join(", ")}`,
-    });
+): Promise<{ preloaded: LFile; decoded: DecodeResult }> {
+  if (encoding !== undefined) {
+    const decoded = decodeGoverned(await deps.io.read(absolutePath, signal), displayPath, encoding);
+    return { preloaded: { kind: "text", text: decoded.text }, decoded };
   }
-  const bytes = await io.read(absolutePath, signal);
+  const loaded = await loadFileKindAndText(absolutePath, { displayPath });
+  if (loaded.kind === "directory") throw unsupportedLoaded(displayPath, loaded);
   try {
-    // WHY: ignoreBOM — the core's `decodeNormText` strips a leading BOM itself,
-    // WHY: so the seam hands over the decoded code units unchanged.
-    return new TextDecoder(label, { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    throw new DomainError("E_UNSUPPORTED_FILE", {
-      path: absolutePath,
-      kind: "binary",
-      description: `bytes cannot be decoded as ${input}`,
-    });
+    const decoded = decodeGoverned(
+      await deps.io.read(absolutePath, signal),
+      displayPath,
+      undefined,
+    );
+    return { preloaded: { kind: "text", text: decoded.text }, decoded };
+  } catch (error) {
+    // WHY: the loader names the richer kind (an image is not a mis-encoded text
+    // WHY: file); a text-classified target keeps the governance refusal with its Top-3.
+    if (loaded.kind !== "text") throw unsupportedLoaded(displayPath, loaded);
+    throw error;
   }
 }
 
+/**
+ * The `E_UNSUPPORTED_FILE` one loader-classified non-text target owes, shaped
+ * exactly like the core's. WHY not reuse `unsupportedFile`: that helper takes a
+ * `PrepareResult`, and the governance path refuses before `prepareFile` runs.
+ */
+function unsupportedLoaded(path: string, file: LFile): DomainError {
+  if (file.kind === "directory") {
+    return new DomainError("E_UNSUPPORTED_FILE", { path, kind: "directory" });
+  }
+  if (file.kind === "binary") {
+    return new DomainError("E_UNSUPPORTED_FILE", {
+      path,
+      kind: "binary",
+      ...(file.description !== undefined ? { description: file.description } : {}),
+    });
+  }
+  return new DomainError("E_UNSUPPORTED_FILE", { path, kind: "image" });
+}
 /**
  * Drop the loader's `stats` from a preloaded text file. WHY: `prepareFile` uses
  * `stats` for ADR-0043 stat-identity adoption, which serves only the page's
@@ -166,15 +166,6 @@ async function decodeWithEncoding(
  * two disagree. Without `stats` the core derives the full anchor array, which
  * is exactly what the materialization descriptor needs.
  */
-function withoutStats(file: LFile): LFile {
-  if (file.kind !== "text") return file;
-  return {
-    kind: "text",
-    text: file.text,
-    ...(file.hadUtf8DecodeErrors === true ? { hadUtf8DecodeErrors: true as const } : {}),
-  };
-}
-
 /** The `E_UNSUPPORTED_FILE` one non-text target owes, shaped exactly like the core's. */
 function unsupportedFile(path: string, prepared: PrepareResult): DomainError {
   if (prepared.kind === "directory") {
@@ -337,18 +328,13 @@ async function readAndServe(
   ctx.signal?.throwIfAborted();
   await valAccess(absolutePath, request.file);
 
-  let preloaded: LFile;
-  if (encoding === undefined) {
-    preloaded = withoutStats(
-      await loadFileKindAndText(absolutePath, { displayPath: request.file }),
-    );
-  } else {
-    preloaded = {
-      kind: "text",
-      text: await decodeWithEncoding(deps.io, absolutePath, encoding, ctx.signal),
-    };
-  }
-
+  const { preloaded, decoded } = await loadGovernedText(
+    deps,
+    absolutePath,
+    request.file,
+    encoding,
+    ctx.signal,
+  );
   const wantsAnchor = request.windows?.some((window) => window.kind === "anchor") === true;
   // WHY: the store opens only when this call can touch lineage — a served read,
   // WHY: or an anchor window that resolves against it (spec §4.3, no mode gate).
@@ -384,6 +370,13 @@ async function readAndServe(
     prepared,
     plan,
     upstreamContext(ctx).sessionManager.getSessionId(),
+  );
+  // WHY: the write lanes invert this state on save, so record it only once the
+  // WHY: served rows (the anchor evidence an edit needs) exist, bounded to the
+  // WHY: version this read observed so a stale entry cannot steer a later write.
+  recordEncodingState(
+    prepared.absolutePath,
+    stateFromDecode(decoded, versionOfStat(await deps.io.stat(prepared.absolutePath, ctx.signal))),
   );
   return { text, ...(warning !== undefined ? { warning } : {}) };
 }
