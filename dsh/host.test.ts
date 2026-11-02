@@ -69,6 +69,11 @@ function createFakeAgent(id = "agent-1"): FakeAgent {
         while (cleanups.length > 0) cleanups.pop()?.();
       };
     },
+    // WHY: the platform lane's write hook subscribes through the agent scope; the fake
+    // WHY: only needs the subscription shape, not dispatch.
+    on(_event: string, _handler: (...args: unknown[]) => unknown): () => void {
+      return () => {};
+    },
   };
 
   return {
