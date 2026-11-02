@@ -79,7 +79,9 @@ interface ExecOptions {
 }
 
 function makeExec(options: ExecOptions): ToolRunContext {
-  const session = { id: TEST_SESSION, header: { cwd: options.cwd } };
+  // WHY: deliberately different from the agent id — the served key must be agent.id, or the
+  // WHY: following edit cannot resolve a hook-served anchor (regression guard).
+  const session = { id: "session-other", header: { cwd: options.cwd } };
   const agent = {
     id: TEST_SESSION,
     session,

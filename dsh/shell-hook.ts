@@ -144,7 +144,7 @@ function commandOf(exec: ToolExecution): string | undefined {
  * it, else the session header's creation directory; a session-less call has no
  * served state to attach rows to.
  */
-function execContext(exec: ToolExecution): { cwd: string; sessionKey: string | undefined } {
+function execContext(exec: ToolExecution): { cwd: string | undefined; sessionKey: string | undefined } {
   const agent = exec.agent as unknown as AgentLike | undefined;
   const session = agent?.session;
   const get = agent?.ctx?.get;
@@ -153,12 +153,15 @@ function execContext(exec: ToolExecution): { cwd: string; sessionKey: string | u
       ? (get.call(agent.ctx, "workingDirectory") as Partial<WorkingDirectoryLike> | undefined)
       : undefined;
   const cwd =
-    session !== undefined &&
-    workingDirectory !== undefined &&
-    typeof workingDirectory.get === "function"
-      ? workingDirectory.get(session)
-      : (session?.header?.cwd ?? process.cwd());
-  const sessionKey = session?.id !== undefined && session.id.length > 0 ? session.id : agent?.id;
+    session === undefined
+      ? undefined
+      : workingDirectory !== undefined && typeof workingDirectory.get === "function"
+        ? workingDirectory.get(session)
+        : session.header?.cwd;
+  // WHY: the served key is the agent id, matching dsh/tools/context.ts — the same key the
+  // WHY: read and edit tools lease against. A session id here would make every hook-served
+  // WHY: anchor unreachable from the next edit (a silent E_UNKNOWN_ANCHOR).
+  const sessionKey = agent?.id;
   return { cwd, sessionKey };
 }
 
@@ -185,7 +188,7 @@ export function createShellHooks(deps: ShellHookDeps): ShellHooks {
       if (stdoutLines.length === 0) return decision;
 
       const { cwd, sessionKey } = execContext(exec);
-      if (sessionKey === undefined) return decision;
+      if (sessionKey === undefined || cwd === undefined) return decision;
 
       let planned: ShellViewPlan | undefined;
       try {
