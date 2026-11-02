@@ -1,19 +1,575 @@
 /**
- * HOST-LANE PLACEHOLDER — the platform lane replaces this module.
+ * Per-preset hashline guidance sections for the dsh host layer.
  *
- * `dsh/index.ts` calls {@link registerGuidanceSections} once per agent inside
- * the agent's effect, so the platform lane can register the `tool:read`,
- * `tool:edit` and `tool:undo_last_edit` prompt sections on the agent layer
- * without touching the host wiring.
+ * Three prompt sections are owned here — `tool:read`, `tool:edit` and
+ * `tool:undo_last_edit` — because the hashline tools shadow the preset's
+ * built-ins and must bring their own brief. The compiled default text IS the
+ * pi-side guidance (`prompts/read.md`, `prompts/edit.md`, …) loaded through
+ * `src/prompts.ts`, so the dsh and pi hosts cannot drift about the tool
+ * contract; a user override lives under the plugin home:
+ *
+ *     <DSH_HOME>/plugins/dsh-hashline-edit/guidance/<preset>/<section>.md
+ *
+ * An override file's body is the section text. A leading `---` fence may carry
+ * `order: <integer>`; a malformed fence falls back to the compiled default and
+ * is reported, a blank file means "use the default", and a missing preset
+ * directory means the compiled defaults apply unchanged (no file is fabricated
+ * for an unknown preset).
+ *
+ * WHY the resolver is synchronous while materialization is async: the host seam
+ * `registerGuidanceSections` is synchronous (it runs inside the agent effect and
+ * returns the disposer), so reading three small override files at agent
+ * creation is the honest shape; seeding the home is a boot concern and stays
+ * async.
+ *
  * @module dsh-hashline-edit/guidance
  */
+import { readFileSync } from "node:fs";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import type { Context } from "@deepseek-ai/cordis";
+import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
+
+import { loadGuide, loadP } from "../src/prompts.js";
+import { errCode } from "../src/utils.js";
+
+/** The plugin directory name under the dsh home; also the Cordis plugin name. */
+const PLUGIN_NAME = "dsh-hashline-edit";
+
+/** The parsed content of one override file. */
+export interface ParsedSection {
+  /** Front-matter `order`, when present and valid. */
+  order?: number;
+  /** The section text: the file body, or the whole file when no fence is present. */
+  text: string;
+  /** True when a leading `---` fence is present but does not parse. */
+  malformed?: boolean;
+  /** Human-readable parse reason, present only when `malformed` is true. */
+  reason?: string;
+}
+
+function stripCR(line: string): string {
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
+}
+
+function startsWithFenceLine(content: string): boolean {
+  return stripCR(content.split("\n")[0] ?? "") === "---";
+}
 
 /**
- * Register the hashline guidance sections on one agent's own scope layer.
- * @returns the exact disposer that unregisters every section.
+ * Parse an override file. Only a leading `---` fence whose lines are empty or
+ * `order: <integer>` is accepted; anything else is pure prose (the whole file
+ * as text). A leading `---` that does not parse (no closing fence, unknown
+ * key, non-integer value) is malformed and must resolve to the compiled default.
  */
-export function registerGuidanceSections(_rootCtx: Context, _agentCtx: Context): () => void {
-  // WHY: the platform lane supplies the real sections; the host lane only owns the seam.
-  return () => {};
+export function parseSectionFile(content: string): ParsedSection {
+  const lines = content.split("\n");
+  if (stripCR(lines[0] ?? "") !== "---") return { text: content };
+  const close = lines.findIndex((line, index) => index > 0 && stripCR(line) === "---");
+  if (close < 0) return { text: content, malformed: true, reason: "missing closing fence" };
+  let order: number | undefined;
+  for (let index = 1; index < close; index += 1) {
+    const line = stripCR(lines[index] ?? "");
+    if (line.trim() === "") continue;
+    const key = line.split(":")[0]?.trim() ?? "";
+    const match = /^order:\s*(-?\d+)\s*$/.exec(line);
+    if (match === null) {
+      const value = line.slice(line.indexOf(":") + 1).trim();
+      return key === "order"
+        ? { text: content, malformed: true, reason: `non-integer order '${value}'` }
+        : { text: content, malformed: true, reason: `unknown key '${key}'` };
+    }
+    order = Number.parseInt(match[1] ?? "0", 10);
+  }
+  // WHY: drop the blank line a seeded file carries after the closing fence, so both spellings parse alike.
+  const body = lines.slice(close + 1);
+  let bodyStart = 0;
+  while (bodyStart < body.length && (body[bodyStart] ?? "").trim() === "") bodyStart += 1;
+  return order === undefined
+    ? { text: body.slice(bodyStart).join("\n") }
+    : { order, text: body.slice(bodyStart).join("\n") };
+}
+
+/**
+ * True when an override file is blank: whitespace-only body and no front-matter
+ * fence. This is the "I want the default" spelling, so a boot-time heal
+ * re-seeds such a file; a valid fence (even keyless) is a deliberate blank and
+ * is left alone, as is a malformed file whose body may be salvageable.
+ */
+export function isBlankOverride(content: string): boolean {
+  const parsed = parseSectionFile(content);
+  return (
+    parsed.malformed !== true &&
+    parsed.order === undefined &&
+    parsed.text.trim() === "" &&
+    !startsWithFenceLine(content)
+  );
+}
+
+/** One overridable tool section. */
+export interface GuidanceSection {
+  /** Registry section name, e.g. `tool:edit`. */
+  readonly name: string;
+  /** Override file name inside a preset directory, e.g. `edit.md`. */
+  readonly file: string;
+  /** Order used when the harness registry names no slot for this section. */
+  readonly defaultOrder: number;
+  /** The `systemPrompt.getSectionOrder` slot this section shadows, when one exists. */
+  readonly orderName?: "TOOL_READ" | "TOOL_EDIT";
+  /** The compiled default text. */
+  renderDefault(): string;
+}
+
+/**
+ * Render one tool's guidance as its intro line, a blank line, then bullets —
+ * the same shape the pi host renders, so an override and the default read
+ * identically.
+ */
+function guidanceText(intro: string, lines: readonly string[]): string {
+  const bullets = lines.map((line) => `- ${line}`).join("\n");
+  return `${intro}\n\n${bullets}`;
+}
+
+/**
+ * The three sections, in default-order sequence. Defaults are byte-identical to
+ * the pi host's guidance because they come from the same prompt sources.
+ */
+export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
+  {
+    name: "tool:read",
+    file: "read.md",
+    defaultOrder: 1100,
+    orderName: "TOOL_READ",
+    renderDefault: () =>
+      guidanceText(loadP("../prompts/read.md"), loadGuide("../prompts/read-guidelines.md")),
+  },
+  {
+    name: "tool:edit",
+    file: "edit.md",
+    defaultOrder: 1300,
+    orderName: "TOOL_EDIT",
+    // WHY: loadP/loadGuide return the embedded payload-contract text for edit, so the section can never disagree with the tool schema description.
+    renderDefault: () =>
+      guidanceText(loadP("../prompts/edit.md"), loadGuide("../prompts/edit-guidelines.md")),
+  },
+  {
+    name: "tool:undo_last_edit",
+    file: "undo_last_edit.md",
+    // WHY: this section sits immediately after the edit slot it annotates; there is no TOOL_UNDO slot.
+    defaultOrder: 1310,
+    renderDefault: () =>
+      guidanceText(
+        loadP("../prompts/undo-last-edit.md"),
+        loadGuide("../prompts/undo-last-edit-guidelines.md"),
+      ),
+  },
+];
+
+const SECTION_BY_NAME = new Map(GUIDANCE_SECTIONS.map((section) => [section.name, section]));
+
+/** Render the compiled default text for one section. */
+export function renderSectionDefault(name: string): string {
+  const section = SECTION_BY_NAME.get(name);
+  if (section === undefined) throw new Error(`unknown guidance section: ${name}`);
+  return section.renderDefault();
+}
+
+/** One resolved section, ready for the systemPrompt registry. */
+export interface SectionOverride {
+  readonly name: string;
+  readonly order: number;
+  readonly text: string;
+  /** Set when the override file was malformed and the compiled default was used. */
+  readonly malformed?: { readonly file: string; readonly reason: string };
+}
+
+/** Options for resolving one section's guidance. */
+export interface ResolveGuidanceOptions {
+  /** Agent preset id, or undefined to skip the preset layer. */
+  presetId?: string;
+  /** Plugin guidance home (`<DSH_HOME>/plugins/dsh-hashline-edit/guidance`). */
+  homeDir: string;
+  /** Live harness slot for a section, when the registry exposes one. */
+  defaultOrder?: (section: GuidanceSection) => number;
+}
+
+/** The resolved text and order for one section. */
+export interface GuidanceResolution {
+  readonly order: number;
+  readonly text: string;
+  /** Set when the override file was malformed and the compiled default was used. */
+  readonly malformed?: { readonly file: string; readonly reason: string };
+}
+
+function readOverride(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch (error) {
+    if (errCode(error) === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Resolve one section: the preset override file wins when it exists; a blank
+ * file advances to the compiled default; a malformed file resolves to the
+ * compiled default and reports itself; any other read error propagates.
+ */
+export function resolveSection(name: string, options: ResolveGuidanceOptions): GuidanceResolution {
+  const section = SECTION_BY_NAME.get(name);
+  if (section === undefined) throw new Error(`unknown guidance section: ${name}`);
+  const defaultOrder = options.defaultOrder?.(section) ?? section.defaultOrder;
+  if (options.presetId === undefined) {
+    return { order: defaultOrder, text: section.renderDefault() };
+  }
+  const path = join(options.homeDir, options.presetId, section.file);
+  const content = readOverride(path);
+  if (content === undefined) return { order: defaultOrder, text: section.renderDefault() };
+  const parsed = parseSectionFile(content);
+  if (parsed.malformed === true) {
+    // WHY: a broken override must never reach the model; resolve to the compiled default and report the file and parse reason to the caller (which warns).
+    return {
+      order: defaultOrder,
+      text: section.renderDefault(),
+      malformed: { file: path, reason: parsed.reason ?? "malformed override" },
+    };
+  }
+  if (isBlankOverride(content)) {
+    return { order: defaultOrder, text: section.renderDefault() };
+  }
+  return { order: parsed.order ?? defaultOrder, text: parsed.text };
+}
+
+/** Resolve all three sections for a preset (`undefined` = the compiled defaults). */
+export function composeSections(
+  presetId: string | undefined,
+  homeDir: string,
+  defaultOrder?: (section: GuidanceSection) => number,
+): SectionOverride[] {
+  return GUIDANCE_SECTIONS.map((section) => {
+    const resolved = resolveSection(section.name, {
+      ...(presetId === undefined ? {} : { presetId }),
+      homeDir,
+      ...(defaultOrder === undefined ? {} : { defaultOrder }),
+    });
+    return {
+      name: section.name,
+      order: resolved.order,
+      text: resolved.text,
+      ...(resolved.malformed === undefined ? {} : { malformed: resolved.malformed }),
+    };
+  });
+}
+
+/** The presets shipped by the dsh harness, each seeded with editable guidance. */
+export const DEFAULT_PRESETS: readonly string[] = ["standard", "ptc", "minimal", "cordis"];
+
+const GUIDANCE_HOME_README = `# dsh-hashline-edit guidance
+
+Each agent preset has its own guidance directory here: \`<preset>/<section>.md\`.
+On first boot the plugin seeds the shipped presets (\`standard\`, \`ptc\`,
+\`minimal\`, \`cordis\`) with the compiled defaults; existing files are never
+overwritten, so your edits survive.
+
+Each file is one tool section:
+
+- \`read.md\` -> \`tool:read\`
+- \`edit.md\` -> \`tool:edit\`
+- \`undo_last_edit.md\` -> \`tool:undo_last_edit\`
+
+## Customize
+
+Edit the \`<section>.md\` file for the preset and section you want to change —
+the file body IS the text the model reads for that section. Files are read once
+per agent when it is created (\`agent/created\`), so edits apply to new sessions.
+
+An optional YAML front-matter fence places the section at a custom position in
+the assembled system prompt:
+
+    ---
+    order: 1100
+    ---
+
+    <section text>
+
+A file without front-matter keeps the default order. A malformed fence (a
+missing closing \`---\`, a non-integer \`order\`, an unknown key) falls back to the
+compiled default instead of reaching the model.
+
+## Fallback
+
+A preset with no directory here, or a missing section file, falls back to the
+compiled defaults in the plugin bundle. To customize a preset that has no
+seeded directory, copy a seeded one to its name.
+`;
+
+const GUIDANCE_HOME_README_ZH = `# dsh-hashline-edit 指引
+
+每个 agent preset 在这里都有自己的指引目录：\`<preset>/<section>.md\`。首次启动时
+插件会为随附的 preset（\`standard\`、\`ptc\`、\`minimal\`、\`cordis\`）写入编译内置的
+默认内容；已有文件绝不被覆盖，因此你的编辑会保留。
+
+每个文件对应一个工具片段：
+
+- \`read.md\` -> \`tool:read\`
+- \`edit.md\` -> \`tool:edit\`
+- \`undo_last_edit.md\` -> \`tool:undo_last_edit\`
+
+## 自定义
+
+编辑你想修改的 preset 与片段的 \`<section>.md\` 文件即可——文件正文就是该片段呈
+现给模型的文本。文件在 agent 创建时（\`agent/created\`）读取一次，因此修改只影响新会话。
+
+可以用可选的 YAML front-matter 栅栏把片段放到组装后系统提示中的自定义位置：
+
+    ---
+    order: 1100
+    ---
+
+    <片段文本>
+
+没有 front-matter 的文件保持默认顺序。格式错误的栅栏（缺少收尾 \`---\`、非整数
+\`order\`、未知键）会回退到编译内置默认值，而不会直接呈现给模型。
+
+## 回退
+
+这里没有对应目录的 preset、或缺失某个片段文件时，会回退到插件包内的编译内置默认
+值。要自定义没有种子目录的 preset，把一个种子目录复制成它的名字即可。
+`;
+
+/** The content a seeded override file carries, rendered from the compiled defaults. */
+function seededContent(section: GuidanceSection): string {
+  return `---\norder: ${section.defaultOrder}\n---\n\n${section.renderDefault()}`;
+}
+
+/**
+ * Heal an existing blank override: a whitespace-only file with no fence means
+ * "use the default", so it is rewritten with the current seeded default.
+ * Malformed, non-blank, and deliberate-blank (valid-fence) files are untouched —
+ * overwriting a malformed file would destroy the user's salvageable body.
+ * Errors propagate to the boot caller, which never fails init.
+ */
+async function healBlankOverride(path: string, section: GuidanceSection): Promise<void> {
+  let content: string | undefined;
+  try {
+    content = await readFile(path, "utf-8");
+  } catch (error) {
+    if (errCode(error) === "ENOENT") return;
+    throw error;
+  }
+  if (!isBlankOverride(content)) return;
+  await writeFile(path, seededContent(section), { encoding: "utf-8" });
+}
+
+/**
+ * Materialize the per-preset guidance home: seed the shipped presets, heal
+ * blank files in every existing preset directory, and write the READMEs.
+ * Idempotent and concurrency-safe (`wx`), so a user-edited file always wins.
+ * Custom preset directories present on disk are healed like the shipped ones
+ * but never fabricated.
+ */
+export async function ensurePresetGuidance(homeDir: string): Promise<void> {
+  await mkdir(homeDir, { recursive: true });
+  await Promise.all(
+    DEFAULT_PRESETS.map(async (preset) => {
+      const directory = join(homeDir, preset);
+      await mkdir(directory, { recursive: true });
+      const existing = new Set(await readdir(directory));
+      await Promise.all(
+        GUIDANCE_SECTIONS.map(async (section) => {
+          const path = join(directory, section.file);
+          if (existing.has(section.file)) {
+            await healBlankOverride(path, section);
+            return;
+          }
+          await writeFile(path, seededContent(section), {
+            encoding: "utf-8",
+            flag: "wx",
+          }).catch((error: unknown) => {
+            // WHY: a concurrent first run landed first; never clobber it.
+            if (errCode(error) === "EEXIST") return;
+            throw error;
+          });
+        }),
+      );
+    }),
+  );
+
+  const entries = await readdir(homeDir, { withFileTypes: true });
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && !DEFAULT_PRESETS.includes(entry.name))
+      .map(async (entry) => {
+        const directory = join(homeDir, entry.name);
+        const existing = new Set(await readdir(directory));
+        await Promise.all(
+          GUIDANCE_SECTIONS.map(async (section) => {
+            if (!existing.has(section.file)) return;
+            await healBlankOverride(join(directory, section.file), section);
+          }),
+        );
+      }),
+  );
+
+  const homeFiles = new Set(await readdir(homeDir));
+  const readmes: ReadonlyArray<readonly [string, string]> = [
+    ["README.md", GUIDANCE_HOME_README],
+    ["README.zh.md", GUIDANCE_HOME_README_ZH],
+  ];
+  await Promise.all(
+    readmes.map(async ([file, content]) => {
+      if (homeFiles.has(file)) return;
+      await writeFile(join(homeDir, file), content, { encoding: "utf-8", flag: "wx" }).catch(
+        (error: unknown) => {
+          if (errCode(error) === "EEXIST") return;
+          throw error;
+        },
+      );
+    }),
+  );
+}
+
+/**
+ * The slice of the `systemPrompt` service this module uses. Declared
+ * structurally so a composition whose registry predates `getSectionOrder`
+ * still typechecks and registers.
+ */
+interface SystemPromptRegistry {
+  section(section: {
+    readonly name: string;
+    readonly order: number;
+    readonly text: string;
+  }): () => void;
+  getSectionOrder?(name: string): number;
+}
+
+interface AgentPresetsService {
+  composedPreset(agentCtx: Context): string | undefined;
+}
+
+interface LoggerLike {
+  warn(message: string): void;
+}
+
+/** The plugin guidance home: `<DSH_HOME>/plugins/dsh-hashline-edit/guidance`. */
+export function guidanceHomeDir(env: Record<string, string | undefined> = process.env): string {
+  return join(resolveDshHome(undefined, env), "plugins", PLUGIN_NAME, "guidance");
+}
+
+function registryFor(ctx: Context): SystemPromptRegistry | undefined {
+  const candidate = (ctx as unknown as { systemPrompt?: Partial<SystemPromptRegistry> })
+    .systemPrompt;
+  if (candidate === undefined || typeof candidate.section !== "function") return undefined;
+  return candidate as SystemPromptRegistry;
+}
+
+function presetIdFor(rootCtx: Context, agentCtx: Context): string | undefined {
+  const get = (rootCtx as unknown as { get?: (name: string) => unknown }).get;
+  if (typeof get !== "function") return undefined;
+  const service = get.call(rootCtx, "agentPresets") as Partial<AgentPresetsService> | undefined;
+  if (service === undefined || typeof service.composedPreset !== "function") return undefined;
+  try {
+    return service.composedPreset(agentCtx);
+  } catch {
+    // WHY: no preset resolved (or the service is not ready), so the compiled defaults apply.
+    return undefined;
+  }
+}
+
+function warn(rootCtx: Context, message: string): void {
+  const logger = (rootCtx as unknown as { logger?: Partial<LoggerLike> }).logger;
+  if (typeof logger?.warn === "function") logger.warn(`dsh-hashline-edit: ${message}`);
+}
+
+function orderResolver(registry: SystemPromptRegistry): (section: GuidanceSection) => number {
+  const getSectionOrder = registry.getSectionOrder;
+  if (typeof getSectionOrder !== "function") return (section) => section.defaultOrder;
+  return (section) => {
+    if (section.orderName === undefined) return section.defaultOrder;
+    try {
+      const order = getSectionOrder.call(registry, section.orderName);
+      return Number.isFinite(order) ? order : section.defaultOrder;
+    } catch {
+      // WHY: a registry that does not know the slot keeps the compiled default.
+      return section.defaultOrder;
+    }
+  };
+}
+
+function compiledSections(orderFor: (section: GuidanceSection) => number): SectionOverride[] {
+  return GUIDANCE_SECTIONS.map((section) => ({
+    name: section.name,
+    order: orderFor(section),
+    text: section.renderDefault(),
+  }));
+}
+
+/**
+ * Register the three hashline guidance sections on one agent's own scope layer,
+ * shadowing the preset's built-in tool guidance. The seam is synchronous (it
+ * returns the exact disposer for the agent effect): override files are read
+ * synchronously at agent creation.
+ *
+ * Override materialization is kicked off here (idempotently, once per agent
+ * install) but only when the composition actually exposes presets — a
+ * composition without them keeps the compiled defaults and never touches the
+ * filesystem for guidance. The compiled defaults come from the shared prompt
+ * sources, so the plugin package must ship `prompts/` for them to load.
+ */
+export function registerGuidanceSections(rootCtx: Context, agentCtx: Context): () => void {
+  const registry = registryFor(agentCtx) ?? registryFor(rootCtx);
+  if (registry === undefined) {
+    warn(rootCtx, "systemPrompt registry unavailable; hashline guidance not registered");
+    return () => {};
+  }
+  const orderFor = orderResolver(registry);
+  const presetId = presetIdFor(rootCtx, agentCtx);
+  const homeDir = guidanceHomeDir();
+  if (presetId !== undefined) {
+    void ensurePresetGuidance(homeDir).catch((error: unknown) => {
+      warn(
+        rootCtx,
+        `guidance materialization failed for ${homeDir}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
+  }
+
+  let sections: SectionOverride[];
+  try {
+    sections = composeSections(presetId, homeDir, orderFor);
+  } catch (error) {
+    warn(
+      rootCtx,
+      `guidance resolution failed; using compiled defaults: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    sections = compiledSections(orderFor);
+  }
+
+  const disposers: Array<() => void> = [];
+  for (const section of sections) {
+    if (section.malformed !== undefined) {
+      warn(
+        rootCtx,
+        `ignoring malformed guidance override ${section.malformed.file}: ${section.malformed.reason}; using compiled default`,
+      );
+    }
+    try {
+      disposers.push(registry.section(section));
+    } catch (error) {
+      warn(
+        rootCtx,
+        `failed to register guidance section ${section.name}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+  return () => {
+    for (const dispose of disposers.reverse()) dispose();
+  };
 }
