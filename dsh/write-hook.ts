@@ -79,7 +79,7 @@ export interface ServedSnapshot {
 }
 
 /** A write's captured encoding state: the restore target taken before the tool wrote. */
-export interface CapturedEncodingState {
+interface CapturedEncodingState {
   readonly absolutePath: string;
   readonly state: EncodingState;
 }
