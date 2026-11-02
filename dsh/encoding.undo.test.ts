@@ -163,6 +163,34 @@ async function undo(exec: ToolRunContext, path: string): Promise<void> {
   await undoTool.execute({ path }, exec);
 }
 
+/** Cut one served span out of `sourceFile` and insert it at `targetAnchor` of `targetFile`. */
+async function cutSpan(
+  exec: ToolRunContext,
+  targetFile: string,
+  targetAnchor: string,
+  sourceFile: string,
+  sourceAnchor: string,
+): Promise<void> {
+  await editTool.execute(
+    {
+      file: targetFile,
+      edits: [
+        {
+          anchor_from: targetAnchor,
+          anchor_to: targetAnchor,
+          text_ref: {
+            anchor_from: sourceAnchor,
+            anchor_to: sourceAnchor,
+            file: sourceFile,
+            mode: "cut",
+          },
+        },
+      ],
+    },
+    exec,
+  );
+}
+
 function bytes(values: readonly number[]): Buffer {
   return Buffer.from(values);
 }
@@ -173,6 +201,12 @@ const GBK_BEFORE = bytes([
 const GBK_AFTER = bytes([
   0x41, 0x4c, 0x50, 0x48, 0x41, 0x0a, 0x62, 0x65, 0x74, 0x61, 0x0a, 0xc4, 0xe3, 0xba, 0xc3, 0x0a,
 ]);
+const GBK_CUT_SOURCE_BEFORE = bytes([
+  0x6f, 0x6e, 0x65, 0x0a, 0xc4, 0xe3, 0xba, 0xc3, 0x0a, 0x74, 0x77, 0x6f, 0x0a,
+]);
+const GBK_CUT_SOURCE_AFTER = bytes([0x6f, 0x6e, 0x65, 0x0a, 0x74, 0x77, 0x6f, 0x0a]);
+const GBK_CUT_TARGET_BEFORE = bytes([0x54, 0x31, 0x0a, 0x54, 0x32, 0x0a]);
+const GBK_CUT_TARGET_AFTER = bytes([0xc4, 0xe3, 0xba, 0xc3, 0x0a, 0x54, 0x32, 0x0a]);
 
 describe("undo preserves the recorded encoding", () => {
   it("restores the exact pre-edit GBK bytes after read → edit → undo", async () => {
@@ -260,5 +294,64 @@ describe("undo preserves the recorded encoding", () => {
     expect(caught).toBeInstanceOf(Error);
     expect((caught as { code?: string }).code).toBe("E_UNDO_STALE");
     expect(Buffer.compare(await fsReadFile(path), GBK_AFTER)).toBe(0);
+  });
+
+  it("restores both GBK members of a correlated cut byte-for-byte", async () => {
+    const dir = await tempDir();
+    const sourcePath = join(dir, "source.txt");
+    const targetPath = join(dir, "target.txt");
+    await writeFile(sourcePath, GBK_CUT_SOURCE_BEFORE);
+    await writeFile(targetPath, GBK_CUT_TARGET_BEFORE);
+    const exec = makeExec(dir);
+
+    const target = await readRows(exec, "target.txt", "gbk");
+    const source = await readRows(exec, "source.txt", "gbk");
+    await cutSpan(exec, "target.txt", target[0]!.hash, "source.txt", source[1]!.hash);
+    expect(Buffer.compare(await fsReadFile(sourcePath), GBK_CUT_SOURCE_AFTER)).toBe(0);
+    expect(Buffer.compare(await fsReadFile(targetPath), GBK_CUT_TARGET_AFTER)).toBe(0);
+
+    await undo(exec, "target.txt");
+    expect(Buffer.compare(await fsReadFile(sourcePath), GBK_CUT_SOURCE_BEFORE)).toBe(0);
+    expect(Buffer.compare(await fsReadFile(targetPath), GBK_CUT_TARGET_BEFORE)).toBe(0);
+  });
+
+  it("round-trips a UTF-16LE member reverted by a correlated undo", async () => {
+    const dir = await tempDir();
+    const sourcePath = join(dir, "source.txt");
+    const targetPath = join(dir, "target.txt");
+    const sourceBefore = Buffer.from("\uFEFFone\nbeta\ntwo\n", "utf16le");
+    await writeFile(sourcePath, sourceBefore);
+    await writeFile(targetPath, "T1\nT2\n", "utf-8");
+    const exec = makeExec(dir);
+
+    const target = await readRows(exec, "target.txt");
+    const source = await readRows(exec, "source.txt");
+    await cutSpan(exec, "target.txt", target[0]!.hash, "source.txt", source[1]!.hash);
+    expect(await fsReadFile(targetPath, "utf-8")).toBe("beta\nT2\n");
+    expect(
+      Buffer.compare(await fsReadFile(sourcePath), Buffer.from("\uFEFFone\ntwo\n", "utf16le")),
+    ).toBe(0);
+
+    await undo(exec, "target.txt");
+    expect(await fsReadFile(targetPath, "utf-8")).toBe("T1\nT2\n");
+    expect(Buffer.compare(await fsReadFile(sourcePath), sourceBefore)).toBe(0);
+  });
+
+  it("keeps a member with no recorded state in UTF-8 (no guessing)", async () => {
+    const dir = await tempDir();
+    const sourcePath = join(dir, "source.txt");
+    const targetPath = join(dir, "target.txt");
+    await writeFile(sourcePath, "a\nb\nc\nd\n", "utf-8");
+    await writeFile(targetPath, "1\n2\n3\n", "utf-8");
+    const exec = makeExec(dir);
+
+    const target = await readRows(exec, "target.txt");
+    const source = await readRows(exec, "source.txt");
+    await cutSpan(exec, "target.txt", target[0]!.hash, "source.txt", source[1]!.hash);
+    clearEncodingState();
+
+    await undo(exec, "target.txt");
+    expect(await fsReadFile(targetPath, "utf-8")).toBe("1\n2\n3\n");
+    expect(await fsReadFile(sourcePath, "utf-8")).toBe("a\nb\nc\nd\n");
   });
 });

@@ -20,14 +20,18 @@ import { DomainError } from "../../src/domain-errors.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import {
   executeUndoLastEdit,
+  getUndo,
   type UndoLastEditResult,
   type UndoMutationQueue,
 } from "../../src/edit-undo.js";
+import { resolveTarget } from "../../src/fs-write.js";
+import { toCwd } from "../../src/paths.js";
+import { readUndoTransaction } from "../../src/undo-store.js";
 import type { SandboxArgs, ToolDependencies } from "../contracts.js";
 import {
-  captureEncodingBridge,
-  finishEncodingBridge,
-  restoreEncodingBridge,
+  captureEncodingBridges,
+  finishEncodingBridges,
+  restoreEncodingBridges,
   type EncodingBridge,
 } from "../encoding-bridge.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
@@ -71,32 +75,55 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
         args as unknown as SandboxArgs,
         exec,
       );
-      let bridge: EncodingBridge | undefined;
+      let bridges: EncodingBridge[] = [];
       try {
         const path = admit(args as unknown as Record<string, unknown>, deps);
         const toolCtx = resolveToolContext(exec);
-        // WHY: stage before the core runs — the core's undo loader only speaks UTF-8,
-        // WHY: so a legacy/UTF-16 file must reach it as the decoded text, and its
-        // WHY: restored UTF-8 result is re-encoded back to the recorded state below.
-        bridge = await captureEncodingBridge(deps.io, path, toolCtx.cwd, toolCtx.signal);
+        // WHY: a correlated undo reverts every member of the cut transaction, so every
+        // WHY: member with a recorded legacy/UTF-16 state must be staged as UTF-8 before
+        // WHY: the core reads it; otherwise only the requested path survives as UTF-8.
+        bridges = await captureEncodingBridges(
+          deps.io,
+          await undoMemberFiles(path, toolCtx.cwd),
+          toolCtx.cwd,
+          toolCtx.signal,
+          "undo",
+        );
         const result = await executeUndoLastEdit({ path }, upstreamContext(toolCtx), {
           withFileMutationQueue: EXCLUSIVE_MUTATION_QUEUE,
         });
         if (result.isError === true) throw refusal(result);
         const canonical = toCanonicalValue(result);
-        if (bridge !== undefined) {
-          const warning = await finishEncodingBridge(deps.io, bridge, "undo");
-          if (warning !== undefined) canonical.content.push({ type: "text", text: warning });
-        }
+        const warnings = await finishEncodingBridges(deps.io, bridges, "undo");
+        for (const warning of warnings) canonical.content.push({ type: "text", text: warning });
         return canonical;
       } catch (error) {
-        if (bridge !== undefined) await restoreEncodingBridge(deps.io, bridge, "undo");
+        await restoreEncodingBridges(deps.io, bridges, "undo");
         throw toDshToolError(deps.sandbox.mapError(error, decision));
       }
     },
   });
 }
 
+/**
+ * The files one undo will write: the requested path for an ordinary edit, or every
+ * row of the cut transaction the path belongs to. A store read failure falls back
+ * to the requested path — the core's own refusal decides the call.
+ */
+async function undoMemberFiles(path: string, cwd: string): Promise<string[]> {
+  try {
+    const absolutePath = await resolveTarget(toCwd(path, cwd));
+    const undo = await getUndo(absolutePath);
+    if (undo?.transactionId === null || undo?.transactionId === undefined) return [path];
+    const rows = await readUndoTransaction(undo.transactionId);
+    const members = rows
+      .map((row) => row.path)
+      .filter((member): member is string => typeof member === "string");
+    return members.includes(absolutePath) ? members : [path, ...members];
+  } catch {
+    return [path];
+  }
+}
 /**
  * Validate the dsh wire arguments. The dsh root parameter object is open by design, so unknown
  * fields are refused here — an alias such as `file_path` must fail loudly, not be silently ignored.

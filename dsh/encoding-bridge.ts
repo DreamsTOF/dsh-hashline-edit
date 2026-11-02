@@ -157,3 +157,63 @@ export async function restoreEncodingBridge(
     reportDiagnostic(label, "Failed to restore the pre-mutation file bytes:", error);
   }
 }
+
+/**
+ * Capture every member of one mutation (a correlated cut's target and source
+ * files), staging each recorded legacy/UTF-16 member as UTF-8. Members without a
+ * recorded state or with a UTF-8-native state are skipped, so they keep the
+ * core's UTF-8 behavior. Staging is all-or-nothing: a mid-list failure restores
+ * the members already staged before rethrowing.
+ * @param files - the mutation's member paths, in commit order.
+ * @param label - operation name for diagnostics and rollback messages.
+ */
+export async function captureEncodingBridges(
+  io: FileIO,
+  files: readonly string[],
+  cwd: string,
+  signal: AbortSignal | undefined,
+  label: string,
+): Promise<EncodingBridge[]> {
+  const seen = new Set<string>();
+  const bridges: EncodingBridge[] = [];
+  try {
+    for (const file of files) {
+      if (typeof file !== "string") continue;
+      const absolutePath = await resolveTarget(toCwd(file, cwd));
+      if (seen.has(absolutePath)) continue;
+      seen.add(absolutePath);
+      const bridge = await captureEncodingBridge(io, file, cwd, signal);
+      if (bridge !== undefined) bridges.push(bridge);
+    }
+    return bridges;
+  } catch (error) {
+    await restoreEncodingBridges(io, bridges, label);
+    throw error;
+  }
+}
+
+/**
+ * Invert the recorded encoding over each member's core-written UTF-8 result and
+ * collect the model-facing warning of every lossy degradation.
+ */
+export async function finishEncodingBridges(
+  io: FileIO,
+  bridges: readonly EncodingBridge[],
+  label: string,
+): Promise<string[]> {
+  const warnings: string[] = [];
+  for (const bridge of bridges) {
+    const warning = await finishEncodingBridge(io, bridge, label);
+    if (warning !== undefined) warnings.push(warning);
+  }
+  return warnings;
+}
+
+/** Restore every captured member's pre-mutation bytes after a refusal (best-effort). */
+export async function restoreEncodingBridges(
+  io: FileIO,
+  bridges: readonly EncodingBridge[],
+  label: string,
+): Promise<void> {
+  for (const bridge of bridges) await restoreEncodingBridge(io, bridge, label);
+}
