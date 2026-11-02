@@ -132,12 +132,14 @@ describe("computeLCSPaths — embedding-level uniqueness", () => {
     }
   }, 20_000);
 
+  // WHY: on win32 the 3-symbol brute-force oracle takes ~22s under 9-worker load; the
+  // WHY: upstream 20s per-test ceiling fired only under parallel load, not in isolation.
   it("agrees with the brute-force oracle for every 3-symbol pair up to length 5", () => {
     const sequences = [...allSequences(SYMBOLS_3, 5)];
     for (const prev of sequences) {
       for (const curr of sequences) expectOracleAgreement(prev, curr);
     }
-  }, 20_000);
+  }, 90_000);
 
   it("retires an interval whose single LCS string has several embeddings", () => {
     const result = computeLCSPaths(descs(["A", "A", "A"]), descs(["A", "A"]), 1, 3, 1, 2);
