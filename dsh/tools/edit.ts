@@ -23,9 +23,9 @@ import { createEditTool } from "../../src/edit-tool.js";
 import { EDIT_DESCRIPTION, prepareEditArguments } from "../../src/payload-contract.js";
 import type { SandboxArgs, ToolDependencies } from "../contracts.js";
 import {
-  captureEncodingBridge,
-  finishEncodingBridge,
-  restoreEncodingBridge,
+  captureEncodingBridges,
+  finishEncodingBridges,
+  restoreEncodingBridges,
   type EncodingBridge,
 } from "../encoding-bridge.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
@@ -145,6 +145,37 @@ const EDIT_PARAMETERS = {
 } as const;
 
 /**
+ * The foreign-cut source files a correlated edit also writes. The admitted request
+ * is the normalized form, so the reference lives under `payload`; the wire shape
+ * is tolerated for callers that pass the payload through admission unchanged.
+ */
+function foreignCutMemberFiles(admitted: Record<string, unknown>): string[] {
+  const edits = admitted.edits;
+  if (!Array.isArray(edits)) return [];
+  const files: string[] = [];
+  for (const edit of edits) {
+    const item = edit as {
+      payload?: { kind?: unknown; mode?: unknown; span?: { file?: unknown } };
+      text_ref?: { file?: unknown; mode?: unknown };
+    };
+    const payload = item.payload;
+    if (
+      payload?.kind === "reference" &&
+      payload.mode === "cut" &&
+      typeof payload.span?.file === "string"
+    ) {
+      files.push(payload.span.file);
+      continue;
+    }
+    const ref = item.text_ref;
+    if (ref !== undefined && ref.mode === "cut" && typeof ref.file === "string") {
+      files.push(ref.file);
+    }
+  }
+  return files;
+}
+
+/**
  * Build the dsh `edit` tool for one agent install.
  * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
  * @returns a registry-ready dsh tool definition named `edit`.
@@ -166,20 +197,26 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         args as unknown as SandboxArgs,
         exec,
       );
-      let bridge: EncodingBridge | undefined;
+      let bridges: EncodingBridge[] = [];
       try {
         const admitted = admit(args);
         const toolCtx = resolveToolContext(exec);
-        bridge = await captureEncodingBridge(deps.io, admitted.file, toolCtx.cwd, toolCtx.signal);
+        // WHY: a foreign cut writes its source member too, so every member with a
+        // WHY: recorded legacy/UTF-16 state must be staged before the core reads it.
+        bridges = await captureEncodingBridges(
+          deps.io,
+          [admitted.file as string, ...foreignCutMemberFiles(admitted)],
+          toolCtx.cwd,
+          toolCtx.signal,
+          "edit",
+        );
         const result = await tool.execute(admitted, toolCtx.signal, upstreamContext(toolCtx));
         const canonical = toCanonicalValue(result);
-        if (bridge !== undefined) {
-          const warning = await finishEncodingBridge(deps.io, bridge, "edit");
-          if (warning !== undefined) canonical.content.push({ type: "text", text: warning });
-        }
+        const warnings = await finishEncodingBridges(deps.io, bridges, "edit");
+        for (const warning of warnings) canonical.content.push({ type: "text", text: warning });
         return canonical;
       } catch (error) {
-        if (bridge !== undefined) await restoreEncodingBridge(deps.io, bridge, "edit");
+        await restoreEncodingBridges(deps.io, bridges, "edit");
         // WHY: the pi registration re-attributes a routed E_BAD_PAYLOAD to this tool at its own
         // WHY: boundary; dsh mirrors that so an engine-emitted payload refusal names the call the
         // WHY: model must repair instead of the neutral clause. Other codes pass through unchanged.
