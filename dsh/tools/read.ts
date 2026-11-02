@@ -22,9 +22,11 @@
  *   every attempt's audit record come from the core seams, and a missing
  *   provider or unavailable grammar degrades to the exact requested window —
  *   expansion never fails a read.
- * - ADR-0043 stat-identity adoption is skipped: the wrapper materializes every
- *   read from its content, so a page is never served from a stat identity it
- *   could not prove. The cost is one content hash per read, not correctness.
+ * - ADR-0043 stat-identity adoption mirrors the core: on the default decode path
+ *   the loader's stat identity (ino/size/mtime/ctime) is passed through, so an
+ *   unchanged file adopts its committed snapshot and reuses its anchors; a moved
+ *   identity re-materializes, and a lying identity still falls back to the
+ *   content hash.
  * @module dsh-hashline-edit/tools/read
  */
 
@@ -62,6 +64,7 @@ import { MAX_READ_WINDOWS, SERVED_MAX_LINES } from "../../src/constants.js";
 import { DomainError, withPayloadSubject } from "../../src/domain-errors.js";
 import { reportDiagnostic, reportWarning } from "../../src/diagnostics.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
+import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { toCwd } from "../../src/paths.js";
 import {
@@ -86,7 +89,12 @@ import {
 import { resolveReadExpansionModeWithSource } from "../../src/read-expansion-config.js";
 import { notifyServedSpans, servedRowsToSpans } from "../../src/served-spans.js";
 import { sessionFromContext } from "../../src/served-session/index.js";
-import { snapshotHashFor, upsertSnapshotsFor } from "../../src/snapshot-store/index.js";
+import {
+  adoptStatSnapshotFor,
+  snapshotHashFor,
+  snapshotIOFor,
+  upsertSnapshotsFor,
+} from "../../src/snapshot-store/index.js";
 import { valAccess } from "../../src/validation.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
 
@@ -166,6 +174,9 @@ async function loadGovernedText(
   signal: AbortSignal | undefined,
 ): Promise<{ preloaded: LFile; decoded: DecodeResult }> {
   if (encoding !== undefined) {
+    // WHY: an explicit encoding reinterprets the bytes, so the committed snapshot's
+    // WHY: normalized text cannot be assumed to match this read; withhold the stat
+    // WHY: identity and let the content hash decide.
     const decoded = decodeGoverned(await deps.io.read(absolutePath, signal), displayPath, encoding);
     return { preloaded: { kind: "text", text: decoded.text }, decoded };
   }
@@ -177,7 +188,18 @@ async function loadGovernedText(
       displayPath,
       undefined,
     );
-    return { preloaded: { kind: "text", text: decoded.text }, decoded };
+    // WHY: the loader's stat identity is what ADR-0043 adoption needs; it is
+    // WHY: offered only on this default decode path, where a committed snapshot
+    // WHY: was authored by the same decode.
+    const stats = loaded.kind === "text" ? loaded.stats : undefined;
+    return {
+      preloaded: {
+        kind: "text",
+        text: decoded.text,
+        ...(stats !== undefined ? { stats } : {}),
+      },
+      decoded,
+    };
   } catch (error) {
     // WHY: the loader names the richer kind (an image is not a mis-encoded text
     // WHY: file); a text-classified target keeps the governance refusal with its Top-3.
@@ -388,11 +410,28 @@ async function snapshotIdOf(prepared: PrepareResult): Promise<string | undefined
 }
 
 /**
- * Record the served rows for this dsh session and materialize the snapshot
- * their leases bind to. WHY both: the mirror is what later reads/edits consult
- * for what this session has seen, while the leases are what resolve an anchor
- * to a line identity. The materialization transaction grants the leases and
- * the mirror write follows it, exactly as the core read path does.
+ * The full anchor array a materialization descriptor must carry. WHY it can be
+ * shorter after a stat adoption: ADR-0043 serves only the page's anchors, so a
+ * fallback after a failed adoption re-derives the rest without persisting.
+ */
+async function fullHashesFor(prepared: PrepareResult): Promise<string[]> {
+  if (prepared.fileHashes.length === prepared.lineTotals.split) return prepared.fileHashes;
+  return lineHashes(
+    prepared.normalized,
+    prepared.absolutePath,
+    undefined,
+    snapshotIOFor(await loadHashStore()),
+    false,
+  );
+}
+
+/**
+ * Record the served rows for this dsh session and materialize (or adopt) the
+ * snapshot their leases bind to. WHY both: the mirror is what later reads/edits
+ * consult for what this session has seen, while the leases are what resolve an
+ * anchor to a line identity. An unchanged stat identity adopts its committed
+ * snapshot (ADR-0043) and reuses that lineage; everything else materializes from
+ * the content hash, exactly as the core read path does.
  */
 async function recordServed(
   prepared: PrepareResult,
@@ -402,20 +441,40 @@ async function recordServed(
   const rows = prepared.served;
   const snapshotHash = snapshotHashFor(prepared.normalized);
   const isFullRead = plan.windows === undefined && prepared.truncation === undefined;
+  const statKey = prepared.statKey;
+  const adopted = prepared.statAdoption;
+  let snapshotId: string | undefined;
   let warning: string | undefined;
   try {
-    await upsertSnapshotsFor([
-      {
-        descriptor: {
-          path: prepared.absolutePath,
-          snapshotHash,
-          lineCount: prepared.lineTotals.split,
-          hashes: prepared.fileHashes,
-          content: prepared.normalized,
+    if (adopted !== undefined && statKey !== undefined) {
+      // WHY: ADR-0043 — an unchanged (ino, size, mtime, ctime) identity names the
+      // WHY: committed snapshot; adoption reuses its lineage and grants the served
+      // WHY: leases in the same transaction instead of re-hashing the whole file.
+      const committed = await adoptStatSnapshotFor(
+        { path: prepared.absolutePath, statKey, snapshotHash: adopted.snapshotHash },
+        { retireLeases: true, leases: { sessionKey, rows } },
+      );
+      if (committed) snapshotId = adopted.snapshotId;
+    }
+    if (snapshotId === undefined) {
+      await upsertSnapshotsFor([
+        {
+          descriptor: {
+            path: prepared.absolutePath,
+            snapshotHash,
+            lineCount: prepared.lineTotals.split,
+            hashes: await fullHashesFor(prepared),
+            content: prepared.normalized,
+          },
+          options: {
+            retireLeases: true,
+            leases: { sessionKey, rows },
+            ...(statKey !== undefined ? { statKey } : {}),
+          },
         },
-        options: { retireLeases: true, leases: { sessionKey, rows } },
-      },
-    ]);
+      ]);
+      snapshotId = isFullRead ? await snapshotIdOf(prepared) : undefined;
+    }
   } catch (error) {
     // WHY: read rows are already computed and useful; a missed materialization
     // WHY: degrades the next edit to its fail-closed path. The model is warned in
@@ -429,7 +488,6 @@ async function recordServed(
     { sessionManager: { getSessionId: () => sessionKey } },
     prepared.absolutePath,
   );
-  const snapshotId = isFullRead ? await snapshotIdOf(prepared) : undefined;
   await session.recordEpoch({
     rows,
     lineCount: prepared.lineTotals.visible,
