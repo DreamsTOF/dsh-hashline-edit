@@ -4,7 +4,7 @@
   "platform": "win32 x64",
   "node": "26.12.1",
   "pnpm": "12.0.0",
-  "commit": "1740f8ded78110f5db6e4d38c29237fdd2852bd2",
+  "commit": "d143a3868f845adcfa3273761daf0ec55856af6b",
   "package": {
     "name": "dsh-hashline-edit",
     "version": "0.1.0",
@@ -14,24 +14,26 @@
   "gate": {
     "command": "pnpm test:win",
     "status": "pass",
-    "files": { "total": 261, "passed": 257, "failed": 0, "skipped": 4 },
-    "tests": { "total": 2888, "passed": 2858, "failed": 0, "skipped": 30 },
-    "durationMs": 155590
+    "files": { "total": 264, "passed": 260, "failed": 0, "skipped": 4 },
+    "tests": { "total": 2902, "passed": 2872, "failed": 0, "skipped": 30 },
+    "durationMs": 169550
   },
   "dshLayer": {
     "command": "pnpm exec vitest run --config vitest.config.windows.ts dsh/",
-    "files": 13,
-    "tests": 135,
+    "files": 16,
+    "tests": 149,
     "status": "pass"
   },
   "build": {
     "command": "pnpm run build",
     "artifact": "lib/index.js",
-    "bytes": 413503,
-    "sha256": "FCE30B3F11F8B97A2944A08AC882074A98F72FDCFE8DBC2C226B091177C76647",
+    "bytes": 474916,
+    "sha256": "0DEDB08E688406F50477AECBFD9ABBD7BA464AA58023ECD16439BAC72A70B0DF",
     "guards": ["no inlined node_modules input", "no pi reference", "no undeclared bare import"]
   },
   "tarball": {
+    "capturedFromCommit": "1740f8ded78110f5db6e4d38c29237fdd2852bd2",
+    "note": "Captured at the t9 install smoke; the cleanup lanes changed the bundle but were not re-packed or re-installed in this baseline refresh.",
     "command": "pnpm pack --pack-destination D:\\dsh-pulgn\\.tmp\\t9-pack",
     "path": "D:\\dsh-pulgn\\.tmp\\t9-pack\\dsh-hashline-edit-0.1.0.tgz",
     "bytes": 576893,
@@ -56,6 +58,8 @@
     ]
   },
   "smoke": {
+    "capturedFromCommit": "1740f8ded78110f5db6e4d38c29237fdd2852bd2",
+    "note": "Captured at the t9 tarball install; not re-run in this baseline refresh.",
     "profile": "scratch-m2",
     "flow": ["read", "edit anchor KPCd", "undo_last_edit after session resume"],
     "anchors": ["aLtr", "KPCd", "Oc4x"],
@@ -69,16 +73,39 @@
   },
   "checks": {
     "typecheck": "pass",
-    "lint": "pass (0 warnings / 0 errors on 437 files, knip 0)",
-    "format": "pass (458 files)",
+    "lint": "pass (0 warnings / 0 errors on 441 files, knip 0)",
+    "format": "pass (463 files)",
     "build": "pass"
   },
-  "integrationFix": "dsh/write-hook.ts CapturedEncodingState is module-local now: the merged M2 branch exported it with no importer, which failed the knip step of the lint gate. Type-only change; the esbuild artifact is byte-identical to the tarball's installed lib/index.js.",
+  "integrationFix": "dsh/write-hook.ts CapturedEncodingState is module-local now: the merged M2 branch exported it with no importer, which failed the knip step of the lint gate. Type-only change; the esbuild artifact was byte-identical to the tarball's installed lib/index.js at that point.",
+  "cleanup": {
+    "mergedAt": "00074177ad95d8806c76f7d1c262ad484a2137ec",
+    "lanes": {
+      "t10": "31681ab2b7e4292b963749a5fc53ac1bc353c9f8 fix(m2): preserve the recorded encoding through undo",
+      "t11": "324eb8de985109d72c017a6967413549cb49cabb feat(m2): wire read-expansion widening into the dsh read tool",
+      "t12": "ddea2ae02b160d6f39e6d7140332e649d4bd5b3f feat(m2): adopt committed snapshots on unchanged stat identity in dsh read",
+      "t13": "7028a9c0350132ba9fedbd19df9fdcddc1700f8d fix(m2): seed a fallback guidance preset without agentPresets"
+    },
+    "fixedLimitations": [
+      "undo_last_edit now restores the recorded legacy encoding through the revert (t10): the M2 limitation that undo re-wrote GBK/UTF-16 files as UTF-8 is closed; dsh/encoding.undo.test.ts pins GBK and UTF-16LE/BOM round-trips.",
+      "Guidance override materialization now seeds a fallback preset without the deployment's agentPresets service (t13): the M2 limitation that override dirs were never materialized without agentPresets.composedPreset is closed.",
+      "dsh read now wires a per-agent read-expansion span provider (t11): the M1 limitation that read-expansion was inert in the dsh read tool is closed; the grammar runtime stays an optional external (web-tree-sitter).",
+      "dsh read now adopts a committed snapshot on unchanged stat identity (t12, ADR-0043): the M1 limitation that stat adoption was skipped is closed."
+    ],
+    "integrationFixes": [
+      "scripts/build-dsh.mjs externalizes web-tree-sitter (the optional read-expansion grammar runtime, loaded by dynamic import): t11's graph inlined it and the build's externalization guard failed.",
+      "knip.jsonc exempts the documented ToolDefinitionFactory contract type in dsh/contracts.ts: t11 installs the read factory with a per-agent span provider, so no module imports the type by name any more (the export stays part of the host-core contract)."
+    ],
+    "gate": {
+      "command": "pnpm test:win",
+      "files": { "total": 264, "passed": 260, "failed": 0, "skipped": 4 },
+      "tests": { "total": 2902, "passed": 2872, "failed": 0, "skipped": 30 },
+      "durationMs": 169550
+    }
+  },
   "limitations": [
-    "undo_last_edit restores UTF-8 text: undoing an edit on a legacy-encoded (GBK/UTF-16) file leaves the file UTF-8 with the text intact; the original encoding bytes are not restored (t8 known limitation).",
+    "ctx.fs bridge remains deferred: the core is node:fs-bound, so read/edit/undo use the local filesystem.",
     "The tarball install is a file: dependency (real directory, not a link) and its runtime dependencies resolve from the profile's node_modules; @deepseek-ai/* are not installed in the profile and are provided by the dsh loader's installed-host module base.",
-    "The smoke's model selection (agent-default-model + magpie provider) is supplied by a throwaway --patch overlay; it is environment test config, not part of the plugin package.",
-    "Guidance override materialization still requires the deployment's agentPresets.composedPreset; without it the compiled defaults register (designed fail-open, unchanged from M1).",
-    "ctx.fs bridge remains deferred: the core is node:fs-bound, so read/edit/undo use the local filesystem."
+    "The smoke's model selection (agent-default-model + magpie provider) is supplied by a throwaway --patch overlay; it is environment test config, not part of the plugin package."
   ]
 }
