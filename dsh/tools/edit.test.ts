@@ -1,0 +1,234 @@
+/**
+ * Acceptance tests for the dsh `edit` tool (lane M1).
+ *
+ * These drive the dsh definition directly (the dsh registry is out of scope here): the tool must
+ * apply an anchor-served edit, return the upstream diff/details envelope untouched, reject a stale
+ * anchor with the registry's typed code, and let the next edit chain from the diff's fresh anchors
+ * without a re-read.
+ *
+ * Served anchors come from the pi `read` tool over the same store and session the dsh wrapper
+ * uses — the serving contract is host-independent, and re-implementing it in the test would test a
+ * fixture rather than the seam.
+ */
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
+import type { SandboxController, ToolDependencies } from "../contracts.js";
+import { initHasher } from "../../src/hashline/hash-identity.js";
+import {
+  anchorRows,
+  extractHash,
+  getText,
+  setupIntegrationTest,
+  TEST_SESSION_ID,
+  useTestHome,
+  withTempFile,
+} from "../../test/support/fixtures.js";
+import { buildEditTool, EDIT_TOOL_NAME } from "./edit.js";
+import { DshToolError } from "./errors.js";
+
+useTestHome();
+
+beforeAll(async () => {
+  await initHasher();
+});
+
+/** The upstream envelope shape both dsh tools return as their canonical value. */
+interface Envelope {
+  content: Array<{ type: string; text: string }>;
+  details: { diff: string; [key: string]: unknown };
+}
+
+const sandbox: SandboxController = {
+  escalationModes: [],
+  schemaFields: () => ({
+    sandbox_permissions: { type: "string" },
+    justification: { type: "string" },
+  }),
+  resolve: async () => ({ kind: "unconfined" }),
+  mapError: (error) => error,
+};
+
+function toolDeps(): ToolDependencies {
+  // The edit use case reaches node:fs through the upstream core, not through this seam; M1 keeps
+  // the FileIO object for the read/write lanes.
+  return { io: {} as ToolDependencies["io"], sandbox };
+}
+
+interface ExecOptions {
+  /** The live working directory handed to the tool (`workingDirectory` service). */
+  cwd: string;
+  /** Where the session was created; differs from `cwd` only in the live-directory test. */
+  headerCwd?: string;
+  sessionId?: string;
+}
+
+function makeExec(options: ExecOptions): ToolRunContext {
+  const sessionId = options.sessionId ?? TEST_SESSION_ID;
+  const session = { header: { cwd: options.headerCwd ?? options.cwd } };
+  const agent = {
+    id: sessionId,
+    session,
+    ctx: {
+      get: (name: string) => (name === "workingDirectory" ? { get: () => options.cwd } : undefined),
+    },
+  };
+  return {
+    callId: "call-edit",
+    rootCallId: "call-edit",
+    name: EDIT_TOOL_NAME,
+    arguments: {},
+    signal: new AbortController().signal,
+    agent,
+    token: Symbol("edit-test"),
+    deferContext: () => {},
+    concludeTurn: () => {},
+  } as unknown as ToolRunContext;
+}
+
+/**
+ * Serve `file`'s rows to the test session, returning the bare anchors in file order.
+ * @param cwd - the directory both the pi read tool and the dsh exec resolve against.
+ * @param file - the file name to read and serve.
+ */
+async function serve(cwd: string, file: string): Promise<string[]> {
+  const { ctx, readTool } = setupIntegrationTest(cwd);
+  const result = await readTool.execute("read-1", { file }, undefined, undefined, ctx);
+  return anchorRows(getText(result)).map(extractHash);
+}
+
+describe("dsh edit tool", () => {
+  it("applies one edit and returns the upstream diff/details envelope untouched", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd, path }) => {
+      const anchors = await serve(cwd, "sample.ts");
+      const tool = buildEditTool(toolDeps());
+
+      const result = (await tool.execute(
+        {
+          file: "sample.ts",
+          edits: [{ anchor_from: anchors[1], anchor_to: anchors[1], text: "BBB" }],
+        },
+        makeExec({ cwd }),
+      )) as Envelope;
+
+      expect(await readFile(path, "utf-8")).toBe("aaa\nBBB\nccc\n");
+      expect(result.content[0]?.text).toContain("Successfully edited 1 file(s)");
+      // details.diff is the upstream projection, unchanged by the host layer.
+      expect(result.details.diff).toContain("BBB");
+    });
+  });
+
+  it("rejects a stale anchor with the registry's typed E_STALE_ANCHOR/E_TARGET_LOST code", async () => {
+    await withTempFile("sample.ts", "alpha\nbeta\ngamma\n", async ({ cwd, path }) => {
+      const anchors = await serve(cwd, "sample.ts");
+      // An out-of-band write moves the served line identity; the served anchor is now stale.
+      await writeFile(path, "alpha\nBETA\ngamma\n", "utf-8");
+      const tool = buildEditTool(toolDeps());
+
+      let caught: unknown;
+      try {
+        await tool.execute(
+          {
+            file: "sample.ts",
+            edits: [{ anchor_from: anchors[1], anchor_to: anchors[1], text: "two" }],
+          },
+          makeExec({ cwd }),
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(DshToolError);
+      const failure = caught as DshToolError;
+      expect(["E_STALE_ANCHOR", "E_TARGET_LOST"]).toContain(failure.code);
+      expect(failure.message).toContain(`[${failure.code}]`);
+      // The refusal is the model's retry instruction and must not be rewritten by the wrapper.
+      expect(failure.message).toMatch(/^\[MODEL\] \[E_/);
+      expect(await readFile(path, "utf-8")).toBe("alpha\nBETA\ngamma\n");
+    });
+  });
+
+  it("chains the next edit from the returned diff anchors without a re-read", async () => {
+    await withTempFile("sample.ts", "alpha\nbeta\ngamma\n", async ({ cwd, path }) => {
+      const anchors = await serve(cwd, "sample.ts");
+      const tool = buildEditTool(toolDeps());
+
+      const first = (await tool.execute(
+        {
+          file: "sample.ts",
+          edits: [{ anchor_from: anchors[1], anchor_to: anchors[1], text: "BETA" }],
+        },
+        makeExec({ cwd }),
+      )) as Envelope;
+      // A `+HASH│content` diff row is a served row: its anchor addresses the new line 2.
+      const fresh = /^\+([A-Za-z0-9]{4})│BETA$/m.exec(first.details.diff)?.[1];
+      expect(fresh, "the diff must expose the fresh anchor of the edited line").toBeDefined();
+
+      const second = (await tool.execute(
+        {
+          file: "sample.ts",
+          edits: [{ anchor_from: fresh!, anchor_to: fresh!, text: "BETA-CHAINED" }],
+        },
+        makeExec({ cwd }),
+      )) as Envelope;
+
+      // No read happened between the two edits; the diff anchors were the only source.
+      expect(await readFile(path, "utf-8")).toBe("alpha\nBETA-CHAINED\ngamma\n");
+      expect(second.content[0]?.text).toContain("Successfully edited");
+      expect(second.details.diff).toContain("BETA-CHAINED");
+    });
+  });
+
+  it("resolves relative paths against the live working directory, not the session header", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd, path }) => {
+      const anchors = await serve(cwd, "sample.ts");
+      // The session was created elsewhere; only the workingDirectory service names the live dir.
+      const headerCwd = await mkdtemp(join(cwd, "decoy-"));
+      const tool = buildEditTool(toolDeps());
+
+      await tool.execute(
+        {
+          file: "sample.ts",
+          edits: [{ anchor_from: anchors[1], anchor_to: anchors[1], text: "BBB" }],
+        },
+        makeExec({ cwd, headerCwd }),
+      );
+
+      expect(await readFile(path, "utf-8")).toBe("aaa\nBBB\nccc\n");
+    });
+  });
+
+  it("keeps dsh escalation fields out of the upstream wire payload", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd, path }) => {
+      const anchors = await serve(cwd, "sample.ts");
+      // A confining install advertises the two escalation fields; the upstream wire does not know them.
+      const confined: SandboxController = {
+        escalationModes: ["workspace-write"],
+        schemaFields: () => ({
+          sandbox_permissions: { type: "string", enum: ["workspace-write"] },
+          justification: { type: "string" },
+        }),
+        resolve: async () => ({
+          kind: "confined",
+          policy: { mode: "workspace-write", workspaceRoot: cwd },
+        }),
+        mapError: (error) => error,
+      };
+      const tool = buildEditTool({ io: {} as ToolDependencies["io"], sandbox: confined });
+
+      const result = (await tool.execute(
+        {
+          file: "sample.ts",
+          edits: [{ anchor_from: anchors[1], anchor_to: anchors[1], text: "BBB" }],
+          sandbox_permissions: "workspace-write",
+          justification: "the workspace file needs this edit",
+        },
+        makeExec({ cwd }),
+      )) as Envelope;
+
+      expect(await readFile(path, "utf-8")).toBe("aaa\nBBB\nccc\n");
+      expect(result.content[0]?.text).toContain("Successfully edited");
+    });
+  });
+});
