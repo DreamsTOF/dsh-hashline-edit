@@ -1,0 +1,523 @@
+/**
+ * The pwsh shell-view seam: turns a whitelisted read-only file command's stdout
+ * into anchored rows for the same file on disk, so shell output is editable.
+ *
+ * Three steps, each fail-closed:
+ * - {@link parse} admits only commands whose output is the file's own lines
+ *   (`Get-Content`/`type`/`cat`, an optional `Select-Object -First/-Last/-Skip`
+ *   bound, `Select-String`, and `rg` with an explicit single file);
+ * - {@link align} maps the stdout lines back to disk lines with a monotonic
+ *   match that must be unique — duplicate content without a unique position is
+ *   ambiguous and refuses;
+ * - {@link plan} serves the aligned lines through the read tool's seam (governed
+ *   decode, stat adoption, snapshot materialization, leases) and returns
+ *   `HASH│content` rows.
+ *
+ * Anything unmodelled — an unknown pipe, redirection, a wildcard path, formatted
+ * output, a truncated capture — makes {@link plan} return `undefined`, and the
+ * host passes the raw output through. The shell view must never guess.
+ * @module dsh-hashline-edit/shell-view
+ */
+
+import { reportDiagnostic } from "../src/diagnostics.js";
+import { HASH_SEP } from "../src/hashline/hash-identity.js";
+import type { ToolDependencies } from "./contracts.js";
+import { decodeFileLines, serveFileLines } from "./tools/read.js";
+
+/** A parsed whitelisted command: one file and the transform its output is. */
+export type ParsedShellCommand =
+  | { readonly kind: "full"; readonly path: string }
+  | {
+      readonly kind: "first" | "last" | "skip";
+      readonly path: string;
+      /** The `-First`/`-Last`/`-Skip` argument. */
+      readonly count: number;
+    }
+  | { readonly kind: "search"; readonly path: string };
+
+/** One command's facts plus the captured stdout and the session to serve to. */
+export interface ShellViewRequest {
+  readonly command: string;
+  /** The captured stdout, split into lines (trailing newline already removed). */
+  readonly stdoutLines: readonly string[];
+  readonly cwd: string;
+  /** The session whose served anchors the following `edit` will use. */
+  readonly sessionKey: string;
+  readonly signal: AbortSignal | undefined;
+}
+
+/** The plan the host renders instead of the raw shell output. */
+export interface ShellViewPlan {
+  /** The path exactly as the command named it. */
+  readonly path: string;
+  readonly cwd: string;
+  /** 1-based disk line numbers, ascending. */
+  readonly lineNumbers: number[];
+  /** `HASH│content` rows for those lines, in line order. */
+  readonly rows: string[];
+}
+
+/** Lower-case equality for command names, flags and Windows paths. */
+function eq(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+/** The last segment of a Windows or POSIX path. */
+function baseName(value: string): string {
+  const parts = value.split(/[\\/]/u);
+  return parts[parts.length - 1] ?? "";
+}
+
+/**
+ * The one file a token may name. WHY wildcard characters refuse the command:
+ * `Get-Content *.txt` reads an unknown number of files, so there is no single
+ * file whose lines stdout belongs to.
+ */
+function usablePath(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const path = value.trim();
+  if (path.length === 0 || path.startsWith("-")) return undefined;
+  if (/[*?[\]]/u.test(path)) return undefined;
+  return path;
+}
+
+/**
+ * Split a command into tokens, respecting quotes and emitting `|` as its own
+ * token. Redirection (`>`/`<`) and statement separators (`;`) refuse the whole
+ * command: their output is not the file's lines.
+ */
+function tokenize(command: string): string[] | undefined {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  const flush = (): void => {
+    if (current !== "") {
+      tokens.push(current);
+      current = "";
+    }
+  };
+  for (const char of command) {
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else current += char;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === "|") {
+      flush();
+      tokens.push("|");
+      continue;
+    }
+    if (char === ">" || char === "<" || char === ";") return undefined;
+    if (char === " " || char === "\t" || char === "\r" || char === "\n") {
+      flush();
+      continue;
+    }
+    current += char;
+  }
+  if (quote !== undefined) return undefined;
+  flush();
+  return tokens.length === 0 ? undefined : tokens;
+}
+
+/** `Get-Content [-Path|-LiteralPath] <file>`; every other switch is unmodelled. */
+function getContentPath(stage: readonly string[]): string | undefined {
+  let path: string | undefined;
+  for (let index = 1; index < stage.length; index += 1) {
+    const token = stage[index];
+    if (token === undefined) return undefined;
+    if (eq(token, "-path") || eq(token, "-literalpath")) {
+      if (path !== undefined) return undefined;
+      path = usablePath(stage[index + 1]);
+      index += 1;
+      if (path === undefined) return undefined;
+      continue;
+    }
+    if (token.startsWith("-") || path !== undefined) return undefined;
+    path = usablePath(token);
+    if (path === undefined) return undefined;
+  }
+  return path;
+}
+
+/** `type <file>` / `cat <file>`: an alias with exactly one path and no switches. */
+function aliasPath(stage: readonly string[]): string | undefined {
+  if (stage.length !== 2) return undefined;
+  return usablePath(stage[1]);
+}
+
+/** `Select-Object -First|-Last|-Skip <n>`: exactly one bound, nothing else. */
+function selectObjectBound(
+  stage: readonly string[],
+): { kind: "first" | "last" | "skip"; count: number } | undefined {
+  if (stage[0] === undefined || !eq(stage[0], "select-object")) return undefined;
+  let bound: { kind: "first" | "last" | "skip"; count: number } | undefined;
+  for (let index = 1; index < stage.length; index += 1) {
+    const token = stage[index];
+    if (token === undefined || bound !== undefined) return undefined;
+    const lower = token.toLowerCase();
+    let kind: "first" | "last" | "skip";
+    if (lower === "-first") kind = "first";
+    else if (lower === "-last") kind = "last";
+    else if (lower === "-skip") kind = "skip";
+    else return undefined;
+    const raw = stage[index + 1];
+    index += 1;
+    if (raw === undefined || !/^\d+$/u.test(raw)) return undefined;
+    const count = Number(raw);
+    if (!Number.isSafeInteger(count)) return undefined;
+    bound = { kind, count };
+  }
+  return bound;
+}
+
+/**
+ * `Select-String [-Pattern] <pattern> [-Path|-LiteralPath] <file>`. WHY the
+ * positional binding is spelled out instead of taking "the last argument": a
+ * single positional is a pattern that searches the whole directory, and a
+ * second path would mean the output spans files this seam cannot name.
+ */
+function selectStringPath(stage: readonly string[]): string | undefined {
+  if (stage[0] === undefined || !eq(stage[0], "select-string")) return undefined;
+  const positionals: string[] = [];
+  let patternSeen = false;
+  let path: string | undefined;
+  let pathFromFlag = false;
+  for (let index = 1; index < stage.length; index += 1) {
+    const token = stage[index];
+    if (token === undefined) return undefined;
+    const lower = token.toLowerCase();
+    if (lower === "-path" || lower === "-literalpath") {
+      if (pathFromFlag) return undefined;
+      path = usablePath(stage[index + 1]);
+      index += 1;
+      pathFromFlag = true;
+      if (path === undefined) return undefined;
+      continue;
+    }
+    if (lower === "-pattern") {
+      const value = stage[index + 1];
+      index += 1;
+      if (value === undefined || value === "|") return undefined;
+      patternSeen = true;
+      continue;
+    }
+    if (lower === "-simplematch" || lower === "-casesensitive" || lower === "-noemphasis") {
+      continue;
+    }
+    if (token.startsWith("-")) return undefined;
+    positionals.push(token);
+  }
+  if (pathFromFlag) {
+    const expected = patternSeen ? 0 : 1;
+    return positionals.length === expected ? path : undefined;
+  }
+  if (patternSeen) return positionals.length === 1 ? usablePath(positionals[0]) : undefined;
+  return positionals.length === 2 ? usablePath(positionals[1]) : undefined;
+}
+
+/**
+ * `rg <pattern> <file>`. WHY no switches: an option can change the output
+ * shape (line numbers, context, headings), and this seam only models the plain
+ * `LINE:TEXT` form for one explicit file.
+ */
+function rgPath(stage: readonly string[]): string | undefined {
+  if (stage[0] === undefined || !eq(stage[0], "rg")) return undefined;
+  const positionals: string[] = [];
+  for (const token of stage.slice(1)) {
+    if (token.startsWith("-")) return undefined;
+    positionals.push(token);
+  }
+  return positionals.length === 2 ? usablePath(positionals[1]) : undefined;
+}
+
+/**
+ * Parse one command against the file-view whitelist.
+ * @param command - the raw pwsh command line.
+ * @returns the parsed command, or `undefined` when the output is not a plain
+ *   view of exactly one file.
+ */
+export function parse(command: string): ParsedShellCommand | undefined {
+  const tokens = tokenize(command);
+  if (tokens === undefined) return undefined;
+  const stages: string[][] = [[]];
+  for (const token of tokens) {
+    if (token === "|") {
+      const current = stages[stages.length - 1];
+      if (current === undefined || current.length === 0) return undefined;
+      stages.push([]);
+      continue;
+    }
+    stages[stages.length - 1]?.push(token);
+  }
+  if (stages.some((stage) => stage.length === 0)) return undefined;
+  const head = stages[0]?.[0];
+  if (head === undefined) return undefined;
+  const first = stages[0];
+  if (first === undefined) return undefined;
+
+  if (stages.length === 1) {
+    if (eq(head, "get-content")) {
+      const path = getContentPath(first);
+      return path === undefined ? undefined : { kind: "full", path };
+    }
+    if (eq(head, "type") || eq(head, "cat")) {
+      const path = aliasPath(first);
+      return path === undefined ? undefined : { kind: "full", path };
+    }
+    if (eq(head, "select-string")) {
+      const path = selectStringPath(first);
+      return path === undefined ? undefined : { kind: "search", path };
+    }
+    if (eq(head, "rg")) {
+      const path = rgPath(first);
+      return path === undefined ? undefined : { kind: "search", path };
+    }
+    return undefined;
+  }
+
+  const second = stages[1];
+  if (stages.length !== 2 || second === undefined || !eq(head, "get-content")) return undefined;
+  const path = getContentPath(first);
+  const bound = selectObjectBound(second);
+  if (path === undefined || bound === undefined) return undefined;
+  return { kind: bound.kind, path, count: bound.count };
+}
+
+/** First index in `sorted` strictly greater than `after`, or undefined. */
+function firstGreater(sorted: readonly number[], after: number): number | undefined {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((sorted[middle] ?? -1) <= after) low = middle + 1;
+    else high = middle;
+  }
+  return sorted[low];
+}
+
+/** Last index in `sorted` strictly less than `before`, or undefined. */
+function lastLess(sorted: readonly number[], before: number): number | undefined {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((sorted[middle] ?? -1) < before) low = middle + 1;
+    else high = middle;
+  }
+  return low === 0 ? undefined : sorted[low - 1];
+}
+
+/**
+ * Map stdout lines back to 1-based disk line numbers with a strictly increasing
+ * (monotonic) match.
+ *
+ * WHY uniqueness is required: an anchor served for the wrong occurrence of a
+ * duplicated line would edit the wrong line. The match is unique exactly when,
+ * for every output line, the earliest and the latest feasible disk position are
+ * the same — so duplicates may only resolve when their monotonic position is
+ * forced. `lineHints` pins a search tool's own line numbers, which is stronger
+ * evidence than content alone.
+ *
+ * @param stdoutLines - the captured output lines, in order.
+ * @param fileLines - the file's decoded visible lines.
+ * @param lineHints - optional 1-based line numbers the output names.
+ * @returns ascending 1-based line numbers, or `undefined` when no unique match exists.
+ */
+export function align(
+  stdoutLines: readonly string[],
+  fileLines: readonly string[],
+  lineHints?: readonly number[],
+): number[] | undefined {
+  if (stdoutLines.length === 0 || stdoutLines.length > fileLines.length) return undefined;
+  if (lineHints !== undefined && lineHints.length !== stdoutLines.length) return undefined;
+
+  const needsContentLookup =
+    lineHints === undefined || lineHints.some((hint) => hint === undefined);
+  const candidates: number[][] = [];
+  if (!needsContentLookup) {
+    for (let index = 0; index < stdoutLines.length; index += 1) {
+      const raw = lineHints?.[index];
+      if (raw === undefined || !Number.isSafeInteger(raw) || raw < 1 || raw > fileLines.length) {
+        return undefined;
+      }
+      if (fileLines[raw - 1] !== stdoutLines[index]) return undefined;
+      candidates.push([raw - 1]);
+    }
+  } else {
+    const wanted = new Set(stdoutLines);
+    const positionsByText = new Map<string, number[]>();
+    for (let index = 0; index < fileLines.length; index += 1) {
+      const text = fileLines[index];
+      if (text === undefined || !wanted.has(text)) continue;
+      const bucket = positionsByText.get(text);
+      if (bucket === undefined) positionsByText.set(text, [index]);
+      else bucket.push(index);
+    }
+    for (let index = 0; index < stdoutLines.length; index += 1) {
+      const hint = lineHints?.[index];
+      if (hint !== undefined) {
+        if (!Number.isSafeInteger(hint) || hint < 1 || hint > fileLines.length) return undefined;
+        if (fileLines[hint - 1] !== stdoutLines[index]) return undefined;
+        candidates.push([hint - 1]);
+        continue;
+      }
+      const bucket = positionsByText.get(stdoutLines[index] ?? "");
+      if (bucket === undefined) return undefined;
+      candidates.push(bucket);
+    }
+  }
+
+  const earliest: number[] = Array.from({ length: stdoutLines.length }, () => 0);
+  let cursor = -1;
+  for (let index = 0; index < candidates.length; index += 1) {
+    const bucket = candidates[index];
+    if (bucket === undefined) return undefined;
+    const next = firstGreater(bucket, cursor);
+    if (next === undefined) return undefined;
+    earliest[index] = next;
+    cursor = next;
+  }
+
+  const latest: number[] = Array.from({ length: stdoutLines.length }, () => 0);
+  cursor = fileLines.length;
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const bucket = candidates[index];
+    if (bucket === undefined) return undefined;
+    const previous = lastLess(bucket, cursor);
+    if (previous === undefined) return undefined;
+    latest[index] = previous;
+    cursor = previous;
+  }
+
+  const lines: number[] = [];
+  for (let index = 0; index < stdoutLines.length; index += 1) {
+    const only = earliest[index];
+    if (only === undefined || only !== latest[index]) return undefined;
+    lines.push(only + 1);
+  }
+  return lines;
+}
+
+/** The line-number/content pairs a search tool's formatted output names. */
+interface ExtractedSearchLines {
+  readonly contents: string[];
+  readonly lineNumbers: number[];
+}
+
+/**
+ * Extract `LINE:TEXT` / `PATH:LINE:TEXT` lines from `Select-String`/`rg` output.
+ * WHY the label check: a capture that names another file cannot be served from
+ * this one, even if a line happens to match.
+ */
+function extractSearchLines(
+  stdoutLines: readonly string[],
+  path: string,
+): ExtractedSearchLines | undefined {
+  const contents: string[] = [];
+  const lineNumbers: number[] = [];
+  for (const raw of stdoutLines) {
+    const match = /^(?:(.*?):)?(\d+):(.*)$/u.exec(raw);
+    if (match === null) return undefined;
+    const [, label, digits, content] = match;
+    if (digits === undefined || content === undefined) return undefined;
+    const line = Number(digits);
+    if (!Number.isSafeInteger(line) || line < 1) return undefined;
+    if (label !== undefined && label !== "") {
+      const named = baseName(label);
+      const target = baseName(path);
+      if (named === "" || target === "" || !eq(named, target)) return undefined;
+    }
+    contents.push(content);
+    lineNumbers.push(line);
+  }
+  return { contents, lineNumbers };
+}
+
+/**
+ * Constrain one transform's alignment to the bounds the command itself implies.
+ * WHY: `-First 3` can only have served the first three lines, so a match
+ * elsewhere (or a short/long capture) means the output is not what the command
+ * names — truncation and rewriting must pass through instead of serving anchors.
+ */
+function alignTransform(
+  command: ParsedShellCommand,
+  fileLines: readonly string[],
+  stdoutLines: readonly string[],
+): number[] | undefined {
+  const aligned = align(stdoutLines, fileLines);
+  if (aligned === undefined) return undefined;
+  const total = fileLines.length;
+  if (command.kind === "full") {
+    return stdoutLines.length === total ? aligned : undefined;
+  }
+  if (command.kind === "search") return aligned;
+  const expected =
+    command.kind === "skip" ? Math.max(0, total - command.count) : Math.min(command.count, total);
+  if (stdoutLines.length !== expected) return undefined;
+  if (command.kind === "first") return aligned[0] === 1 ? aligned : undefined;
+  if (command.kind === "last") return aligned[aligned.length - 1] === total ? aligned : undefined;
+  return aligned[0] === command.count + 1 ? aligned : undefined;
+}
+
+/**
+ * Turn one whitelisted command's captured output into anchored rows for the
+ * file on disk, serving (and leasing) exactly the aligned lines.
+ *
+ * @param deps - host seams; `deps.io` is the only filesystem access used.
+ * @param request - the command, captured stdout, working directory and session.
+ * @returns the plan, or `undefined` when the host must pass the output through.
+ */
+export async function plan(
+  deps: ToolDependencies,
+  request: ShellViewRequest,
+): Promise<ShellViewPlan | undefined> {
+  const command = parse(request.command);
+  if (command === undefined || request.stdoutLines.length === 0) return undefined;
+  try {
+    // WHY: autoGuess — the shell already decoded the bytes to text, and the
+    // WHY: alignment below re-verifies every line, so a wrong code page guess
+    // WHY: cannot serve a wrong anchor — it fails the match instead.
+    const fileLines = await decodeFileLines(deps, {
+      path: command.path,
+      cwd: request.cwd,
+      signal: request.signal,
+      autoGuess: true,
+    });
+    let lineNumbers: number[] | undefined;
+    if (command.kind === "search") {
+      const extracted = extractSearchLines(request.stdoutLines, command.path);
+      if (extracted === undefined) return undefined;
+      lineNumbers = align(extracted.contents, fileLines, extracted.lineNumbers);
+    } else {
+      lineNumbers = alignTransform(command, fileLines, request.stdoutLines);
+    }
+    if (lineNumbers === undefined) return undefined;
+
+    const served = await serveFileLines(deps, {
+      path: command.path,
+      cwd: request.cwd,
+      sessionKey: request.sessionKey,
+      signal: request.signal,
+      lineNumbers,
+      autoGuess: true,
+    });
+    if (served.length !== lineNumbers.length) return undefined;
+    const byLine = new Map(served.map((row) => [row.line, row] as const));
+    const rows: string[] = [];
+    for (const line of lineNumbers) {
+      const row = byLine.get(line);
+      if (row === undefined) return undefined;
+      rows.push(`${row.hash}${HASH_SEP}${row.text}`);
+    }
+    return { path: command.path, cwd: request.cwd, lineNumbers, rows };
+  } catch (error) {
+    // WHY: a shell view is an optional convenience; an unreadable, oversized or
+    // WHY: otherwise unservable target must leave the raw shell output intact.
+    reportDiagnostic("shell-view", "Could not serve the shell view; passing through:", error);
+    return undefined;
+  }
+}
