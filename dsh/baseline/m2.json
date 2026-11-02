@@ -1,0 +1,84 @@
+{
+  "milestone": "M2",
+  "capturedAt": "2026-11-02",
+  "platform": "win32 x64",
+  "node": "26.12.1",
+  "pnpm": "12.0.0",
+  "commit": "1740f8ded78110f5db6e4d38c29237fdd2852bd2",
+  "package": {
+    "name": "dsh-hashline-edit",
+    "version": "0.1.0",
+    "main": "./lib/index.js",
+    "types": "./lib/types/dsh/index.d.ts"
+  },
+  "gate": {
+    "command": "pnpm test:win",
+    "status": "pass",
+    "files": { "total": 261, "passed": 257, "failed": 0, "skipped": 4 },
+    "tests": { "total": 2888, "passed": 2858, "failed": 0, "skipped": 30 },
+    "durationMs": 155590
+  },
+  "dshLayer": {
+    "command": "pnpm exec vitest run --config vitest.config.windows.ts dsh/",
+    "files": 13,
+    "tests": 135,
+    "status": "pass"
+  },
+  "build": {
+    "command": "pnpm run build",
+    "artifact": "lib/index.js",
+    "bytes": 413503,
+    "sha256": "FCE30B3F11F8B97A2944A08AC882074A98F72FDCFE8DBC2C226B091177C76647",
+    "guards": ["no inlined node_modules input", "no pi reference", "no undeclared bare import"]
+  },
+  "tarball": {
+    "command": "pnpm pack --pack-destination D:\\dsh-pulgn\\.tmp\\t9-pack",
+    "path": "D:\\dsh-pulgn\\.tmp\\t9-pack\\dsh-hashline-edit-0.1.0.tgz",
+    "bytes": 576893,
+    "entries": 201,
+    "install": "dsh plugin --profile scratch-m2 add <tarball>",
+    "profileDependency": "file:D:/dsh-pulgn/.tmp/t9-pack/dsh-hashline-edit-0.1.0.tgz",
+    "installedPath": "%USERPROFILE%\\.dsh\\profiles\\scratch-m2\\node_modules\\dsh-hashline-edit",
+    "installedIsLink": false,
+    "installedLibSha256": "FCE30B3F11F8B97A2944A08AC882074A98F72FDCFE8DBC2C226B091177C76647",
+    "runtimeDepsResolvedFromProfile": [
+      "diff",
+      "file-type",
+      "iconv-lite",
+      "typebox",
+      "unbash",
+      "xxhash-wasm"
+    ],
+    "hostProvidedModules": [
+      "@deepseek-ai/dsh-tools",
+      "@deepseek-ai/dsh-fs",
+      "@deepseek-ai/dsh-home-paths"
+    ]
+  },
+  "smoke": {
+    "profile": "scratch-m2",
+    "flow": ["read", "edit anchor KPCd", "undo_last_edit after session resume"],
+    "anchors": ["aLtr", "KPCd", "Oc4x"],
+    "session": "session-8546f679-5be7-40a1-95f6-b7674b96bb3d",
+    "sha256Before": "9AED7D04410BE0AEE21B86570884FC6662A5CAEAD66EBB9BF1AB3B30FF4F14CA",
+    "sha256After": "9AED7D04410BE0AEE21B86570884FC6662A5CAEAD66EBB9BF1AB3B30FF4F14CA",
+    "evidence": [
+      "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m2\\run_read_edit.jsonl",
+      "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m2\\run_undo.jsonl"
+    ]
+  },
+  "checks": {
+    "typecheck": "pass",
+    "lint": "pass (0 warnings / 0 errors on 437 files, knip 0)",
+    "format": "pass (458 files)",
+    "build": "pass"
+  },
+  "integrationFix": "dsh/write-hook.ts CapturedEncodingState is module-local now: the merged M2 branch exported it with no importer, which failed the knip step of the lint gate. Type-only change; the esbuild artifact is byte-identical to the tarball's installed lib/index.js.",
+  "limitations": [
+    "undo_last_edit restores UTF-8 text: undoing an edit on a legacy-encoded (GBK/UTF-16) file leaves the file UTF-8 with the text intact; the original encoding bytes are not restored (t8 known limitation).",
+    "The tarball install is a file: dependency (real directory, not a link) and its runtime dependencies resolve from the profile's node_modules; @deepseek-ai/* are not installed in the profile and are provided by the dsh loader's installed-host module base.",
+    "The smoke's model selection (agent-default-model + magpie provider) is supplied by a throwaway --patch overlay; it is environment test config, not part of the plugin package.",
+    "Guidance override materialization still requires the deployment's agentPresets.composedPreset; without it the compiled defaults register (designed fail-open, unchanged from M1).",
+    "ctx.fs bridge remains deferred: the core is node:fs-bound, so read/edit/undo use the local filesystem."
+  ]
+}
