@@ -211,6 +211,14 @@ describe("dsh shell view — plan", () => {
     );
     expect(absolute?.lineNumbers).toEqual([2]);
     expect(rowTexts(absolute?.rows ?? [])).toEqual(["beta"]);
+
+    const padded = await runPlan(
+      "Select-String -Pattern beta -Path sample.txt",
+      ["", "sample.txt:2:beta", ""],
+      dir,
+    );
+    expect(padded?.lineNumbers).toEqual([2]);
+    expect(rowTexts(padded?.rows ?? [])).toEqual(["beta"]);
   });
 
   it("honours Select-Object -First/-Last/-Skip bounds", async () => {

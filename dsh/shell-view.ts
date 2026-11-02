@@ -420,6 +420,10 @@ function extractSearchLines(
   const contents: string[] = [];
   const lineNumbers: number[] = [];
   for (const raw of stdoutLines) {
+    // WHY: PowerShell formats Select-String output with surrounding blank lines; they are
+    // WHY: not result rows (an empty matched line still renders as `path:N:`), so they must
+    // WHY: not defeat extraction.
+    if (raw.trim() === "") continue;
     const match = /^(?:(.*?):)?(\d+):(.*)$/u.exec(raw);
     if (match === null) return undefined;
     const [, label, digits, content] = match;
