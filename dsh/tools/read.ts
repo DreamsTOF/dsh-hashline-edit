@@ -17,8 +17,11 @@
  * - `around_anchor` windows are admitted and resolved against this session's
  *   active lineage, for both modes (spec §4.3 carries no mode qualifier); only
  *   a served read leases the rows it renders.
- * - read expansion (AST widening) is inert: the host does not inject a
- *   `SpanProvider`, which is the core's own no-provider behavior.
+ * - Read expansion mirrors `src/read.ts`: the host entry injects the composed
+ *   provider (`createDefaultReadSpanProvider`), the `read.expansion` mode and
+ *   every attempt's audit record come from the core seams, and a missing
+ *   provider or unavailable grammar degrades to the exact requested window —
+ *   expansion never fails a read.
  * - ADR-0043 stat-identity adoption is skipped: the wrapper materializes every
  *   read from its content, so a page is never served from a stat identity it
  *   could not prove. The cost is one content hash per read, not correctness.
@@ -48,16 +51,39 @@ import {
 import {
   admitReadRequest,
   planWindows,
+  type AdmittedRequest,
   type AnchorResolver,
   type RawReadParams,
+  type RenderMode,
   type WindowPlan,
 } from "../../src/file-content/admission.js";
+import { visibleLineTotal, walkLines } from "../../src/file-content/line-walker.js";
 import { MAX_READ_WINDOWS, SERVED_MAX_LINES } from "../../src/constants.js";
 import { DomainError, withPayloadSubject } from "../../src/domain-errors.js";
-import { reportDiagnostic } from "../../src/diagnostics.js";
+import { reportDiagnostic, reportWarning } from "../../src/diagnostics.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { toCwd } from "../../src/paths.js";
+import {
+  recordReadExpansion,
+  recordReadExpansionRuntimeAbsent,
+  recordReadExpansionToggleOff,
+  type ReadExpansionLogEntry,
+} from "../../src/read-expansion/audit.js";
+import { createReadSpanProvider } from "../../src/read-expansion/read-provider.js";
+import {
+  applyExpansions,
+  expansionNotes,
+  foldWindows,
+  widenWindow,
+  TRIGGER_MAX,
+  type ExpandedRead,
+  type ExpansionDecision,
+  type FoldedWindow,
+  type OffsetWindow,
+  type SpanProvider,
+} from "../../src/read-expansion/span-expansion.js";
+import { resolveReadExpansionModeWithSource } from "../../src/read-expansion-config.js";
 import { notifyServedSpans, servedRowsToSpans } from "../../src/served-spans.js";
 import { sessionFromContext } from "../../src/served-session/index.js";
 import { snapshotHashFor, upsertSnapshotsFor } from "../../src/snapshot-store/index.js";
@@ -73,7 +99,8 @@ const READ_DESCRIPTION =
   "recorded as served for this session. `verbatim` mode returns the same page as plain text with " +
   "no anchors, so nothing is served. Supports a single offset/limit page, several line windows " +
   "(offset/limit or around_anchor ± radius), and an explicit text encoding for files that are not " +
-  "UTF-8.";
+  "UTF-8. A small requested window may widen to its enclosing function, method or section; a " +
+  "`[widened …]` note names the block that was served.";
 
 /** The non-UTF-8 names the model-facing schema advertises. */
 const ADVERTISED_ENCODINGS = "gbk, big5, shift_jis, euc-kr, windows-1251, utf16le";
@@ -85,6 +112,24 @@ const RENDER_MODES = ["served", "verbatim"] as const;
 interface ReadResult {
   text: string;
   warning?: string;
+}
+
+/** Optional host wiring for the read tool, mirroring `regRead`'s provider option. */
+export interface ReadToolOptions {
+  /**
+   * Read-expansion provider. Absent keeps the exact pre-expansion read — the
+   * same no-provider behavior as `src/read.ts` without `options.spanProvider`.
+   */
+  readonly spanProvider?: SpanProvider;
+}
+
+/**
+ * The production read-expansion provider. The host entry creates one per agent
+ * install (matching the pi entry's one-per-plugin `createReadSpanProvider()`),
+ * then hands it to {@link buildReadTool} through {@link ReadToolOptions}.
+ */
+export function createDefaultReadSpanProvider(): SpanProvider {
+  return createReadSpanProvider();
 }
 
 /**
@@ -159,13 +204,7 @@ function unsupportedLoaded(path: string, file: LFile): DomainError {
   }
   return new DomainError("E_UNSUPPORTED_FILE", { path, kind: "image" });
 }
-/**
- * Drop the loader's `stats` from a preloaded text file. WHY: `prepareFile` uses
- * `stats` for ADR-0043 stat-identity adoption, which serves only the page's
- * anchors; this wrapper then materializes the *whole* file's identity, so the
- * two disagree. Without `stats` the core derives the full anchor array, which
- * is exactly what the materialization descriptor needs.
- */
+
 /** The `E_UNSUPPORTED_FILE` one non-text target owes, shaped exactly like the core's. */
 function unsupportedFile(path: string, prepared: PrepareResult): DomainError {
   if (prepared.kind === "directory") {
@@ -199,6 +238,139 @@ function pageOptions(plan: WindowPlan): {
     if (only !== undefined) return { offset: only.offset, limit: only.limit };
   }
   return { windows };
+}
+
+/** Whether an original requested window sits inside a folded span. */
+function windowInside(outer: OffsetWindow, inner: OffsetWindow): boolean {
+  return (
+    inner.offset >= outer.offset && inner.offset + inner.limit - 1 <= outer.offset + outer.limit - 1
+  );
+}
+
+/** One audit record for an applied or refused expansion attempt. */
+function auditEntryFor(
+  decision: ExpansionDecision,
+  group: FoldedWindow,
+  file: string,
+  mode: RenderMode,
+): ReadExpansionLogEntry {
+  const base = { file, mode, requested: group.requested, outcome: decision.outcome } as const;
+  if (decision.outcome === "applied") {
+    const { window, record } = decision.expansion;
+    return {
+      ...base,
+      served: { startLine: window.offset, endLine: window.offset + window.limit - 1 },
+      label: `${record.kind} ${record.name}`,
+      kind: record.kind,
+      name: record.name,
+      source: record.source,
+      ...(record.clamped === true ? { clamped: true } : {}),
+      ...(record.source === "md" ? { section: record.span } : {}),
+    };
+  }
+  return {
+    ...base,
+    reason: decision.reason,
+    ...(decision.span === undefined ? {} : { section: decision.span }),
+    ...(decision.kind === undefined ? {} : { kind: decision.kind }),
+    ...(decision.name === undefined ? {} : { name: decision.name }),
+    ...(decision.source === undefined ? {} : { source: decision.source }),
+    ...(decision.language === undefined ? {} : { language: decision.language }),
+    ...(decision.blockSize === undefined ? {} : { blockSize: decision.blockSize }),
+    ...(decision.kind === undefined || decision.name === undefined
+      ? {}
+      : { label: `${decision.kind} ${decision.name}` }),
+  };
+}
+
+/** What one requested page became after the expansion attempt. */
+interface ExpansionOutcome {
+  expandedRead?: ExpandedRead;
+}
+
+/** Everything one expansion attempt needs from the read it belongs to. */
+interface ExpansionRequest {
+  readonly provider: SpanProvider;
+  readonly request: AdmittedRequest;
+  readonly plan: WindowPlan;
+  readonly mode: RenderMode;
+  readonly cwd: string;
+  readonly sessionKey: string;
+  /** The normalized text, decoded lazily (and only once) through the read's own seam. */
+  readonly normalized: () => Promise<NormText | undefined>;
+}
+
+/**
+ * The expansion step of one read, mirroring `src/read.ts`: resolve the
+ * `read.expansion` rung, fold the requested windows, widen each fold against
+ * the provider, and audit every attempt. WHY it returns the plan's replacement
+ * instead of throwing: a missing grammar, a cold fetch or a provider fault is
+ * "no boundary", so the caller renders exactly the window it was asked for.
+ */
+async function expandPage(input: ExpansionRequest): Promise<ExpansionOutcome> {
+  const { provider, request, plan, mode, cwd, sessionKey } = input;
+  const windows = plan.windows;
+  if (windows === undefined || windows.length === 0) return {};
+  const readExpansion = resolveReadExpansionModeWithSource(cwd, (reason) =>
+    reportWarning("read-expansion", reason),
+  );
+  if (readExpansion.value === "off") {
+    // WHY: off still answers "why did this read not widen?" without provider work.
+    for (const group of foldWindows(windows)) {
+      recordReadExpansionToggleOff(
+        auditEntryFor({ outcome: "refused", reason: "toggle_off" }, group, request.file, mode),
+        sessionKey,
+        readExpansion.source,
+      );
+    }
+    return {};
+  }
+
+  const folded = foldWindows(windows);
+  const needsText = folded.some((group) => group.window.limit <= TRIGGER_MAX);
+  let totalLines = 0;
+  let textReady = true;
+  if (needsText) {
+    const resolved = await input.normalized();
+    textReady = resolved !== undefined;
+    if (resolved !== undefined) {
+      totalLines = visibleLineTotal(resolved.normalized, walkLines(resolved.normalized).total);
+    }
+  }
+
+  const decisions: ExpansionDecision[] = [];
+  for (const group of folded) {
+    const decision: ExpansionDecision =
+      group.window.limit > TRIGGER_MAX
+        ? { outcome: "refused", reason: "above_trigger" }
+        : !textReady
+          ? { outcome: "refused", reason: "not_text" }
+          : await widenWindow({
+              file: toCwd(request.file, cwd),
+              totalLines,
+              window: group.window,
+              requested: group.requested,
+              provider,
+            });
+    decisions.push(decision);
+    const entry = auditEntryFor(decision, group, request.file, mode);
+    if (decision.outcome === "refused" && decision.reason === "runtime_absent") {
+      recordReadExpansionRuntimeAbsent(entry, sessionKey, readExpansion.source);
+    } else {
+      recordReadExpansion(entry, sessionKey, readExpansion.source);
+    }
+  }
+
+  const servedWindows = windows.map((window) => {
+    const index = folded.findIndex((group) => windowInside(group.window, window));
+    const decision = index < 0 ? undefined : decisions[index];
+    return decision?.outcome === "applied" ? decision.expansion.window : window;
+  });
+  const applied = decisions.flatMap((decision) =>
+    decision.outcome === "applied" ? [decision.expansion] : [],
+  );
+  const expandedRead = applyExpansions(servedWindows, applied);
+  return expandedRead === undefined ? {} : { expandedRead };
 }
 
 /** The snapshot id of the version this read observed, best-effort (absence never fails a read). */
@@ -275,39 +447,12 @@ async function recordServed(
   return warning;
 }
 
-/**
- * Resolve `around_anchor` windows against this session's active lineage. WHY
- * the file is decoded here as well as in `prepareFile`: a window's line number
- * is not known until its anchor resolves, so the resolver needs the normalized
- * content before the page request exists. The decode is capped exactly where
- * the served path caps it (`verbatim` reads anchor windows against uncapped
- * content, matching the core's mode-dependent cap).
- */
-async function resolveAnchorWindows(
-  request: { file: string; mode: "served" | "verbatim" },
-  ctx: { cwd: string; sessionKey: string; signal: AbortSignal | undefined },
-  preloaded: LFile,
-  store: Awaited<ReturnType<typeof loadHashStore>>,
-): Promise<AnchorResolver | undefined> {
-  if (preloaded.kind !== "text") return undefined;
-  const resolved: NormText = await decodeNormText(request.file, ctx.cwd, {
-    ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
-    ...(request.mode === "served" ? { maxLines: SERVED_MAX_LINES } : {}),
-    preloadedFile: preloaded,
-  });
-  return {
-    sessionKey: ctx.sessionKey,
-    absolutePath: resolved.absolutePath,
-    normalized: resolved.normalized,
-    store,
-  };
-}
-
-/** One read call: admit, load/decode, render the page, then (served only) record what was served. */
+/** One read call: admit, load/decode, expand, render the page, then (served only) record what was served. */
 async function readAndServe(
   deps: ToolDependencies,
   rawArgs: unknown,
   exec: ToolRunContext,
+  spanProvider: SpanProvider | undefined,
 ): Promise<ReadResult> {
   const ctx = resolveToolContext(exec);
   const raw = rawArgs as RawReadParams;
@@ -335,22 +480,62 @@ async function readAndServe(
     encoding,
     ctx.signal,
   );
+
+  // WHY: one lazy decode shared by anchor resolution and expansion — a window's
+  // WHY: line number is not known until its anchor resolves, and the widening
+  // WHY: decision needs the file's total line count — both read the same text.
+  let resolvedText: Promise<NormText | undefined> | undefined;
+  const normalized = (): Promise<NormText | undefined> => {
+    resolvedText ??= (async () => {
+      if (preloaded.kind !== "text") return undefined;
+      return decodeNormText(request.file, ctx.cwd, {
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        ...(mode === "served" ? { maxLines: SERVED_MAX_LINES } : {}),
+        preloadedFile: preloaded,
+      });
+    })();
+    return resolvedText;
+  };
+
   const wantsAnchor = request.windows?.some((window) => window.kind === "anchor") === true;
   // WHY: the store opens only when this call can touch lineage — a served read,
   // WHY: or an anchor window that resolves against it (spec §4.3, no mode gate).
   const store = mode === "served" || wantsAnchor ? await loadHashStore() : undefined;
-  const resolver =
-    wantsAnchor && store !== undefined
-      ? await resolveAnchorWindows(request, ctx, preloaded, store)
+  const anchorText = wantsAnchor ? await normalized() : undefined;
+  const resolver: AnchorResolver | undefined =
+    anchorText !== undefined && store !== undefined
+      ? {
+          sessionKey: ctx.sessionKey,
+          absolutePath: anchorText.absolutePath,
+          normalized: anchorText.normalized,
+          store,
+        }
       : undefined;
   const plan = planWindows(request, resolver);
   if (plan.omittedAll) {
     return { text: plan.warnings.join("\n") };
   }
 
+  const expansion =
+    spanProvider === undefined
+      ? {}
+      : await expandPage({
+          provider: spanProvider,
+          request,
+          plan,
+          mode,
+          cwd: ctx.cwd,
+          sessionKey: ctx.sessionKey,
+          normalized,
+        });
+  const effectivePlan: WindowPlan =
+    expansion.expandedRead === undefined
+      ? plan
+      : { ...plan, windows: expansion.expandedRead.windows };
+
   const prepared = await prepareFile(request.file, ctx.cwd, {
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
-    ...pageOptions(plan),
+    ...pageOptions(effectivePlan),
     maxLines: SERVED_MAX_LINES,
     render: mode,
     ...(store !== undefined ? { store } : {}),
@@ -359,7 +544,9 @@ async function readAndServe(
   });
   if (prepared.kind !== "text") throw unsupportedFile(request.file, prepared);
 
+  const notes = expansionNotes(expansion.expandedRead?.blocks ?? [], prepared.shownRange);
   const text = [
+    ...notes,
     ...(plan.warnings.length > 0 ? [plan.warnings.join("\n")] : []),
     prepared.preview,
   ].join("\n\n");
@@ -368,7 +555,7 @@ async function readAndServe(
   if (mode === "verbatim") return { text };
   const warning = await recordServed(
     prepared,
-    plan,
+    effectivePlan,
     upstreamContext(ctx).sessionManager.getSessionId(),
   );
   // WHY: the write lanes invert this state on save, so record it only once the
@@ -384,8 +571,14 @@ async function readAndServe(
 /**
  * Build the dsh `read` tool definition. The host lane registers it on each
  * agent's own scope, so it shadows the preset's built-in `read` for that agent.
+ * @param deps - host seams (filesystem, sandbox) the tool may touch.
+ * @param options - optional read-expansion provider; absent keeps the exact read.
  */
-export function buildReadTool(deps: ToolDependencies): ToolDefinition {
+export function buildReadTool(
+  deps: ToolDependencies,
+  options: ReadToolOptions = {},
+): ToolDefinition {
+  const { spanProvider } = options;
   return defineTool({
     name: READ_TOOL_NAME,
     description: READ_DESCRIPTION,
@@ -479,7 +672,7 @@ export function buildReadTool(deps: ToolDependencies): ToolDefinition {
     },
     async execute(args, exec) {
       try {
-        return await readAndServe(deps, args, exec);
+        return await readAndServe(deps, args, exec, spanProvider);
       } catch (error) {
         throw withPayloadSubject(error, "read");
       }
