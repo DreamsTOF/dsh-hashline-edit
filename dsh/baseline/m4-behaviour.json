@@ -6,6 +6,20 @@
   "pnpm": "12.0.0",
   "commit": "d5c9d1f047d87205bcbf7cbc93096c997623d9df",
   "measuredOnCommit": "1482c0eeb239e0a1f3e5139d418782f240b3d3e1",
+  "gates": {
+    "command": "pnpm test:win",
+    "checkedOnCommit": "581de916a32e4cfba67861902909334b2c06219e",
+    "status": "pass",
+    "files": { "total": 267, "passed": 263, "failed": 0, "skipped": 4 },
+    "tests": { "total": 2929, "passed": 2899, "failed": 0, "skipped": 30 },
+    "durationMs": 266500,
+    "note": "The first run on e3c5bbe had one load-induced timeout in test/hashline/lcs-path-uniqueness.test.ts (its own 20s per-test ceiling); 581de91 raises that ceiling on win32 and this is the clean run.",
+    "companions": {
+      "lint": "pass — 0 warnings / 0 errors on 447 files, knip 0",
+      "format": "pass on 471 files",
+      "build": "pass — lib/index.js 504,716 B"
+    }
+  },
   "integrationFix": "d5c9d1f: five exports with no external importer (singular encoding-bridge helpers; jsonChars/detailsRecord in instrument.ts) were made module-local so pnpm run lint passes; type-only change, the esbuild bundle is byte-identical (sha256 C48FA2A3...).",
   "measurement": {
     "profile": "scratch-m4",
