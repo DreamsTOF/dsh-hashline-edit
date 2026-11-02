@@ -19,6 +19,10 @@
     // src/edit-undo.ts imports the pi type and the dsh program resolves it to this shim. No
     // module imports it by specifier, so knip cannot credit it without this scoped exemption.
     "dsh/host-compat.ts": ["types"],
+    // ToolDefinitionFactory is the documented lane contract for the tool factories; the read
+    // factory takes a span provider since the read-expansion lane, so no module imports the
+    // type by name. The export stays part of the host-core contract, so the finding is exempted.
+    "dsh/contracts.ts": ["types"],
   },
   "ignoreDependencies": [
     // knip DOES read .releaserc.json — its semantic-release plugin maps config.plugins

@@ -31,7 +31,9 @@ const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 
 /**
  * Host-provided and runtime dependencies stay external. `@deepseek-ai/*` is the deployment's own
- * module graph; the rest are resolved from the plugin's `dependencies` at the profile's node_modules.
+ * module graph; the rest are resolved from the plugin's `dependencies` or `optionalDependencies`
+ * at the profile's node_modules. `web-tree-sitter` is the optional read-expansion grammar runtime
+ * (loaded by dynamic import, absent-tolerant), so it must not be vendored into the bundle.
  */
 const EXTERNALS = [
   "@deepseek-ai/*",
@@ -40,6 +42,7 @@ const EXTERNALS = [
   "iconv-lite",
   "typebox",
   "unbash",
+  "web-tree-sitter",
   "xxhash-wasm",
 ];
 
