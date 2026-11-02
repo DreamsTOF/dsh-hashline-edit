@@ -144,7 +144,10 @@ function commandOf(exec: ToolExecution): string | undefined {
  * it, else the session header's creation directory; a session-less call has no
  * served state to attach rows to.
  */
-function execContext(exec: ToolExecution): { cwd: string | undefined; sessionKey: string | undefined } {
+function execContext(exec: ToolExecution): {
+  cwd: string | undefined;
+  sessionKey: string | undefined;
+} {
   const agent = exec.agent as unknown as AgentLike | undefined;
   const session = agent?.session;
   const get = agent?.ctx?.get;
