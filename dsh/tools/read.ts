@@ -1,17 +1,22 @@
 /**
  * The dsh `read` tool: hash-anchored reads (`HASH│content` rows) that shadow
- * the built-in `read` on the agent's own scope layer. Every shown row is
- * recorded as served, so a later `edit` can verify the model was actually
- * shown the lines it targets.
+ * the built-in `read` on the agent's own scope layer. In the default `served`
+ * mode every shown row is recorded as served, so a later `edit` can verify the
+ * model was actually shown the lines it targets; `verbatim` mode is a plain
+ * reference read that grants no anchor and leaves served state untouched.
  *
  * Host boundary: `src/read.ts` is the pi tool (TUI renderers, prompt snippets,
  * pi session plumbing). This module is the dsh-shaped wrapper over the same
  * host-agnostic core — admission, `prepareFile`, the served-session store and
  * the served-span fan-out. No `@earendil-works/pi-*` import lives here.
  *
- * M1 scope decisions (each is a deliberate, documented narrowing):
- * - `around_anchor` windows are not model-facing here; admission still answers
- *   them for direct callers, with the core's "anchor not found" warning.
+ * Surface decisions (each mirrors the core's own contract):
+ * - `mode` defaults to `served`; `verbatim` renders the identical page with no
+ *   anchor prefix and performs no serve write (no lease, snapshot, mirror,
+ *   epoch, drift clear, or span notification).
+ * - `around_anchor` windows are admitted and resolved against this session's
+ *   active lineage, for both modes (spec §4.3 carries no mode qualifier); only
+ *   a served read leases the rows it renders.
  * - read expansion (AST widening) is inert: the host does not inject a
  *   `SpanProvider`, which is the core's own no-provider behavior.
  * - ADR-0043 stat-identity adoption is skipped: the wrapper materializes every
@@ -22,17 +27,20 @@
 
 import { defineTool, type ToolDefinition, type ToolRunContext } from "@deepseek-ai/dsh-tools";
 
-import type { FileIO, ToolContext, ToolDependencies } from "../contracts.js";
+import type { FileIO, ToolDependencies } from "../contracts.js";
 import {
+  decodeNormText,
   fileSnap,
   loadFileKindAndText,
   prepareFile,
   type LFile,
+  type NormText,
   type PrepareResult,
 } from "../../src/file-content/index.js";
 import {
   admitReadRequest,
   planWindows,
+  type AnchorResolver,
   type RawReadParams,
   type WindowPlan,
 } from "../../src/file-content/admission.js";
@@ -46,15 +54,18 @@ import { notifyServedSpans, servedRowsToSpans } from "../../src/served-spans.js"
 import { sessionFromContext } from "../../src/served-session/index.js";
 import { snapshotHashFor, upsertSnapshotsFor } from "../../src/snapshot-store/index.js";
 import { valAccess } from "../../src/validation.js";
+import { resolveToolContext, upstreamContext } from "./context.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `read`. */
 const READ_TOOL_NAME = "read";
 
 const READ_DESCRIPTION =
-  "Read a file as hash-anchored rows (`HASH│content`). The 4-character anchor before each line is " +
-  "the line identity an `edit` call must use; every row shown is recorded as served for this " +
-  "session. Supports a single offset/limit page, several line windows in one call, and an explicit " +
-  "text encoding for files that are not UTF-8.";
+  "Read a file as hash-anchored rows (`HASH│content`). In the default `served` mode the 4-character " +
+  "anchor before each line is the line identity an `edit` call must use, and every row shown is " +
+  "recorded as served for this session. `verbatim` mode returns the same page as plain text with " +
+  "no anchors, so nothing is served. Supports a single offset/limit page, several line windows " +
+  "(offset/limit or around_anchor ± radius), and an explicit text encoding for files that are not " +
+  "UTF-8.";
 
 /** The canonical encoding names this tool can decode, in the order the refusal lists them. */
 const SUPPORTED_ENCODINGS = [
@@ -71,6 +82,9 @@ const SUPPORTED_ENCODINGS = [
 
 /** The non-UTF-8 names the model-facing schema advertises. */
 const ADVERTISED_ENCODINGS = "gbk, big5, shift_jis, euc-kr, windows-1251, utf16le";
+
+/** The render modes admission accepts; `served` is the default. */
+const RENDER_MODES = ["served", "verbatim"] as const;
 
 /**
  * Case-insensitive aliases collapsed onto a WHATWG decoder label. WHY a local
@@ -109,39 +123,6 @@ function normalizeEncoding(input: string): string | undefined {
 interface ReadResult {
   text: string;
   warning?: string;
-}
-
-/** One agent's live working-directory service, read structurally (a composition may omit it). */
-interface WorkingDirectoryLike {
-  get(session: unknown): string;
-}
-
-function workingDirectoryOf(agent: ToolRunContext["agent"]): WorkingDirectoryLike | undefined {
-  const ctx = agent?.ctx as unknown as { get?: (name: string) => unknown } | undefined;
-  if (typeof ctx?.get !== "function") return undefined;
-  return ctx.get("workingDirectory") as WorkingDirectoryLike | undefined;
-}
-
-/**
- * Resolve the execution facts from the dsh run context. WHY the session header
- * is the fallback: the `workingDirectory` service was added after the header
- * carried the directory, and a minimal composition without the service must
- * still read relative to the directory the session was created in.
- */
-function toolContextFor(exec: ToolRunContext): ToolContext {
-  const session = exec.agent?.session;
-  if (session === undefined) {
-    throw new Error(
-      "dsh-hashline-edit: the read tool needs an agent session for its working directory " +
-        "and served-anchor key",
-    );
-  }
-  const workingDirectory = workingDirectoryOf(exec.agent);
-  const cwd = workingDirectory === undefined ? session.header.cwd : workingDirectory.get(session);
-  if (cwd === undefined || cwd === "") {
-    throw new Error("dsh-hashline-edit: the read tool's session carries no working directory");
-  }
-  return { cwd, sessionKey: String(session.id), signal: exec.signal };
 }
 
 /**
@@ -303,13 +284,41 @@ async function recordServed(
   return warning;
 }
 
-/** One read call: admit, load/decode, render the page, then record what was served. */
+/**
+ * Resolve `around_anchor` windows against this session's active lineage. WHY
+ * the file is decoded here as well as in `prepareFile`: a window's line number
+ * is not known until its anchor resolves, so the resolver needs the normalized
+ * content before the page request exists. The decode is capped exactly where
+ * the served path caps it (`verbatim` reads anchor windows against uncapped
+ * content, matching the core's mode-dependent cap).
+ */
+async function resolveAnchorWindows(
+  request: { file: string; mode: "served" | "verbatim" },
+  ctx: { cwd: string; sessionKey: string; signal: AbortSignal | undefined },
+  preloaded: LFile,
+  store: Awaited<ReturnType<typeof loadHashStore>>,
+): Promise<AnchorResolver | undefined> {
+  if (preloaded.kind !== "text") return undefined;
+  const resolved: NormText = await decodeNormText(request.file, ctx.cwd, {
+    ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+    ...(request.mode === "served" ? { maxLines: SERVED_MAX_LINES } : {}),
+    preloadedFile: preloaded,
+  });
+  return {
+    sessionKey: ctx.sessionKey,
+    absolutePath: resolved.absolutePath,
+    normalized: resolved.normalized,
+    store,
+  };
+}
+
+/** One read call: admit, load/decode, render the page, then (served only) record what was served. */
 async function readAndServe(
   deps: ToolDependencies,
   rawArgs: unknown,
   exec: ToolRunContext,
 ): Promise<ReadResult> {
-  const ctx = toolContextFor(exec);
+  const ctx = resolveToolContext(exec);
   const raw = rawArgs as RawReadParams;
   const requestedEncoding = raw.encoding;
   if (requestedEncoding !== undefined && typeof requestedEncoding !== "string") {
@@ -323,14 +332,10 @@ async function readAndServe(
       : undefined;
 
   const request = admitReadRequest(raw);
+  const mode = request.mode;
   const absolutePath = toCwd(request.file, ctx.cwd);
   ctx.signal?.throwIfAborted();
   await valAccess(absolutePath, request.file);
-
-  const plan = planWindows(request, undefined);
-  if (plan.omittedAll) {
-    return { text: plan.warnings.join("\n") };
-  }
 
   let preloaded: LFile;
   if (encoding === undefined) {
@@ -344,13 +349,25 @@ async function readAndServe(
     };
   }
 
-  const store = await loadHashStore();
+  const wantsAnchor = request.windows?.some((window) => window.kind === "anchor") === true;
+  // WHY: the store opens only when this call can touch lineage — a served read,
+  // WHY: or an anchor window that resolves against it (spec §4.3, no mode gate).
+  const store = mode === "served" || wantsAnchor ? await loadHashStore() : undefined;
+  const resolver =
+    wantsAnchor && store !== undefined
+      ? await resolveAnchorWindows(request, ctx, preloaded, store)
+      : undefined;
+  const plan = planWindows(request, resolver);
+  if (plan.omittedAll) {
+    return { text: plan.warnings.join("\n") };
+  }
+
   const prepared = await prepareFile(request.file, ctx.cwd, {
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     ...pageOptions(plan),
     maxLines: SERVED_MAX_LINES,
-    render: "served",
-    store,
+    render: mode,
+    ...(store !== undefined ? { store } : {}),
     noPersist: true,
     preloadedFile: preloaded,
   });
@@ -360,7 +377,14 @@ async function readAndServe(
     ...(plan.warnings.length > 0 ? [plan.warnings.join("\n")] : []),
     prepared.preview,
   ].join("\n\n");
-  const warning = await recordServed(prepared, plan, ctx.sessionKey);
+  // WHY: a verbatim read is a reference read — it must not write served state
+  // WHY: (no lease, snapshot, mirror, epoch, drift clear, or span notification).
+  if (mode === "verbatim") return { text };
+  const warning = await recordServed(
+    prepared,
+    plan,
+    upstreamContext(ctx).sessionManager.getSessionId(),
+  );
   return { text, ...(warning !== undefined ? { warning } : {}) };
 }
 
@@ -390,24 +414,53 @@ export function buildReadTool(deps: ToolDependencies): ToolDefinition {
       windows: {
         type: "array",
         description:
-          `Optional array of up to ${MAX_READ_WINDOWS} line windows to read in a single call; ` +
-          "every window's rows are served, so anchors from all of them are usable in one edit",
+          `Optional array of up to ${MAX_READ_WINDOWS} line windows to read in a single call. ` +
+          "Each window is either an offset/limit range or an around_anchor radius around a " +
+          "4-character anchor this session served; every served row is usable in one edit.",
         items: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            offset: {
-              type: "number",
-              required: true,
-              description: "Line number to start reading from (1-indexed)",
+          oneOf: [
+            {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                around_anchor: {
+                  type: "string",
+                  required: true,
+                  description:
+                    "A 4-character anchor this session served: the window centres on its line",
+                },
+                radius: {
+                  type: "number",
+                  description: "Lines before and after the anchor (default 10)",
+                },
+              },
             },
-            limit: {
-              type: "number",
-              required: true,
-              description: "Maximum number of lines to read",
+            {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                offset: {
+                  type: "number",
+                  required: true,
+                  description: "Line number to start reading from (1-indexed)",
+                },
+                limit: {
+                  type: "number",
+                  required: true,
+                  description: "Maximum number of lines to read",
+                },
+              },
             },
-          },
+          ],
         },
+      },
+      mode: {
+        type: "string",
+        enum: RENDER_MODES,
+        description:
+          'Render mode: "served" (default) returns each line as a 4-character anchor plus content ' +
+          'and records every shown row as served; "verbatim" returns the same lines as plain text ' +
+          "with no anchors and serves nothing, so an edit cannot target those lines.",
       },
       encoding: {
         type: "string",

@@ -21,15 +21,20 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
 
-import type { FileIO, ToolDependencies } from "../contracts.js";
+import type { FileIO, SandboxController, ToolDependencies } from "../contracts.js";
 import { buildReadTool } from "./read.js";
+import { buildEditTool } from "./edit.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
+import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { apply } from "../../src/mutation-engine/pipeline.js";
 import { assertReq, normReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
-import { loadLeases } from "../../src/served-session/index.js";
+import { getServed, loadLeases } from "../../src/served-session/index.js";
 import { resolveTarget } from "../../src/fs-write.js";
 
 const HASH_ROW = /^([A-Za-z0-9]{4})│(.*)$/;
+
+/** Twelve addressable lines, matching the core's own window fixtures. */
+const TWELVE = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n") + "\n";
 
 const roots: string[] = [];
 const io: FileIO = {
@@ -69,6 +74,18 @@ const deps: ToolDependencies = {
 };
 const tool = buildReadTool(deps);
 
+const sandbox: SandboxController = {
+  escalationModes: [],
+  schemaFields: () => ({
+    sandbox_permissions: { type: "string" },
+    justification: { type: "string" },
+  }),
+  resolve: async () => ({ kind: "unconfined" }),
+  mapError: (error) => error,
+};
+/** The dsh edit tool over the same store/session, for the follow-up-edit assertions. */
+const editTool = buildEditTool({ io: {} as ToolDependencies["io"], sandbox });
+
 afterAll(async () => {
   shutdownHashStore();
   await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
@@ -83,13 +100,28 @@ async function tempDir(): Promise<string> {
 
 let sessionCounter = 0;
 
-/** A dsh run context carrying just the facts the tool resolves (session + signal). */
+/**
+ * A dsh run context carrying the facts `resolveToolContext` resolves: the
+ * session id (the served-anchor key), its header directory, the live
+ * `workingDirectory` service, and the call signal.
+ */
 function makeExec(cwd: string): { exec: ToolRunContext; sessionKey: string } {
   sessionCounter += 1;
   const sessionKey = `read-lane-session-${sessionCounter}`;
+  const session = { header: { cwd } };
+  const agent = {
+    id: sessionKey,
+    session,
+    ctx: {
+      get: (name: string) => (name === "workingDirectory" ? { get: () => cwd } : undefined),
+    },
+  };
   const exec = {
-    agent: { session: { id: sessionKey, header: { cwd } } },
+    callId: "call-read",
+    name: "read",
+    arguments: {},
     signal: new AbortController().signal,
+    agent,
   } as unknown as ToolRunContext;
   return { exec, sessionKey };
 }
@@ -161,6 +193,244 @@ describe("dsh read tool — rows and pages", () => {
     expect(result.text).toContain("[Lines 1-1 of 5 total]");
     expect(result.text).toContain("[Lines 5-5 of 5 total]");
     expect(anchorRows(result.text).map((row) => row.content)).toEqual(["aa", "ee"]);
+  });
+});
+
+describe("dsh read tool — around_anchor windows", () => {
+  it("expands an anchor to its line ± radius and leases every served row", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "anchored.txt"), TWELVE, "utf-8");
+    const { exec, sessionKey } = makeExec(dir);
+    const store = await loadHashStore();
+    const absolutePath = await resolveTarget(join(dir, "anchored.txt"));
+
+    // Serve line 5 alone so the widened window's other rows are new leases.
+    const seed = (await tool.execute({ path: "anchored.txt", offset: 5, limit: 1 }, exec)) as {
+      text: string;
+    };
+    const seedRows = anchorRows(seed.text);
+    expect(seedRows.map((row) => row.content)).toEqual(["line 5"]);
+    const anchor = seedRows[0]!.hash;
+
+    const result = (await tool.execute(
+      { path: "anchored.txt", windows: [{ around_anchor: anchor, radius: 2 }] },
+      exec,
+    )) as { text: string };
+    const rows = anchorRows(result.text);
+    expect(rows.map((row) => row.content)).toEqual([
+      "line 3",
+      "line 4",
+      "line 5",
+      "line 6",
+      "line 7",
+    ]);
+    expect(rows.find((row) => row.content === "line 5")?.hash).toBe(anchor);
+
+    expect(
+      loadLeases(store, sessionKey, absolutePath)
+        .map((lease) => lease.anchor)
+        .sort(),
+    ).toEqual(rows.map((row) => row.hash).sort());
+
+    await editTool.execute(
+      {
+        file: "anchored.txt",
+        edits: [{ anchor_from: rows[0]!.hash, anchor_to: rows[4]!.hash, text: "X" }],
+      },
+      exec,
+    );
+    expect(await fsReadFile(join(dir, "anchored.txt"), "utf-8")).toBe(
+      "line 1\nline 2\nX\nline 8\nline 9\nline 10\nline 11\nline 12\n",
+    );
+  });
+
+  it("lets one edit span two around_anchor windows", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "two-anchors.txt"), TWELVE, "utf-8");
+    const { exec } = makeExec(dir);
+
+    const seed = (await tool.execute(
+      {
+        path: "two-anchors.txt",
+        windows: [
+          { offset: 2, limit: 1 },
+          { offset: 5, limit: 1 },
+        ],
+      },
+      exec,
+    )) as { text: string };
+    const seedRows = anchorRows(seed.text);
+    const [anchor2, anchor5] = seedRows.map((row) => row.hash);
+
+    const result = (await tool.execute(
+      {
+        path: "two-anchors.txt",
+        windows: [
+          { around_anchor: anchor2!, radius: 1 },
+          { around_anchor: anchor5!, radius: 1 },
+        ],
+      },
+      exec,
+    )) as { text: string };
+    expect(result.text).toContain("[Lines 1-3 of 12 total]");
+    expect(result.text).toContain("[Lines 4-6 of 12 total]");
+    const rows = anchorRows(result.text);
+    expect(rows.map((row) => row.content)).toEqual([
+      "line 1",
+      "line 2",
+      "line 3",
+      "line 4",
+      "line 5",
+      "line 6",
+    ]);
+
+    await editTool.execute(
+      {
+        file: "two-anchors.txt",
+        edits: [{ anchor_from: rows[0]!.hash, anchor_to: rows[5]!.hash, text: "X" }],
+      },
+      exec,
+    );
+    expect(await fsReadFile(join(dir, "two-anchors.txt"), "utf-8")).toBe(
+      "X\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\n",
+    );
+  });
+
+  it("serves a mixed anchor + offset request through one page", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "mixed.txt"), TWELVE, "utf-8");
+    const { exec, sessionKey } = makeExec(dir);
+    const store = await loadHashStore();
+    const absolutePath = await resolveTarget(join(dir, "mixed.txt"));
+
+    const seed = (await tool.execute({ path: "mixed.txt", offset: 8, limit: 1 }, exec)) as {
+      text: string;
+    };
+    const anchor8 = anchorRows(seed.text)[0]!.hash;
+
+    const result = (await tool.execute(
+      {
+        path: "mixed.txt",
+        windows: [
+          { around_anchor: anchor8, radius: 1 },
+          { offset: 11, limit: 2 },
+        ],
+      },
+      exec,
+    )) as { text: string };
+    expect(result.text).toContain("[Lines 7-9 of 12 total]");
+    expect(result.text).toContain("[Lines 11-12 of 12 total]");
+    const rows = anchorRows(result.text);
+    expect(rows.map((row) => row.content)).toEqual([
+      "line 7",
+      "line 8",
+      "line 9",
+      "line 11",
+      "line 12",
+    ]);
+    expect(
+      loadLeases(store, sessionKey, absolutePath)
+        .map((lease) => lease.anchor)
+        .sort(),
+    ).toEqual(rows.map((row) => row.hash).sort());
+
+    await editTool.execute(
+      {
+        file: "mixed.txt",
+        edits: [{ anchor_from: rows[0]!.hash, anchor_to: rows[3]!.hash, text: "MID" }],
+      },
+      exec,
+    );
+    expect(await fsReadFile(join(dir, "mixed.txt"), "utf-8")).toBe(
+      "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nMID\nline 12\n",
+    );
+  });
+});
+
+describe("dsh read tool — verbatim mode", () => {
+  it("renders plain text and writes no served state a following edit could use", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "plain.txt"), "alpha\nbeta\n", "utf-8");
+    const { exec, sessionKey } = makeExec(dir);
+    const store = await loadHashStore();
+    const absolutePath = await resolveTarget(join(dir, "plain.txt"));
+
+    const result = (await tool.execute({ path: "plain.txt", mode: "verbatim" }, exec)) as {
+      text: string;
+    };
+    expect(result.text).toBe("alpha\nbeta");
+    expect(anchorRows(result.text)).toEqual([]);
+    expect(loadLeases(store, sessionKey, absolutePath)).toEqual([]);
+    expect(getServed(store, sessionKey, absolutePath)).toEqual([]);
+    const snapshots = store.db
+      .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+      .all(absolutePath);
+    expect(snapshots).toEqual([]);
+
+    // The file's own content-addressed anchors are valid strings, but this
+    // session holds no lease for them: verbatim served nothing.
+    const anchors = await lineHashes("alpha\nbeta\n", absolutePath);
+    expect(anchors).toHaveLength(2);
+    let failure: unknown;
+    try {
+      await editTool.execute(
+        {
+          file: "plain.txt",
+          edits: [{ anchor_from: anchors[0]!, anchor_to: anchors[0]!, text: "ALPHA" }],
+        },
+        exec,
+      );
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeDefined();
+    // WHY: the measured core refusal here is E_UNKNOWN_ANCHOR (its never-served
+    // WHY: class); the family assertion tolerates the error-surface vocabulary moving
+    // WHY: without weakening the property: an edit over verbatim-only lines rejects.
+    expect(["E_UNKNOWN_ANCHOR", "E_UNSERVED_RANGE", "E_STALE_RANGE"]).toContain(codeOf(failure));
+    expect(String((failure as Error).message)).toMatch(/^\[MODEL\] \[E_/);
+    expect(await fsReadFile(join(dir, "plain.txt"), "utf-8")).toBe("alpha\nbeta\n");
+    expect(loadLeases(store, sessionKey, absolutePath)).toEqual([]);
+  });
+
+  it("leaves an already-served file's leases and snapshots byte-identical", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "reserved.txt"), TWELVE, "utf-8");
+    const { exec, sessionKey } = makeExec(dir);
+    const store = await loadHashStore();
+    const absolutePath = await resolveTarget(join(dir, "reserved.txt"));
+
+    const served = (await tool.execute({ path: "reserved.txt" }, exec)) as { text: string };
+    const anchor3 = anchorRows(served.text)[2]!.hash;
+    const leasesBefore = loadLeases(store, sessionKey, absolutePath);
+    const snapshotsBefore = store.db
+      .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+      .all(absolutePath);
+    expect(leasesBefore.length).toBeGreaterThan(0);
+    expect(snapshotsBefore.length).toBeGreaterThan(0);
+
+    const verbatim = (await tool.execute({ path: "reserved.txt", mode: "verbatim" }, exec)) as {
+      text: string;
+    };
+    expect(verbatim.text).toBe(TWELVE.trimEnd());
+    expect(anchorRows(verbatim.text)).toEqual([]);
+    expect(loadLeases(store, sessionKey, absolutePath)).toEqual(leasesBefore);
+    expect(
+      store.db.prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?").all(absolutePath),
+    ).toEqual(snapshotsBefore);
+
+    // WHY: an anchor window still RESOLVES against the served lineage under
+    // WHY: verbatim (spec §4.3 has no mode gate); only the rendering changes and
+    // WHY: no new lease is granted for the plain rows.
+    const anchored = (await tool.execute(
+      { path: "reserved.txt", mode: "verbatim", windows: [{ around_anchor: anchor3, radius: 1 }] },
+      exec,
+    )) as { text: string };
+    expect(anchored.text).toBe("line 2\nline 3\nline 4");
+    expect(loadLeases(store, sessionKey, absolutePath)).toEqual(leasesBefore);
+    expect(
+      store.db.prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?").all(absolutePath),
+    ).toEqual(snapshotsBefore);
   });
 });
 
