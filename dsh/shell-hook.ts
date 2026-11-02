@@ -20,6 +20,8 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { PostToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
 import type { ToolDependencies } from "./contracts.js";
+import { stopwatch } from "./metrics/events.js";
+import type { ToolMetrics } from "./metrics/instrument.js";
 import { plan, type ShellViewPlan, type ShellViewRequest } from "./shell-view.js";
 
 /** The shell tools whose value carries a foreground stdout channel. */
@@ -46,6 +48,8 @@ export interface ShellHookDeps {
   plan(request: ShellViewRequest): Promise<ShellViewPlan | undefined>;
   /** Host diagnostic sink; the hook must never throw through this. */
   warn(message: string): void;
+  /** Optional telemetry recorder; emits `shell_view` only when a result is rewritten. */
+  readonly metrics?: ToolMetrics;
 }
 
 /** The listener the hook installs. The test surface is this function, not `ctx.on`. */
@@ -175,6 +179,7 @@ function execContext(exec: ToolExecution): {
 export function createShellHooks(deps: ShellHookDeps): ShellHooks {
   return {
     async postExecute(exec, result, next) {
+      const elapsed = deps.metrics === undefined ? undefined : stopwatch();
       const decision = await next();
       if (!SHELL_TOOL_NAMES.includes(exec.name)) return decision;
       if (result.isError || decision.kind !== "accept") return decision;
@@ -212,7 +217,19 @@ export function createShellHooks(deps: ShellHookDeps): ShellHooks {
       // WHY: the anchored block replaces stdout only; stderr, exit facts and
       // WHY: every other field ride the copied value unchanged, and the tool's
       // WHY: own render projection turns the rows into the model-facing text.
-      const replaced = replaceStdoutText(value, stdout, `${planned.rows.join("\n")}\n`);
+      const anchoredText = `${planned.rows.join("\n")}\n`;
+      deps.metrics?.record({
+        tool: "shell_view",
+        ok: true,
+        durationMs: elapsed?.() ?? 0,
+        exec,
+        args: { command },
+        charsIn: command.length + stdout.text.length,
+        charsOut: anchoredText.length,
+        path: planned.path,
+        servedLines: planned.rows.length,
+      });
+      const replaced = replaceStdoutText(value, stdout, anchoredText);
       // WHY: value, not content — the shell definition declares a canonical value
       // WHY: plus its own render projection, so a value replacement re-renders
       // WHY: through that contract; replacing `content` alone would desync the two
@@ -236,6 +253,7 @@ export function defaultShellHookDeps(
   return {
     plan: (request) => plan(deps, request),
     warn,
+    ...(deps.metrics === undefined ? {} : { metrics: deps.metrics }),
   };
 }
 

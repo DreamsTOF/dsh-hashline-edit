@@ -21,7 +21,18 @@ import { DomainError } from "../../src/domain-errors.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { createEditTool } from "../../src/edit-tool.js";
 import { EDIT_DESCRIPTION, prepareEditArguments } from "../../src/payload-contract.js";
-import type { SandboxArgs, ToolDependencies } from "../contracts.js";
+import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
+import { stopwatch } from "../metrics/events.js";
+import {
+  changedLinesOf,
+  contentChars,
+  errorCodeOf,
+  fileLinesOf,
+  pathOf,
+  servedLinesOf,
+  warningCodeOf,
+  warningsOf,
+} from "../metrics/instrument.js";
 import {
   captureEncodingBridge,
   finishEncodingBridge,
@@ -159,15 +170,14 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
     parameters: { ...EDIT_PARAMETERS, ...sandboxFields },
     output: TOOL_RESULT_OUTPUT,
     async execute(args, exec) {
-      // WHY: resolve the per-call sandbox posture before touching the filesystem. M1 has no ctx.fs
-      // WHY: bridge, so the policy only gates escalation approval today (see dsh/README.md).
-      const decision = await deps.sandbox.resolve(
-        EDIT_TOOL_NAME,
-        args as unknown as SandboxArgs,
-        exec,
-      );
+      const metrics = deps.metrics;
+      const elapsed = metrics === undefined ? undefined : stopwatch();
+      let decision: SandboxDecision | undefined;
       let bridge: EncodingBridge | undefined;
       try {
+        // WHY: resolve the per-call sandbox posture before touching the filesystem. M1 has no ctx.fs
+        // WHY: bridge, so the policy only gates escalation approval today (see dsh/README.md).
+        decision = await deps.sandbox.resolve(EDIT_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const admitted = admit(args);
         const toolCtx = resolveToolContext(exec);
         bridge = await captureEncodingBridge(deps.io, admitted.file, toolCtx.cwd, toolCtx.signal);
@@ -177,6 +187,19 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
           const warning = await finishEncodingBridge(deps.io, bridge, "edit");
           if (warning !== undefined) canonical.content.push({ type: "text", text: warning });
         }
+        metrics?.record({
+          tool: "edit",
+          ok: true,
+          durationMs: elapsed?.() ?? 0,
+          exec,
+          args,
+          path: pathOf(args),
+          charsOut: contentChars(canonical),
+          fileLines: fileLinesOf(canonical),
+          servedLines: servedLinesOf(canonical),
+          changedLines: changedLinesOf(canonical),
+          code: warningCodeOf(warningsOf(canonical)),
+        });
         return canonical;
       } catch (error) {
         if (bridge !== undefined) await restoreEncodingBridge(deps.io, bridge, "edit");
@@ -184,7 +207,20 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         // WHY: boundary; dsh mirrors that so an engine-emitted payload refusal names the call the
         // WHY: model must repair instead of the neutral clause. Other codes pass through unchanged.
         const attributed = attributePayloadSubject(error, EDIT_TOOL_NAME);
-        throw toDshToolError(deps.sandbox.mapError(attributed, decision));
+        const mapped =
+          decision === undefined ? attributed : deps.sandbox.mapError(attributed, decision);
+        const surfaced = toDshToolError(mapped);
+        metrics?.record({
+          tool: "edit",
+          ok: false,
+          durationMs: elapsed?.() ?? 0,
+          exec,
+          args,
+          path: pathOf(args),
+          charsOut: 0,
+          code: errorCodeOf(surfaced),
+        });
+        throw surfaced;
       }
     },
   });

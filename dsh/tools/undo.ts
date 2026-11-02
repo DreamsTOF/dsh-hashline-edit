@@ -23,7 +23,18 @@ import {
   type UndoLastEditResult,
   type UndoMutationQueue,
 } from "../../src/edit-undo.js";
-import type { SandboxArgs, ToolDependencies } from "../contracts.js";
+import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
+import { stopwatch } from "../metrics/events.js";
+import {
+  changedLinesOf,
+  contentChars,
+  errorCodeOf,
+  fileLinesOf,
+  pathOf,
+  servedLinesOf,
+  warningCodeOf,
+  warningsOf,
+} from "../metrics/instrument.js";
 import {
   captureEncodingBridge,
   finishEncodingBridge,
@@ -66,13 +77,12 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
     },
     output: TOOL_RESULT_OUTPUT,
     async execute(args, exec) {
-      const decision = await deps.sandbox.resolve(
-        UNDO_TOOL_NAME,
-        args as unknown as SandboxArgs,
-        exec,
-      );
+      const metrics = deps.metrics;
+      const elapsed = metrics === undefined ? undefined : stopwatch();
+      let decision: SandboxDecision | undefined;
       let bridge: EncodingBridge | undefined;
       try {
+        decision = await deps.sandbox.resolve(UNDO_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const path = admit(args as unknown as Record<string, unknown>, deps);
         const toolCtx = resolveToolContext(exec);
         // WHY: stage before the core runs — the core's undo loader only speaks UTF-8,
@@ -88,10 +98,35 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
           const warning = await finishEncodingBridge(deps.io, bridge, "undo");
           if (warning !== undefined) canonical.content.push({ type: "text", text: warning });
         }
+        metrics?.record({
+          tool: "undo_last_edit",
+          ok: true,
+          durationMs: elapsed?.() ?? 0,
+          exec,
+          args,
+          path: pathOf(args),
+          charsOut: contentChars(canonical),
+          fileLines: fileLinesOf(canonical),
+          servedLines: servedLinesOf(canonical),
+          changedLines: changedLinesOf(canonical),
+          code: warningCodeOf(warningsOf(canonical)),
+        });
         return canonical;
       } catch (error) {
         if (bridge !== undefined) await restoreEncodingBridge(deps.io, bridge, "undo");
-        throw toDshToolError(deps.sandbox.mapError(error, decision));
+        const mapped = decision === undefined ? error : deps.sandbox.mapError(error, decision);
+        const surfaced = toDshToolError(mapped);
+        metrics?.record({
+          tool: "undo_last_edit",
+          ok: false,
+          durationMs: elapsed?.() ?? 0,
+          exec,
+          args,
+          path: pathOf(args),
+          charsOut: 0,
+          code: errorCodeOf(surfaced),
+        });
+        throw surfaced;
       }
     },
   });

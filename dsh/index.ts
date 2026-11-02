@@ -18,6 +18,8 @@ import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import type { ToolDependencies } from "./contracts.js";
 import { createLocalFileIO } from "./fs.js";
+import { metricSinkFromEnv } from "./metrics/events.js";
+import { createToolMetrics, type ToolMetrics } from "./metrics/instrument.js";
 import { registerGuidanceSections } from "./guidance.js";
 import { FsSandboxController } from "./sandbox.js";
 import { registerShellHook } from "./shell-hook.js";
@@ -42,11 +44,11 @@ export const inject = ["tools", "systemPrompt"];
  * Exported separately from {@link apply} so the host test can drive one fake
  * agent directly and integration probes can reuse the exact install path.
  */
-export function installAgentTools(rootCtx: Context, agent: Agent): void {
+export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: ToolMetrics): void {
   agent.ctx.effect(() => {
     const io = createLocalFileIO();
     const sandbox = new FsSandboxController(rootCtx);
-    const deps: ToolDependencies = { io, sandbox };
+    const deps: ToolDependencies = { io, sandbox, ...(metrics === undefined ? {} : { metrics }) };
     const disposers: Array<() => void> = [];
     try {
       // WHY: one read-expansion provider per agent install, so that agent's reads
@@ -83,12 +85,22 @@ function disposeReverse(disposers: Array<() => void>): void {
 
 /** Mount the plugin: install the hashline toolset on every new agent. */
 export function apply(rootCtx: Context): void {
+  // WHY: one sink per plugin install; `undefined` keeps every tool path allocation-free.
+  const metrics = createToolMetrics(
+    metricSinkFromEnv(process.env, (error) => {
+      rootCtx.logger.warn(
+        `dsh-hashline-edit: metrics sink failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }),
+  );
   const installed = new WeakSet<Agent>();
   rootCtx.on("agent/created", ({ agent }) => {
     if (installed.has(agent)) return;
     installed.add(agent);
     try {
-      installAgentTools(rootCtx, agent);
+      installAgentTools(rootCtx, agent, metrics);
     } catch (error) {
       rootCtx.logger.warn(
         `dsh-hashline-edit: failed to install tools for agent ${agent.id}: ${

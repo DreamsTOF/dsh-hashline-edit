@@ -33,6 +33,14 @@
 import { defineTool, type ToolDefinition, type ToolRunContext } from "@deepseek-ai/dsh-tools";
 
 import type { ToolDependencies } from "../contracts.js";
+import { stopwatch } from "../metrics/events.js";
+import {
+  errorCodeOf,
+  pathOf,
+  readCharsOut,
+  servedLineCount,
+  warningCodeOf,
+} from "../metrics/instrument.js";
 import {
   DEFAULT_ENCODING_CONFIG,
   decodeForOpen,
@@ -879,10 +887,42 @@ export function buildReadTool(
       },
     },
     async execute(args, exec) {
+      const metrics = deps.metrics;
+      if (metrics === undefined) {
+        try {
+          return await readAndServe(deps, args, exec, spanProvider);
+        } catch (error) {
+          throw withPayloadSubject(error, "read");
+        }
+      }
+      const elapsed = stopwatch();
       try {
-        return await readAndServe(deps, args, exec, spanProvider);
+        const value = await readAndServe(deps, args, exec, spanProvider);
+        metrics.record({
+          tool: "read",
+          ok: true,
+          durationMs: elapsed(),
+          exec,
+          args,
+          path: pathOf(args),
+          charsOut: readCharsOut(value),
+          servedLines: servedLineCount(value.text),
+          code: warningCodeOf([value.warning]),
+        });
+        return value;
       } catch (error) {
-        throw withPayloadSubject(error, "read");
+        const surfaced = withPayloadSubject(error, "read");
+        metrics.record({
+          tool: "read",
+          ok: false,
+          durationMs: elapsed(),
+          exec,
+          args,
+          path: pathOf(args),
+          charsOut: 0,
+          code: errorCodeOf(surfaced),
+        });
+        throw surfaced;
       }
     },
   });
