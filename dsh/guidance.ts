@@ -262,9 +262,20 @@ export function composeSections(
   });
 }
 
+/**
+ * The stable preset id used when the composition exposes no `agentPresets`
+ * service (or resolves no preset): the override surface must still exist for a
+ * deployment that shadows the tools without the preset machinery. It never
+ * collides with a harness preset name, so a deployment that later mounts
+ * `agentPresets` keeps its own directories untouched.
+ */
+export const FALLBACK_PRESET_ID = "default";
+
 /** The presets shipped by the dsh harness, each seeded with editable guidance. */
 export const DEFAULT_PRESETS: readonly string[] = ["standard", "ptc", "minimal", "cordis"];
 
+/** Every preset directory the boot materializer seeds: the harness presets plus the fallback. */
+const SEEDED_PRESETS: readonly string[] = [...DEFAULT_PRESETS, FALLBACK_PRESET_ID];
 const GUIDANCE_HOME_README = `# dsh-hashline-edit guidance
 
 Each agent preset has its own guidance directory here: \`<preset>/<section>.md\`.
@@ -301,7 +312,9 @@ compiled default instead of reaching the model.
 
 A preset with no directory here, or a missing section file, falls back to the
 compiled defaults in the plugin bundle. To customize a preset that has no
-seeded directory, copy a seeded one to its name.
+seeded directory, copy a seeded one to its name. A deployment without an
+agent-presets service resolves the stable \`default\` preset directory, which is
+seeded here like the shipped presets.
 `;
 
 const GUIDANCE_HOME_README_ZH = `# dsh-hashline-edit 指引
@@ -335,7 +348,9 @@ const GUIDANCE_HOME_README_ZH = `# dsh-hashline-edit 指引
 ## 回退
 
 这里没有对应目录的 preset、或缺失某个片段文件时，会回退到插件包内的编译内置默认
-值。要自定义没有种子目录的 preset，把一个种子目录复制成它的名字即可。
+值。要自定义没有种子目录的 preset，把一个种子目录复制成它的名字即可。没有
+agent-presets 服务的部署会解析稳定的 \`default\` preset 目录，它也会像随附 preset
+一样在这里初始化。
 `;
 
 /** The content a seeded override file carries, rendered from the compiled defaults. */
@@ -363,8 +378,9 @@ async function healBlankOverride(path: string, section: GuidanceSection): Promis
 }
 
 /**
- * Materialize the per-preset guidance home: seed the shipped presets, heal
- * blank files in every existing preset directory, and write the READMEs.
+ * Materialize the per-preset guidance home: seed the shipped presets and the
+ * `default` fallback, heal blank files in every existing preset directory, and
+ * write the READMEs.
  * Idempotent and concurrency-safe (`wx`), so a user-edited file always wins.
  * Custom preset directories present on disk are healed like the shipped ones
  * but never fabricated.
@@ -372,7 +388,7 @@ async function healBlankOverride(path: string, section: GuidanceSection): Promis
 export async function ensurePresetGuidance(homeDir: string): Promise<void> {
   await mkdir(homeDir, { recursive: true });
   await Promise.all(
-    DEFAULT_PRESETS.map(async (preset) => {
+    SEEDED_PRESETS.map(async (preset) => {
       const directory = join(homeDir, preset);
       await mkdir(directory, { recursive: true });
       const existing = new Set(await readdir(directory));
@@ -399,7 +415,7 @@ export async function ensurePresetGuidance(homeDir: string): Promise<void> {
   const entries = await readdir(homeDir, { withFileTypes: true });
   await Promise.all(
     entries
-      .filter((entry) => entry.isDirectory() && !DEFAULT_PRESETS.includes(entry.name))
+      .filter((entry) => entry.isDirectory() && !SEEDED_PRESETS.includes(entry.name))
       .map(async (entry) => {
         const directory = join(homeDir, entry.name);
         const existing = new Set(await readdir(directory));
@@ -512,10 +528,11 @@ function compiledSections(orderFor: (section: GuidanceSection) => number): Secti
  * synchronously at agent creation.
  *
  * Override materialization is kicked off here (idempotently, once per agent
- * install) but only when the composition actually exposes presets — a
- * composition without them keeps the compiled defaults and never touches the
- * filesystem for guidance. The compiled defaults come from the shared prompt
- * sources, so the plugin package must ship `prompts/` for them to load.
+ * install). A composition without an `agentPresets` service resolves the stable
+ * `default` preset, so its override files still seed and resolve; a composed
+ * preset keeps winning whenever the service names one. The compiled defaults
+ * come from the shared prompt sources, so the plugin package must ship
+ * `prompts/` for them to load.
  */
 export function registerGuidanceSections(rootCtx: Context, agentCtx: Context): () => void {
   const registry = registryFor(agentCtx) ?? registryFor(rootCtx);
@@ -524,18 +541,19 @@ export function registerGuidanceSections(rootCtx: Context, agentCtx: Context): (
     return () => {};
   }
   const orderFor = orderResolver(registry);
-  const presetId = presetIdFor(rootCtx, agentCtx);
+  // WHY: the fallback id keeps the override surface alive — without agentPresets
+  // WHY: it would disappear (fail-open, but no user-editable files); `default` is a
+  // WHY: stable directory for those deployments and never shadows a composed preset.
+  const presetId = presetIdFor(rootCtx, agentCtx) ?? FALLBACK_PRESET_ID;
   const homeDir = guidanceHomeDir();
-  if (presetId !== undefined) {
-    void ensurePresetGuidance(homeDir).catch((error: unknown) => {
-      warn(
-        rootCtx,
-        `guidance materialization failed for ${homeDir}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    });
-  }
+  void ensurePresetGuidance(homeDir).catch((error: unknown) => {
+    warn(
+      rootCtx,
+      `guidance materialization failed for ${homeDir}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  });
 
   let sections: SectionOverride[];
   try {

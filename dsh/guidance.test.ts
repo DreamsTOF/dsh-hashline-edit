@@ -8,12 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { Context } from "@deepseek-ai/cordis";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   composeSections,
   DEFAULT_PRESETS,
   ensurePresetGuidance,
+  FALLBACK_PRESET_ID,
   GUIDANCE_SECTIONS,
   guidanceHomeDir,
   isBlankOverride,
@@ -368,6 +369,57 @@ describe("registerGuidanceSections", () => {
     const dispose = registerGuidanceSections(root, root);
     expect(warnings[0]).toContain("systemPrompt registry unavailable");
     expect(dispose).toBeTypeOf("function");
+    dispose();
+  });
+
+  it("seeds and resolves the fallback preset when agentPresets is absent", async () => {
+    const dshHome = await tempDir("dsh-home-");
+    process.env.DSH_HOME = dshHome;
+    const home = guidanceHomeDir();
+    const warnings: string[] = [];
+
+    // No agentPresets service: the stable fallback preset still materializes.
+    const first = fakeAgent({ withOrder: false });
+    const disposeFirst = registerGuidanceSections(fakeRoot({ warnings }), first.ctx);
+    await vi.waitFor(() => {
+      for (const section of GUIDANCE_SECTIONS) {
+        expect(existsSync(join(home, FALLBACK_PRESET_ID, section.file)), section.file).toBe(true);
+      }
+    });
+    expect(first.sections.get("tool:read")?.text).toBe(renderSectionDefault("tool:read"));
+    disposeFirst();
+
+    // A user override in the fallback directory reaches the next registration.
+    await writeFile(join(home, FALLBACK_PRESET_ID, "read.md"), "FALLBACK OVERRIDE");
+    const second = fakeAgent({ withOrder: false });
+    const disposeSecond = registerGuidanceSections(fakeRoot({ warnings }), second.ctx);
+    expect(second.sections.get("tool:read")?.text).toBe("FALLBACK OVERRIDE");
+    disposeSecond();
+
+    // Seeded once: re-materializing never clobbers the user-edited file.
+    await ensurePresetGuidance(home);
+    expect(await readFile(join(home, FALLBACK_PRESET_ID, "read.md"), "utf-8")).toBe(
+      "FALLBACK OVERRIDE",
+    );
+    expect(warnings).toEqual([]);
+  });
+
+  it("keeps the composed preset in front of the fallback directory", async () => {
+    const dshHome = await tempDir("dsh-home-");
+    process.env.DSH_HOME = dshHome;
+    const home = guidanceHomeDir();
+    await ensurePresetGuidance(home);
+    await writeFile(join(home, "standard", "read.md"), "COMPOSED OVERRIDE");
+    await writeFile(join(home, FALLBACK_PRESET_ID, "read.md"), "FALLBACK OVERRIDE");
+
+    const warnings: string[] = [];
+    const agent = fakeAgent({ withOrder: false });
+    const dispose = registerGuidanceSections(
+      fakeRoot({ presetId: "standard", warnings }),
+      agent.ctx,
+    );
+    expect(agent.sections.get("tool:read")?.text).toBe("COMPOSED OVERRIDE");
+    expect(warnings).toEqual([]);
     dispose();
   });
 });
