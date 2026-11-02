@@ -16,12 +16,12 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
-import type { ToolDefinitionFactory, ToolDependencies } from "./contracts.js";
+import type { ToolDependencies } from "./contracts.js";
 import { createLocalFileIO } from "./fs.js";
 import { registerGuidanceSections } from "./guidance.js";
 import { FsSandboxController } from "./sandbox.js";
 import { buildEditTool } from "./tools/edit.js";
-import { buildReadTool } from "./tools/read.js";
+import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
 import { buildUndoTool } from "./tools/undo.js";
 import { registerWriteHook } from "./write-hook.js";
 
@@ -48,10 +48,14 @@ export function installAgentTools(rootCtx: Context, agent: Agent): void {
     const deps: ToolDependencies = { io, sandbox };
     const disposers: Array<() => void> = [];
     try {
-      // WHY: the lane contract fixes one factory signature for all three tools; typing the array
-      // WHY: keeps each tool's definition inferred and the install order explicit.
-      const factories: ToolDefinitionFactory[] = [buildReadTool, buildEditTool, buildUndoTool];
-      const definitions: ToolDefinition[] = factories.map((factory) => factory(deps));
+      // WHY: one read-expansion provider per agent install, so that agent's reads
+      // WHY: share the provider's grammar handle cache and first-use fetch budget.
+      const spanProvider = createDefaultReadSpanProvider();
+      const definitions: ToolDefinition[] = [
+        buildReadTool(deps, { spanProvider }),
+        buildEditTool(deps),
+        buildUndoTool(deps),
+      ];
       for (const definition of definitions) {
         disposers.push(agent.ctx.tools.register(definition));
       }
