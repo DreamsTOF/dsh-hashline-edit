@@ -82,7 +82,7 @@ async function statVersion(
  * read — the host must not guess), or the recorded encoding is UTF-8-native
  * (the core strips and reattaches a UTF-8 BOM and restores line endings itself).
  */
-export async function captureEncodingBridge(
+async function captureEncodingBridge(
   io: FileIO,
   file: unknown,
   cwd: string,
@@ -112,7 +112,7 @@ export async function captureEncodingBridge(
  * that cannot represent the mutated text degrades to UTF-8 and says so.
  * @param label - operation name for diagnostics ("edit", "undo").
  */
-export async function finishEncodingBridge(
+async function finishEncodingBridge(
   io: FileIO,
   bridge: EncodingBridge,
   label: string,
@@ -142,7 +142,7 @@ export async function finishEncodingBridge(
  * encoding untouched; best-effort, the caller rethrows the original refusal.
  * @param label - operation name for diagnostics ("edit", "undo").
  */
-export async function restoreEncodingBridge(
+async function restoreEncodingBridge(
   io: FileIO,
   bridge: EncodingBridge,
   label: string,

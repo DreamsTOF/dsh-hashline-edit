@@ -17,7 +17,7 @@ import { domainCodeOf } from "../tools/errors.js";
 import type { MetricSink, ToolMetric } from "./events.js";
 
 /** One event's facts, as the tool boundary knows them. */
-export interface MetricRecord {
+interface MetricRecord {
   /** The metric tool key; `shell_view` is emitted only when the hook rewrites a result. */
   readonly tool: ToolMetric["tool"];
   /** Whether the tool call itself succeeded (a warning does not make it false). */
@@ -51,7 +51,7 @@ const WARNING_CODE = /\b(W_[A-Z0-9_]+)\b/u;
 const HASH_ROW = /^[A-Za-z0-9]{4}│/u;
 
 /** Exact UTF-16 text length of a JSON-serializable request payload. */
-export function jsonChars(value: unknown): number {
+function jsonChars(value: unknown): number {
   if (value === undefined) return 0;
   try {
     return JSON.stringify(value)?.length ?? 0;
@@ -117,7 +117,7 @@ export function servedLineCount(text: string): number {
 }
 
 /** The `details` object of an edit/undo canonical value, when present. */
-export function detailsRecord(value: unknown): Record<string, unknown> | undefined {
+function detailsRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const details = (value as { details?: unknown }).details;
   return typeof details === "object" && details !== null

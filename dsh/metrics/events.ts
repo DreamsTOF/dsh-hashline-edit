@@ -13,7 +13,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-export type ToolName = "read" | "edit" | "undo_last_edit" | "write" | "shell_view";
+type ToolName = "read" | "edit" | "undo_last_edit" | "write" | "shell_view";
 
 /** One tool call, as written to the JSONL file. Character counts are exact; the
  *  token estimate belongs to the summarizer so the ratio stays a reporting
