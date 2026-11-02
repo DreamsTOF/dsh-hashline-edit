@@ -1,0 +1,95 @@
+/**
+ * dsh-hashline-edit host plugin entry.
+ *
+ * On every `agent/created`, install the three hashline tools on the AGENT's
+ * own scope layer so they shadow the preset's built-in `read`/`edit` for that
+ * agent (nearest layer wins in dsh's tool registry) and unwind automatically
+ * when the agent is disposed. The built-in `write` stays in place; the
+ * platform lane's write hook integrates with it.
+ *
+ * `inject` deliberately lists only `tools` and `systemPrompt`: M1 has no
+ * `ctx.fs` bridge (see `dsh/README.md` §ctx.fs deferral), and optional
+ * services (`fs`, `sandboxPolicy`, `approval`) are read through `ctx.get` by
+ * `dsh/sandbox.ts` so a minimal composition still loads.
+ * @module dsh-hashline-edit
+ */
+import type { Context } from "@deepseek-ai/cordis";
+import type { Agent } from "@deepseek-ai/dsh-agent";
+import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
+import type { ToolDependencies } from "./contracts.js";
+import { createLocalFileIO } from "./fs.js";
+import { registerGuidanceSections } from "./guidance.js";
+import { FsSandboxController } from "./sandbox.js";
+import { buildEditTool } from "./tools/edit.js";
+import { buildReadTool } from "./tools/read.js";
+import { buildUndoTool } from "./tools/undo.js";
+import { registerWriteHook } from "./write-hook.js";
+
+/** Cordis plugin name used by loader diagnostics. */
+export const name = "dsh-hashline-edit";
+
+/**
+ * Services this plugin's per-agent install touches directly. Optional host
+ * services are resolved with `ctx.get` inside `dsh/sandbox.ts` instead.
+ */
+export const inject = ["tools", "systemPrompt"];
+
+/**
+ * Install the hashline toolset for one agent inside its own effect, so the
+ * registrations are disposed in reverse order when the agent scope unwinds.
+ *
+ * Exported separately from {@link apply} so the host test can drive one fake
+ * agent directly and integration probes can reuse the exact install path.
+ */
+export function installAgentTools(rootCtx: Context, agent: Agent): void {
+  agent.ctx.effect(() => {
+    const io = createLocalFileIO();
+    const sandbox = new FsSandboxController(rootCtx);
+    const deps: ToolDependencies = { io, sandbox };
+    const disposers: Array<() => void> = [];
+    try {
+      const definitions: ToolDefinition[] = [
+        buildReadTool(deps),
+        buildEditTool(deps),
+        buildUndoTool(deps),
+      ];
+      for (const definition of definitions) {
+        disposers.push(agent.ctx.tools.register(definition));
+      }
+      disposers.push(registerGuidanceSections(rootCtx, agent.ctx));
+      disposers.push(registerWriteHook(rootCtx, agent.ctx, io));
+    } catch (error) {
+      disposeReverse(disposers);
+      throw error;
+    }
+    return () => {
+      disposeReverse(disposers);
+    };
+  });
+}
+
+/** Run disposers in reverse registration order, once each. */
+function disposeReverse(disposers: Array<() => void>): void {
+  while (disposers.length > 0) {
+    const dispose = disposers.pop();
+    dispose?.();
+  }
+}
+
+/** Mount the plugin: install the hashline toolset on every new agent. */
+export function apply(rootCtx: Context): void {
+  const installed = new WeakSet<Agent>();
+  rootCtx.on("agent/created", ({ agent }) => {
+    if (installed.has(agent)) return;
+    installed.add(agent);
+    try {
+      installAgentTools(rootCtx, agent);
+    } catch (error) {
+      rootCtx.logger.warn(
+        `dsh-hashline-edit: failed to install tools for agent ${agent.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  });
+}
