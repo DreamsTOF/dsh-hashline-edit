@@ -13,12 +13,12 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-type ToolName = "read" | "edit" | "undo_last_edit" | "write" | "shell_view";
+export type ToolName = "read" | "edit" | "undo_last_edit" | "write" | "shell_view";
 
 /** One tool call, as written to the JSONL file. Character counts are exact; the
  *  token estimate belongs to the summarizer so the ratio stays a reporting
  *  choice instead of being frozen into the event stream. */
-interface ToolMetric {
+export interface ToolMetric {
   /** ISO-8601 timestamp of the call's start. */
   ts: string;
   tool: ToolName;

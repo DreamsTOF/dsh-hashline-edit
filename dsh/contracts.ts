@@ -14,6 +14,7 @@
  */
 import type { StringValueSchemaSpec, ToolDefinition, ToolExecution } from "@deepseek-ai/dsh-tools";
 import type { SandboxExecutionPolicy, SandboxMode } from "@deepseek-ai/dsh-sandbox";
+import type { ToolMetrics } from "./metrics/instrument.js";
 
 /**
  * Execution facts shared by every hashline tool, resolved from a dsh
@@ -122,6 +123,8 @@ export interface ToolDependencies {
   readonly io: FileIO;
   /** Per-call sandbox resolution for mutating tools. */
   readonly sandbox: SandboxController;
+  /** Optional telemetry recorder; undefined keeps the tool path emission-free. */
+  readonly metrics?: ToolMetrics;
 }
 
 /**
