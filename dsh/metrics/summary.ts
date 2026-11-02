@@ -39,7 +39,7 @@ interface Bucket {
   changedLines: number;
 }
 
-export interface ToolSummary {
+interface ToolSummary {
   count: number;
   okRate: number;
   p50Ms: number;

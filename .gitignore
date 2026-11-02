@@ -81,6 +81,8 @@ out
 # Nuxt.js build / generate output
 .nuxt
 dist
+# dsh plugin build output (scripts/build-dsh.mjs); see docs: dsh/README.md §Build
+/lib/
 .output
 
 # Gatsby files

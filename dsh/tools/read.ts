@@ -48,7 +48,7 @@ import { snapshotHashFor, upsertSnapshotsFor } from "../../src/snapshot-store/in
 import { valAccess } from "../../src/validation.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `read`. */
-export const READ_TOOL_NAME = "read";
+const READ_TOOL_NAME = "read";
 
 const READ_DESCRIPTION =
   "Read a file as hash-anchored rows (`HASH│content`). The 4-character anchor before each line is " +

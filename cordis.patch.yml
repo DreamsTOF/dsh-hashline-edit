@@ -1,0 +1,8 @@
+# dsh-hashline-edit bundle patch: mount the host-plane plugin row.
+# Installed via `dsh plugin --profile <name> add dsh-hashline-edit` (or a
+# profile's bundle list). The plugin hooks agent/created and shadows the
+# built-in read/edit tools on each agent's own scope layer, so no preset
+# editing or user config is needed.
+- insert:
+    - id: dsh-hashline-edit
+      name: dsh-hashline-edit

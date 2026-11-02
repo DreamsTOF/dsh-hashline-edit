@@ -30,7 +30,7 @@ export interface ToolResultValue {
 }
 
 /** The canonical value dsh validates: the upstream envelope with JSON-serializable details. */
-export const TOOL_RESULT_SCHEMA = {
+const TOOL_RESULT_SCHEMA = {
   type: "object",
   additionalProperties: false,
   properties: {

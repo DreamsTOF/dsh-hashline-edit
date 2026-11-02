@@ -3,24 +3,29 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, it, expect } from "vitest";
 
-// WHY: pi resolves `pi.extensions` strictly from the package root. For package sources
-// (npm, git) a declared path that is missing on disk is dropped silently — the package
-// contributes zero extensions and no warning is printed, so the failure looks like
-// "tools did not register". See #163.
+// WHY: the dsh loader resolves the package through `main`/`exports` in the profile's
+// node_modules. A declared entry that is missing on disk is dropped silently, so the
+// failure looks like "tools did not register". The guards below are the ones a manifest
+// alone cannot express: the artifact must exist, be inside the published file list, be
+// gitignored, and be built before the suite that asserts it.
 //
-// WHY: ADR-0027 makes the built artifact the only entry on both install surfaces and keeps it
-// out of version control, so `git clean -fdx` removes it and `prepare` has to rebuild it.
-// The guards below are the ones a manifest alone cannot express: the artifact must be
-// gitignored, and neither `prepare` nor `prepack` may swallow a build failure.
-
+// WHY: ADR-0027 keeps the built entry out of version control on every install surface,
+// so a fresh checkout has no file to assert on. The test builds it (exists -> no-op)
+// instead of requiring a prebuilt tree; `execFileSync` throws on a failed build, so a
+// broken build fails the suite rather than the assertion.
 const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
+  name?: string;
+  version?: string;
   files?: string[];
   main?: string;
+  types?: string;
   scripts?: Record<string, string>;
-  pi?: { extensions?: string[] };
+  dsh?: { bundle?: { patch?: string } };
 };
 
-const entries = pkg.pi?.extensions ?? [];
+const entries = pkg.main === undefined ? [] : [pkg.main.replace(/^\.\//, "")];
+const typesEntry = pkg.types?.replace(/^\.\//, "");
+const bundlePatch = pkg.dsh?.bundle?.patch?.replace(/^\.\//, "");
 const hasGitCheckout = existsSync(".git");
 
 const isCoveredByFiles = (path: string, patterns: string[]): boolean => {
@@ -42,44 +47,61 @@ const isIgnoredByGit = (path: string): boolean => {
   }
 };
 
-// WHY: the entry is gitignored build output, so a fresh checkout has no file to assert on.
-// Building it here (exists -> no-op) keeps the file self-contained; a real build writes a
-// real directory, so the symlinked-dist traversal failure cannot recur. `execFileSync`
-// throws on a failed build, so a broken build fails the suite rather than the assertion.
 beforeAll(() => {
   for (const entry of entries) {
     if (!existsSync(join(process.cwd(), entry))) {
-      execFileSync("node", ["scripts/build-dist.mjs"], { stdio: "inherit" });
+      execFileSync("node", ["scripts/build-dsh.mjs"], { stdio: "inherit" });
     }
   }
 });
 
-describe("extension entry is installable from every source", () => {
-  it("declares a single entry", () => {
+describe("dsh entry is installable from the local package", () => {
+  it("names the dsh package", () => {
+    expect(pkg.name).toBe("dsh-hashline-edit");
+    expect(pkg.version).toBe("0.1.0");
+  });
+
+  it("declares the dsh bundle patch and a single entry", () => {
+    expect(bundlePatch).toBe("cordis.patch.yml");
     expect(entries).toHaveLength(1);
   });
 
-  it("points main at the same single entry", () => {
-    expect(pkg.main).toBe(entries[0]);
+  it("mounts the plugin row from the bundle patch", () => {
+    const patch = readFileSync(bundlePatch ?? "", "utf8");
+    expect(patch).toContain("insert:");
+    expect(patch).toContain("id: dsh-hashline-edit");
+    expect(patch).toContain("name: dsh-hashline-edit");
   });
 
-  it("entry exists relative to the package root", () => {
-    for (const entry of entries) {
-      expect(existsSync(join(process.cwd(), entry)), `${entry} is missing on disk`).toBe(true);
+  it("points main and types at the build output", () => {
+    expect(entries[0]).toBe("lib/index.js");
+    expect(typesEntry).toBe("lib/types/dsh/index.d.ts");
+  });
+
+  it("entry and types exist relative to the package root", () => {
+    for (const artifact of entries) {
+      expect(existsSync(join(process.cwd(), artifact)), `${artifact} is missing on disk`).toBe(
+        true,
+      );
     }
+    expect(typesEntry).toBeDefined();
+    expect(existsSync(join(process.cwd(), typesEntry ?? "")), `${typesEntry} is missing`).toBe(
+      true,
+    );
   });
 
-  it("entry is inside the npm files whitelist", () => {
-    for (const entry of entries) {
-      const relative = entry.replace(/^\.\//, "");
+  it("entry, types and patch are inside the npm files whitelist", () => {
+    const paths = [...entries, bundlePatch ?? "", "prompts"];
+    if (typesEntry !== undefined) paths.push(typesEntry);
+    for (const path of paths) {
       expect(
-        isCoveredByFiles(relative, pkg.files ?? []),
-        `${entry} is excluded from the published tarball`,
+        isCoveredByFiles(path, pkg.files ?? []),
+        `${path} is excluded from the published tarball`,
       ).toBe(true);
     }
   });
 
-  it("entry is the built artifact, not the TypeScript source", () => {
+  it("entry is the built bundle, not the TypeScript source", () => {
     for (const entry of entries) {
       expect(entry.endsWith(".ts"), `${entry} is source; the artifact is the only entry`).toBe(
         false,
@@ -87,33 +109,29 @@ describe("extension entry is installable from every source", () => {
     }
   });
 
-  it.skipIf(!hasGitCheckout)(
-    "entry is gitignored, so prepare must rebuild it after git clean",
-    () => {
-      for (const entry of entries) {
-        expect(
-          isIgnoredByGit(entry),
-          `${entry} is tracked — a build artifact in every diff is what ADR-0027 rejects`,
-        ).toBe(true);
-      }
-    },
-  );
+  it.skipIf(!hasGitCheckout)("entry is gitignored, so a build must produce it", () => {
+    for (const entry of entries) {
+      expect(
+        isIgnoredByGit(entry),
+        `${entry} is tracked — a build artifact in every diff is what ADR-0027 rejects`,
+      ).toBe(true);
+    }
+  });
 
-  it("prepare and prepack cannot swallow a failed build", () => {
-    const prepare = pkg.scripts?.prepare ?? "";
+  it("build and prepack run the dsh build, and neither swallows a failure", () => {
+    const build = pkg.scripts?.build ?? "";
     const prepack = pkg.scripts?.prepack ?? "";
-    expect(prepare).not.toContain("|| true");
-    expect(prepare).not.toContain("husky");
-    expect(prepare).toContain("prepare.mjs");
-    expect(prepack).toContain("build-dist.mjs");
-    expect(prepack).toContain("verify-dist.mjs");
+    expect(build).toContain("build-dsh.mjs");
+    expect(prepack).toContain("build-dsh.mjs");
+    expect(build).not.toContain("|| true");
+    expect(prepack).not.toContain("|| true");
   });
 
   it("prepublishOnly builds the entry before running the suite that asserts it", () => {
     const prepublishOnly = pkg.scripts?.prepublishOnly ?? "";
-    const buildAt = prepublishOnly.indexOf("build-dist.mjs");
+    const buildAt = prepublishOnly.indexOf("build-dsh.mjs");
     const testAt = prepublishOnly.indexOf("test");
-    expect(buildAt, "prepublishOnly never builds dist/index.js").toBeGreaterThanOrEqual(0);
+    expect(buildAt, "prepublishOnly never builds lib/index.js").toBeGreaterThanOrEqual(0);
     expect(testAt, "prepublishOnly never runs the test suite").toBeGreaterThanOrEqual(0);
     expect(
       buildAt,

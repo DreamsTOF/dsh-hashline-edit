@@ -158,7 +158,7 @@ function execContext(exec: ToolExecution): { cwd: string; sessionKey: string | u
  * spelling of "allow" here (a candidate that merely looks like a row is not
  * evidence).
  */
-export async function servedHashEchoReason(
+async function servedHashEchoReason(
   deps: WriteHookDeps,
   rawPath: string,
   content: string,

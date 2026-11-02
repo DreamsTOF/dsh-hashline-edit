@@ -48,7 +48,7 @@ const ACCESS_MODE_MASK = constants.R_OK | constants.W_OK | constants.X_OK;
  * Node accepts the string but native calls truncate at NUL, which turns a
  * validation bug into an unrelated-file read/write.
  */
-export function assertNoNullByte(path: string, label = "path"): void {
+function assertNoNullByte(path: string, label = "path"): void {
   if (path.includes("\0")) {
     throw new FileValidationError("E_PATH_NULL_BYTE", `${label} contains a null byte`);
   }

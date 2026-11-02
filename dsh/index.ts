@@ -16,7 +16,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
-import type { ToolDependencies } from "./contracts.js";
+import type { ToolDefinitionFactory, ToolDependencies } from "./contracts.js";
 import { createLocalFileIO } from "./fs.js";
 import { registerGuidanceSections } from "./guidance.js";
 import { FsSandboxController } from "./sandbox.js";
@@ -48,11 +48,10 @@ export function installAgentTools(rootCtx: Context, agent: Agent): void {
     const deps: ToolDependencies = { io, sandbox };
     const disposers: Array<() => void> = [];
     try {
-      const definitions: ToolDefinition[] = [
-        buildReadTool(deps),
-        buildEditTool(deps),
-        buildUndoTool(deps),
-      ];
+      // WHY: the lane contract fixes one factory signature for all three tools; typing the array
+      // WHY: keeps each tool's definition inferred and the install order explicit.
+      const factories: ToolDefinitionFactory[] = [buildReadTool, buildEditTool, buildUndoTool];
+      const definitions: ToolDefinition[] = factories.map((factory) => factory(deps));
       for (const definition of definitions) {
         disposers.push(agent.ctx.tools.register(definition));
       }

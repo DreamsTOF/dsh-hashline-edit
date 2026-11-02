@@ -1,19 +1,18 @@
 {
-  "name": "pi-better-edit",
-  "version": "2.16.0",
-  "description": "Hash-anchored read/edit/undo tools for pi-coding-agent. Every line gets a unique 4-char hash (A-Za-z0-9) that stays stable across edits; stale or ambiguous anchors are rejected, never fuzzy-matched. Undo persists across restarts.",
+  "name": "dsh-hashline-edit",
+  "version": "0.1.0",
+  "description": "Hash-anchored read/edit/undo_last_edit tools for DeepSeek Harness (dsh). Every line gets a unique 4-char hash (A-Za-z0-9) that stays stable across edits; stale or ambiguous anchors are rejected, never fuzzy-matched. Undo persists across restarts.",
   "keywords": [
     "anchors",
     "coding-agent",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
     "edit",
-    "extension",
     "file-editing",
     "hash",
     "hash-anchored",
     "hashline",
-    "oh-my-pi",
-    "pi",
-    "pi-package",
     "read",
     "undo"
   ],
@@ -28,15 +27,23 @@
     "url": "git+https://github.com/Rianico/pi-better-edit.git"
   },
   "files": [
-    "dist",
-    "index.ts",
-    "src",
+    "lib",
+    "cordis.patch.yml",
     "prompts",
+    "src",
     "README.md",
     "LICENSE"
   ],
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./lib/index.js",
+  "types": "./lib/types/dsh/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/dsh/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
@@ -47,19 +54,20 @@
     "lint:knip": "knip --max-issues 0",
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
-    "typecheck": "tsc --noEmit",
-    "prepublishOnly": "node scripts/build-dist.mjs && pnpm run typecheck && pnpm run lint && pnpm test",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.dsh.json",
+    "build": "node scripts/build-dsh.mjs",
+    "build:pi": "node scripts/build-dist.mjs",
+    "prepublishOnly": "node scripts/build-dsh.mjs && pnpm run typecheck && pnpm run lint && pnpm run test:win",
     "canon:audit": "node scripts/canon-churn-audit.mjs",
     "prompts:show": "node scripts/served-prompts.mjs",
     "replay:read-expansion": "node scripts/read-expansion-replay.mjs",
     "test:runtime": "node scripts/runtime-edge-test.mjs",
-    "build": "node scripts/build-dist.mjs",
     "verify:dist": "node scripts/verify-dist.mjs",
     "verify:dist:mutations": "node scripts/verify-dist-mutations.mjs",
     "measure:import": "node scripts/measure-import.mjs --max-ratio 0.75",
     "smoke:install": "node scripts/install-smoke.mjs",
     "prepare": "node scripts/prepare.mjs",
-    "prepack": "node scripts/build-dist.mjs && node scripts/verify-dist.mjs",
+    "prepack": "node scripts/build-dsh.mjs",
     "audit": "pnpm audit --audit-level high --registry https://registry.npmjs.org/",
     "verify": "pnpm run lint && pnpm run format && pnpm run typecheck && pnpm run test:win:coverage"
   },
@@ -67,6 +75,7 @@
     "diff": "^8.0.2",
     "file-type": "^21.3.0",
     "iconv-lite": "^0.6.3",
+    "typebox": "^1.3.27",
     "unbash": "5.0.0",
     "xxhash-wasm": "^1.1.0"
   },
@@ -79,17 +88,9 @@
     "@deepseek-ai/dsh-fs": "0.2.1-rc.2",
     "@deepseek-ai/dsh-home-paths": "0.2.1-rc.2",
     "@deepseek-ai/dsh-sandbox": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-session": "0.2.1-rc.2",
     "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
     "@earendil-works/pi-coding-agent": "^0.84.0",
     "@earendil-works/pi-tui": "*",
-    "@deepseek-ai/cordis": "^4.0.5",
-    "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-fs": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-home-paths": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-sandbox": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-session": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
     "@semantic-release/git": "^11.0.1",
     "@semantic-release/github": "^12.0.9",
     "@semantic-release/npm": "^13.1.5",
@@ -101,26 +102,9 @@
     "oxfmt": "^0.66.0",
     "oxlint": "^1.81.0",
     "semantic-release": "^25.0.9",
-    "typebox": "*",
     "typescript": "^7.0.0",
     "vite": "^8.3.5",
     "vitest": "^4.1.8"
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=0.75.0",
-    "@earendil-works/pi-tui": "*",
-    "typebox": "*"
-  },
-  "peerDependenciesMeta": {
-    "@earendil-works/pi-coding-agent": {
-      "optional": true
-    },
-    "@earendil-works/pi-tui": {
-      "optional": true
-    },
-    "typebox": {
-      "optional": true
-    }
   },
   "optionalDependencies": {
     "web-tree-sitter": "0.27.1"
@@ -129,9 +113,9 @@
     "node": ">=24.0.0"
   },
   "packageManager": "pnpm@12.0.0",
-  "pi": {
-    "extensions": [
-      "./dist/index.js"
-    ]
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   }
 }

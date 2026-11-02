@@ -32,7 +32,7 @@ import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
 export const UNDO_TOOL_NAME = "undo_last_edit";
 
 /** The core's prompt text, kept in sync with `prompts/undo-last-edit.md`. */
-export const UNDO_DESCRIPTION =
+const UNDO_DESCRIPTION =
   "Undo the last edit on the file at `path`, reverting it to its previous state. Use when an edit " +
   "produced incorrect results (e.g., wrong content, duplicated lines, broken syntax). The file " +
   "must be unchanged since that edit.";

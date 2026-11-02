@@ -32,7 +32,7 @@ import { DomainError } from "../src/domain-errors.js";
 import { detectEnding, restoreEndings, toLF, type LineEnding } from "../src/edit-diff.js";
 
 /** Legacy code pages offered to autoGuess, in scoring order. Mirrors the reference implementation. */
-export const DEFAULT_SUPPORTED_ENCODINGS: readonly string[] = [
+const DEFAULT_SUPPORTED_ENCODINGS: readonly string[] = [
   "gbk",
   "big5",
   "shift_jis",
@@ -56,7 +56,7 @@ export const DEFAULT_ENCODING_CONFIG: EncodingConfig = Object.freeze({
 });
 
 /** The canonical encoding names this module can decode and (mostly) encode. */
-export type CanonicalEncoding =
+type CanonicalEncoding =
   | "utf8"
   | "utf8bom"
   | "utf16le"
@@ -213,7 +213,7 @@ export function isValidUtf8(bytes: Uint8Array): boolean {
  * Decode bytes under one canonical encoding, or `undefined` when the bytes are
  * not decodable under it. BOM-carrying decodes strip the BOM character.
  */
-export function decodeBytes(bytes: Uint8Array, encoding: string): string | undefined {
+function decodeBytes(bytes: Uint8Array, encoding: string): string | undefined {
   try {
     if (encoding === "utf8" || encoding === "utf8bom") {
       return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -232,7 +232,7 @@ export function decodeBytes(bytes: Uint8Array, encoding: string): string | undef
  * cannot encode it. This is deliberately the only iconv call site on the save
  * side, so a future codec swap is one function.
  */
-export function encodeBytes(text: string, encoding: string): Uint8Array | undefined {
+function encodeBytes(text: string, encoding: string): Uint8Array | undefined {
   try {
     if (encoding === "utf8" || encoding === "utf8bom") return new TextEncoder().encode(text);
     if (encoding === "utf16le") return new Uint8Array(Buffer.from(text, "utf16le"));
