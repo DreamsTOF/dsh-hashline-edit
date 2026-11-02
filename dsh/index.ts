@@ -20,6 +20,7 @@ import type { ToolDependencies } from "./contracts.js";
 import { createLocalFileIO } from "./fs.js";
 import { registerGuidanceSections } from "./guidance.js";
 import { FsSandboxController } from "./sandbox.js";
+import { registerShellHook } from "./shell-hook.js";
 import { buildEditTool } from "./tools/edit.js";
 import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
 import { buildUndoTool } from "./tools/undo.js";
@@ -61,6 +62,7 @@ export function installAgentTools(rootCtx: Context, agent: Agent): void {
       }
       disposers.push(registerGuidanceSections(rootCtx, agent.ctx));
       disposers.push(registerWriteHook(rootCtx, agent.ctx, io));
+      disposers.push(registerShellHook(rootCtx, agent.ctx, deps));
     } catch (error) {
       disposeReverse(disposers);
       throw error;

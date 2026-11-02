@@ -1,0 +1,260 @@
+/**
+ * The pwsh/bash shell hook: rewrite a whitelisted file-view's stdout into
+ * anchored rows served to the calling session.
+ *
+ * Installed as a `tools/post-execute` listener on the agent's own scope. The
+ * hook never guesses: a failed call, a truncated capture, a value without a
+ * foreground stdout channel, or a shell view that refuses (not whitelisted /
+ * ambiguous alignment) all pass the decision through untouched. Only a
+ * successful, uniquely aligned view is rewritten, and its rows are served
+ * through the read tool's seam so a following `edit` resolves the anchors.
+ *
+ * Both foreground value shapes the host may project are understood:
+ * `{ kind: "foreground", stdout: { text, truncated } }` (the canonical
+ * `dsh-tool-pwsh` / `dsh-tool-bash` value) and `{ foreground: { stdout } }`
+ * (the host shim shape used by probes and older hosts). Every other field —
+ * stderr, exit code, signal, sandbox facts — is copied untouched.
+ *
+ * @module dsh-hashline-edit/shell-hook
+ */
+import type { Context } from "@deepseek-ai/cordis";
+import type { PostToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
+import type { ToolDependencies } from "./contracts.js";
+import { plan, type ShellViewPlan, type ShellViewRequest } from "./shell-view.js";
+
+/** The shell tools whose value carries a foreground stdout channel. */
+const SHELL_TOOL_NAMES: readonly string[] = ["pwsh", "bash"];
+
+/** The canonical value of one successful tool call (the JSON the schema declares). */
+type ToolValue = Extract<ToolExecutionResult, { readonly isError: false }>["value"];
+
+/** The stdout channel read off a shell value, plus its exact container for replacement. */
+interface StdoutChannel {
+  /** The captured text. */
+  readonly text: string;
+  /** Whether the capture was truncated (the hook then passes the whole result through). */
+  readonly truncated: boolean;
+  /** Full-output spill path, when the capture overflowed. */
+  readonly spillPath: string | undefined;
+  /** The raw stdout object, copied verbatim with only `text` replaced. */
+  readonly raw: Record<string, unknown>;
+}
+
+/** Host seams one shell hook needs; a product of `ctx`/`deps` at apply time. */
+export interface ShellHookDeps {
+  /** Plan anchored rows for a whitelisted command; `undefined` means pass through. */
+  plan(request: ShellViewRequest): Promise<ShellViewPlan | undefined>;
+  /** Host diagnostic sink; the hook must never throw through this. */
+  warn(message: string): void;
+}
+
+/** The listener the hook installs. The test surface is this function, not `ctx.on`. */
+export interface ShellHooks {
+  postExecute(
+    exec: ToolExecution,
+    result: Readonly<ToolExecutionResult>,
+    next: () => Promise<PostToolDecision>,
+  ): Promise<PostToolDecision>;
+}
+
+interface SessionLike {
+  readonly id?: string;
+  readonly header?: { readonly cwd?: string };
+}
+
+interface AgentLike {
+  readonly id?: string;
+  readonly session?: SessionLike;
+  readonly ctx?: { readonly get?: (name: string) => unknown };
+}
+
+interface WorkingDirectoryLike {
+  get(session: SessionLike): string;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Narrow an unknown JSON node to a plain object (arrays are never containers here). */
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+
+/**
+ * Read the foreground stdout channel off one shell value.
+ *
+ * WHY both shapes: the canonical dsh value is flat with `kind: "foreground"`,
+ * while the host shim nests the run under `foreground`. Reading either keeps
+ * the hook working across the versions the compose files may mount.
+ */
+function stdoutChannel(value: unknown): StdoutChannel | undefined {
+  const record = asRecord(value);
+  if (record === undefined) return undefined;
+  const nested = asRecord(record.foreground);
+  const container = nested ?? (record.kind === "foreground" ? record : undefined);
+  if (container === undefined) return undefined;
+  const stdout = asRecord(container.stdout);
+  if (stdout === undefined || typeof stdout.text !== "string") return undefined;
+  return {
+    text: stdout.text,
+    truncated: stdout.truncated === true,
+    spillPath: typeof stdout.spillPath === "string" ? stdout.spillPath : undefined,
+    raw: stdout,
+  };
+}
+
+/** The same shell value with only its stdout text replaced. */
+function replaceStdoutText(value: unknown, stdout: StdoutChannel, text: string): unknown {
+  const record = asRecord(value);
+  if (record === undefined) return value;
+  const nested = asRecord(record.foreground);
+  if (nested !== undefined) {
+    return {
+      ...record,
+      foreground: { ...nested, stdout: { ...stdout.raw, text } },
+    };
+  }
+  return { ...record, stdout: { ...stdout.raw, text } };
+}
+
+/**
+ * Split captured stdout into lines for alignment: CRLF normalizes to LF (the
+ * disk decode normalizes the same way) and the trailing empty element of a
+ * final newline is dropped.
+ */
+function splitStdoutLines(text: string): string[] {
+  if (text.length === 0) return [];
+  const lines = text.replace(/\r\n/gu, "\n").split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+/** The command argument of one shell call, read-only and never rewritten. */
+function commandOf(exec: ToolExecution): string | undefined {
+  const args = asRecord(exec.arguments);
+  const command = args?.command;
+  return typeof command === "string" && command.trim().length > 0 ? command : undefined;
+}
+
+/**
+ * The execution's live working directory and session key, mirroring the read
+ * and edit tools: the `workingDirectory` service when the agent scope can see
+ * it, else the session header's creation directory; a session-less call has no
+ * served state to attach rows to.
+ */
+function execContext(exec: ToolExecution): { cwd: string; sessionKey: string | undefined } {
+  const agent = exec.agent as unknown as AgentLike | undefined;
+  const session = agent?.session;
+  const get = agent?.ctx?.get;
+  const workingDirectory =
+    typeof get === "function" && agent?.ctx !== undefined
+      ? (get.call(agent.ctx, "workingDirectory") as Partial<WorkingDirectoryLike> | undefined)
+      : undefined;
+  const cwd =
+    session !== undefined &&
+    workingDirectory !== undefined &&
+    typeof workingDirectory.get === "function"
+      ? workingDirectory.get(session)
+      : (session?.header?.cwd ?? process.cwd());
+  const sessionKey = session?.id !== undefined && session.id.length > 0 ? session.id : agent?.id;
+  return { cwd, sessionKey };
+}
+
+/**
+ * Compose the shell hook around one dependency set. The returned function is
+ * the test surface; {@link registerShellHook} is a thin `agentCtx.on` binding.
+ */
+export function createShellHooks(deps: ShellHookDeps): ShellHooks {
+  return {
+    async postExecute(exec, result, next) {
+      const decision = await next();
+      if (!SHELL_TOOL_NAMES.includes(exec.name)) return decision;
+      if (result.isError || decision.kind !== "accept") return decision;
+      const command = commandOf(exec);
+      if (command === undefined) return decision;
+
+      const value: unknown = "value" in decision ? decision.value : result.value;
+      const stdout = stdoutChannel(value);
+      if (stdout === undefined) return decision;
+      // WHY: a truncated capture (or a spill file) is not the whole output, so
+      // WHY: alignment against the disk file cannot be proved — pass through.
+      if (stdout.truncated || stdout.spillPath !== undefined) return decision;
+      const stdoutLines = splitStdoutLines(stdout.text);
+      if (stdoutLines.length === 0) return decision;
+
+      const { cwd, sessionKey } = execContext(exec);
+      if (sessionKey === undefined) return decision;
+
+      let planned: ShellViewPlan | undefined;
+      try {
+        planned = await deps.plan({
+          command,
+          stdoutLines,
+          cwd,
+          sessionKey,
+          signal: exec.signal,
+        });
+      } catch (error) {
+        if (exec.signal.aborted) throw error;
+        deps.warn(`shell view failed open: ${errorMessage(error)}`);
+        return decision;
+      }
+      if (planned === undefined || planned.rows.length === 0) return decision;
+
+      // WHY: the anchored block replaces stdout only; stderr, exit facts and
+      // WHY: every other field ride the copied value unchanged, and the tool's
+      // WHY: own render projection turns the rows into the model-facing text.
+      const replaced = replaceStdoutText(value, stdout, `${planned.rows.join("\n")}\n`);
+      // WHY: value, not content — the shell definition declares a canonical value
+      // WHY: plus its own render projection, so a value replacement re-renders
+      // WHY: through that contract; replacing `content` alone would desync the two
+      // WHY: views and drop the anchored text for consumers reading the value.
+      return {
+        kind: "accept",
+        value: replaced as ToolValue,
+        ...(decision.additionalContexts === undefined
+          ? {}
+          : { additionalContexts: decision.additionalContexts }),
+      };
+    },
+  };
+}
+
+/** The production dependency set: the shell-view planner plus the host diagnostic sink. */
+export function defaultShellHookDeps(
+  deps: ToolDependencies,
+  warn: (message: string) => void,
+): ShellHookDeps {
+  return {
+    plan: (request) => plan(deps, request),
+    warn,
+  };
+}
+
+function warnVia(rootCtx: Context, message: string): void {
+  const logger = (rootCtx as unknown as { logger?: { warn?: (text: string) => void } }).logger;
+  if (typeof logger?.warn === "function") logger.warn(`dsh-hashline-edit: ${message}`);
+}
+
+/**
+ * Register the shell integration for one agent on its own scope layer.
+ *
+ * @param rootCtx - host context, used only for diagnostics.
+ * @param agentCtx - the agent's scoped context; the listener sees only that agent's shell calls.
+ * @param deps - the host seams the shell view plans and serves through.
+ * @returns the exact disposer that unregisters the listener.
+ */
+export function registerShellHook(
+  rootCtx: Context,
+  agentCtx: Context,
+  deps: ToolDependencies,
+): () => void {
+  const hooks = createShellHooks(
+    defaultShellHookDeps(deps, (message) => warnVia(rootCtx, message)),
+  );
+  return agentCtx.on("tools/post-execute", (exec, result, next) =>
+    hooks.postExecute(exec, result, next),
+  );
+}
