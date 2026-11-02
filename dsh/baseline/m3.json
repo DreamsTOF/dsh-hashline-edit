@@ -1,0 +1,117 @@
+{
+  "milestone": "M3",
+  "capturedAt": "2026-11-02",
+  "platform": "win32 x64",
+  "node": "26.12.1",
+  "pnpm": "12.0.0",
+  "commit": "8731cfc55df312c0cbd3ac2cbbb46b71f0369724",
+  "package": {
+    "name": "dsh-hashline-edit",
+    "version": "0.1.0",
+    "main": "./lib/index.js",
+    "types": "./lib/types/dsh/index.d.ts"
+  },
+  "gate": {
+    "command": "pnpm test:win",
+    "status": "pass",
+    "files": { "total": 266, "passed": 262, "failed": 0, "skipped": 4 },
+    "tests": { "total": 2920, "passed": 2890, "failed": 0, "skipped": 30 },
+    "durationMs": 247030
+  },
+  "dshLayer": {
+    "command": "pnpm exec vitest run --config vitest.config.windows.ts dsh/",
+    "files": 18,
+    "tests": 167,
+    "status": "pass"
+  },
+  "build": {
+    "command": "pnpm run build",
+    "artifact": "lib/index.js",
+    "bytes": 494462,
+    "sha256": "25558591D6418B28CEDE80D34750A3F7F5E99F0188C6FEE4B12AD2DFF72E227F",
+    "guards": ["no inlined node_modules input", "no pi reference", "no undeclared bare import"]
+  },
+  "tarball": {
+    "command": "pnpm pack --pack-destination D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\pack",
+    "path": "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\pack\\dsh-hashline-edit-0.1.0.tgz",
+    "bytes": 612534,
+    "entries": 228,
+    "install": "dsh plugin --profile scratch-m3 add <tarball>",
+    "profileDependency": "file:D:/dsh-pulgn/.tmp/hashline-smoke-m3/pack/dsh-hashline-edit-0.1.0.tgz",
+    "installedPath": "%USERPROFILE%\\.dsh\\profiles\\scratch-m3\\node_modules\\dsh-hashline-edit",
+    "installedIsLink": false,
+    "installedLibSha256": "25558591D6418B28CEDE80D34750A3F7F5E99F0188C6FEE4B12AD2DFF72E227F",
+    "runtimeDepsResolvedFromProfile": [
+      "diff",
+      "file-type",
+      "iconv-lite",
+      "typebox",
+      "unbash",
+      "xxhash-wasm"
+    ],
+    "hostProvidedModules": [
+      "@deepseek-ai/dsh-tools",
+      "@deepseek-ai/dsh-fs",
+      "@deepseek-ai/dsh-home-paths"
+    ]
+  },
+  "smoke": {
+    "profile": "scratch-m3",
+    "session": "session-e9a7bc9d-8440-4ce9-b0ec-c0ab2d950f72",
+    "flow": [
+      "pwsh Get-Content -> anchored rows",
+      "pwsh Select-String -> anchored row",
+      "edit using the shell-served anchor -> file changed"
+    ],
+    "anchors": ["oU03", "JaGV", "Etkq"],
+    "positive": {
+      "getContent": "oU03│alpha line / JaGV│beta line / Etkq│gamma line",
+      "selectString": "JaGV│beta line",
+      "edit": "anchor JaGV (served by the shell view) -> `7PS8│BETA line`, 1 of 1 edits applied",
+      "sha256Before": "9AED7D04410BE0AEE21B86570884FC6662A5CAEAD66EBB9BF1AB3B30FF4F14CA",
+      "sha256After": "FAEBA3B0D75BADE400B83D73754A7E7E3376B1B47EC55349983022A570C60BD1",
+      "evidence": [
+        "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\runA1.jsonl",
+        "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\runA2.jsonl",
+        "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\runB_edit.jsonl"
+      ]
+    },
+    "negativeControls": [
+      {
+        "control": "non-whitelisted command: Get-ChildItem <dir>",
+        "result": "plain directory listing, no anchored rows",
+        "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\runC_negatives.jsonl"
+      },
+      {
+        "control": "truncated output: Get-Content big.txt (1.9 MB input)",
+        "result": "8192-byte capped tail, no anchored rows (stdout.truncated pass-through)",
+        "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\runC_negatives.jsonl"
+      },
+      {
+        "control": "ambiguous duplicate view: Get-Content duplicates.txt | Select-Object -First 1",
+        "result": "plain `dup line`, no anchored rows",
+        "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-smoke-m3\\runD_ambiguous.jsonl"
+      }
+    ],
+    "duplicateNote": "A full-file Get-Content of duplicates.txt is served because every position is forced by the complete stdout (t15 contract: duplicate content resolves only when its position is forced); the ambiguous bounded view above is the pass-through control.",
+    "environment": "DSH_PERMISSION_MODE=danger-full-access"
+  },
+  "checks": {
+    "typecheck": "pass",
+    "lint": "pass (0 warnings / 0 errors on 445 files, knip 0)",
+    "format": "pass (467 files)",
+    "build": "pass"
+  },
+  "integrationFixes": [
+    "c821e96 fix(m3): serve shell anchors under the agent id — the shell hook now keys served state by agent.id like read/edit; the smoke's edit-after-shell using anchor JaGV is the regression guard for this fix.",
+    "c7d562c style(m3): wrap the shell-hook execContext signature — formatting-only change required by the format gate.",
+    "8731cfc fix(m3): ignore Select-String blank output lines — real pwsh renders Select-String matches with surrounding blank lines; extraction refused the capture and the shell view passed through unanchored. Whitespace-only raw lines are now skipped before extraction; found by this end-to-end smoke."
+  ],
+  "limitations": [
+    "The headless profile's default workspace-write pwsh sandbox cannot start pwsh in this environment (exit 0xC0000142 STATUS_DLL_INIT_FAILED); the smoke ran with DSH_PERMISSION_MODE=danger-full-access. This is an environment setup requirement, not a plugin behavior.",
+    "Shell-view serving requires an unambiguous monotonic alignment: non-whitelisted commands, truncated/spill captures, background/no-foreground-channel results, failed calls and ambiguous bounded views pass through unchanged; a full-file duplicate view is served because every position is forced.",
+    "The smoke's model selection (agent-default-model + magpie provider) is supplied by a throwaway --patch overlay; it is environment test config, not part of the plugin package.",
+    "The tarball install is a file: dependency (real directory, not a link) and its runtime dependencies resolve from the profile's node_modules; @deepseek-ai/* are provided by the dsh loader's installed-host module base.",
+    "ctx.fs bridge remains deferred: the core is node:fs-bound, so read/edit/undo and shell-view use the local filesystem."
+  ]
+}
