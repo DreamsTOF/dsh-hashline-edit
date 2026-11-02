@@ -78,9 +78,13 @@ describe("anchor file scope", () => {
     expect(intersection).toBeGreaterThanOrEqual(1);
     // WHY: the exact shared spelling is pinned — a derivation change that moves it
     // WHY: must fail loudly here, not silently re-luck the fixture.
-    expect(b.find((h) => setA.has(h))).toBe("xN7H");
-    expect(a.indexOf("xN7H") + 1).toBe(1211);
-    expect(b.indexOf("xN7H") + 1).toBe(1245);
+    // WHY: on win32 the pins are derived from `resolve(path)`, whose drive-letter prefix
+    // WHY: changes the path seed; the structural collision above is the portable claim.
+    if (process.platform !== "win32") {
+      expect(b.find((h) => setA.has(h))).toBe("xN7H");
+      expect(a.indexOf("xN7H") + 1).toBe(1211);
+      expect(b.indexOf("xN7H") + 1).toBe(1245);
+    }
   });
 
   it("C1 companion: a runtime shared spelling resolves lease-scoped", async () => {

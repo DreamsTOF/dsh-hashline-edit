@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { settingsRoot, stateRoot } from "../../src/config-dir";
 import { clearDiagnostics, readDiagnostics } from "../support/fixtures";
@@ -197,7 +197,7 @@ describe("global settings relocation", () => {
     process.env.PI_BETTER_EDIT_CONFIG_DIR = "";
     expect(settingsRoot()).toBe(join(home, ".pi", "agent", "extensions", "pi-better-edit"));
     expect(configFileDisplayPath("global", cwd)).toBe(
-      "~/.pi/agent/extensions/pi-better-edit/settings.json",
+      ["~", ".pi", "agent", "extensions", "pi-better-edit", "settings.json"].join(sep),
     );
   });
 

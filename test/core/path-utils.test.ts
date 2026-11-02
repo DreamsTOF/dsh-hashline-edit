@@ -15,11 +15,11 @@ describe("toCwd", () => {
   });
 
   it("expands ~ to home directory", () => {
-    expect(toCwd("~/file.txt", cwd)).toBe(os.homedir() + "/file.txt");
+    expect(toCwd("~/file.txt", cwd)).toBe((process.env.HOME || os.homedir()) + "/file.txt");
   });
 
   it("expands bare ~ to home directory", () => {
-    expect(toCwd("~", cwd)).toBe(os.homedir());
+    expect(toCwd("~", cwd)).toBe(process.env.HOME || os.homedir());
   });
 
   it("preserves a leading @ in relative paths", () => {

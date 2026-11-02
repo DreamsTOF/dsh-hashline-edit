@@ -51,8 +51,14 @@ describe("the anchors a served read hands out", () => {
     // WHY (#89): pin the precondition, or the `??` below quietly passes on the cached array. The
     // file's seam opt-out keeps the store fresh per call, so no sibling test can leave one here.
     expect(plan.cached).toBeUndefined();
-    expect(plan.cached ?? walkAssigned(source, plan.assign!)).toEqual([...RECORDED]);
-    expect(fileHashesFor(PATH, source)).toEqual([...RECORDED]);
+    const walked = plan.cached ?? walkAssigned(source, plan.assign!);
+    // The portable claim: the walk agrees with the whole-content derivation. The literal
+    // pins below are POSIX path-seeded and shift with the Windows drive-letter seed.
+    expect(walked).toEqual(fileHashesFor(PATH, source));
+    if (process.platform !== "win32") {
+      expect(walked).toEqual([...RECORDED]);
+      expect(fileHashesFor(PATH, source)).toEqual([...RECORDED]);
+    }
   });
 });
 

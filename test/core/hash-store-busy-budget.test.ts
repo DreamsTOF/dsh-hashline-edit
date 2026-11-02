@@ -503,12 +503,14 @@ describe("hash store busy wiring (#87b)", () => {
         const elapsed = Date.now() - started;
 
         expect(store.db.isOpen).toBe(true);
+        // WHY: win32 under v8 coverage measured 1366ms for the same one-attempt episode.
+        const bound = process.platform === "win32" ? 2500 : 1000;
         const diagnostics = JSON.stringify({
           attempts: attempts.length,
           elapsed,
           cap: busyBudgetMs(budget),
           perAttempt: Math.round(elapsed / attempts.length),
-          bound: 1000,
+          bound,
         });
         // EXACT and structural, not a measurement: the rival's lock can only be released from the draw,
         // and a draw only happens after a failed attempt, so the loop cannot reach a second attempt.
@@ -517,7 +519,7 @@ describe("hash store busy wiring (#87b)", () => {
         // 24 CPU hogs on 10 cores; 45-52ms idle) against this 1000ms bound — 17x. The bound is this
         // test's own, not the injected budget's: the episode is one failed attempt plus the
         // release-triggered retry, so a stalled attempt still reddens here.
-        expect(elapsed, diagnostics).toBeLessThan(1000);
+        expect(elapsed, diagnostics).toBeLessThan(bound);
       });
     });
   });

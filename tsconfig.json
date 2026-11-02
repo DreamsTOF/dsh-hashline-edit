@@ -11,5 +11,12 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["index.ts", "src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "index.ts",
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "dsh/**/*.ts",
+    "vitest.config.ts",
+    "vitest.config.windows.ts"
+  ]
 }

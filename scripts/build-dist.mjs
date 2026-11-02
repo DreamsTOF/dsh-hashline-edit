@@ -58,9 +58,26 @@ function fail(message) {
   throw new ScriptFailure(message);
 }
 
+/**
+ * WHY: on win32 node_modules/.bin entries are .cmd shims, and CreateProcess cannot execute
+ * WHY: them without a shell (Node 26 also rejects `execFileSync` + shell args with EINVAL).
+ * WHY: Running esbuild's JS entry with the current node is the stable path for both the
+ * WHY: local devDependency and a provisioned prefix.
+ */
+function bundlerCommand(bin) {
+  if (process.platform === "win32" && /\.cmd$/i.test(bin)) {
+    return {
+      command: process.execPath,
+      args: [resolve(dirname(bin), "..", "esbuild", "bin", "esbuild")],
+    };
+  }
+  return { command: bin, args: [] };
+}
+
 function bundlerVersion(bin) {
   try {
-    const output = execFileSync(bin, ["--version"], {
+    const { command, args } = bundlerCommand(bin);
+    const output = execFileSync(command, [...args, "--version"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -120,6 +137,8 @@ function provisionBundler() {
       cwd: prefix,
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
+      // WHY: on win32 npm/pnpm/bun are .cmd shims; spawnSync needs a shell to run them.
+      shell: process.platform === "win32",
     });
     if (result.error) {
       failures.push(`${attempt.manager}: ${result.error.message}`);
@@ -226,7 +245,8 @@ function main() {
   const metafileDir = mkdtempSync(join(tmpdir(), "pi-better-edit-metafile-"));
   const metafile = join(metafileDir, "metafile.json");
   try {
-    const result = spawnSync(bundler.bin, bundlerArgs(entry, outfile, metafile), {
+    const { command, args } = bundlerCommand(bundler.bin);
+    const result = spawnSync(command, [...args, ...bundlerArgs(entry, outfile, metafile)], {
       cwd: ROOT,
       stdio: "inherit",
     });

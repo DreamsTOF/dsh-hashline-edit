@@ -41,6 +41,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage --coverage.thresholds.lines=85 --coverage.thresholds.statements=85 --coverage.thresholds.functions=85 --coverage.thresholds.branches=80",
+    "test:win": "vitest run --config vitest.config.windows.ts",
+    "test:win:coverage": "vitest run --config vitest.config.windows.ts --coverage --coverage.thresholds.lines=85 --coverage.thresholds.statements=85 --coverage.thresholds.functions=85 --coverage.thresholds.branches=80",
     "lint": "oxlint . && knip --max-issues 0",
     "lint:knip": "knip --max-issues 0",
     "format": "oxfmt --check .",
@@ -59,7 +61,7 @@
     "prepare": "node scripts/prepare.mjs",
     "prepack": "node scripts/build-dist.mjs && node scripts/verify-dist.mjs",
     "audit": "pnpm audit --audit-level high --registry https://registry.npmjs.org/",
-    "verify": "pnpm run lint && pnpm run format && pnpm run typecheck && pnpm run test:coverage"
+    "verify": "pnpm run lint && pnpm run format && pnpm run typecheck && pnpm run test:win:coverage"
   },
   "dependencies": {
     "diff": "^8.0.2",

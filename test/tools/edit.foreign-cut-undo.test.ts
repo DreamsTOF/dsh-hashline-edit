@@ -121,69 +121,76 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
   // The seam is the undo-side mirror of `onCutBetweenWrites`: test-only, fired from ctx after
   // the first member write. Making the directory read-only defeats the finish-revert write, so
   // the refusal arm is observed with a genuinely half-reverted transaction.
-  it("a crash mid-revert: typed refusal, no row cleared, revert intent durable, next run finishes the revert", async () => {
-    await withTempDir("cut-undo-crash-", async (cwd) => {
-      const { ctx, undo, readTool } = await cutThrough(cwd);
-      const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const sourceReal = await resolveTarget(join(cwd, "source.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
-      expect(typeof txnId).toBe("string");
-      let seamFired = false;
-      (
-        ctx as { onUndoBetweenWrites?: (committedAbsolutePath: string) => void }
-      ).onUndoBetweenWrites = () => {
-        seamFired = true;
-        chmodSync(cwd, 0o500);
-        throw new Error("injected P2-1 crash after the first member revert");
-      };
-      const result = await undo.execute("u1", { path: "target.txt" }, undefined, undefined, ctx);
-      chmodSync(cwd, 0o755);
+  // WHY: on win32 the defeat mechanism — a read-only directory (chmod 0o500) — is not
+  // WHY: enforced by NTFS, so the crash window cannot be opened this way.
+  it.skipIf(process.platform === "win32")(
+    "a crash mid-revert: typed refusal, no row cleared, revert intent durable, next run finishes the revert",
+    async () => {
+      await withTempDir("cut-undo-crash-", async (cwd) => {
+        const { ctx, undo, readTool } = await cutThrough(cwd);
+        const targetReal = await resolveTarget(join(cwd, "target.txt"));
+        const sourceReal = await resolveTarget(join(cwd, "source.txt"));
+        const txnId = (await getUndo(targetReal))?.transactionId;
+        expect(typeof txnId).toBe("string");
+        let seamFired = false;
+        (
+          ctx as { onUndoBetweenWrites?: (committedAbsolutePath: string) => void }
+        ).onUndoBetweenWrites = () => {
+          seamFired = true;
+          chmodSync(cwd, 0o500);
+          throw new Error("injected P2-1 crash after the first member revert");
+        };
+        const result = await undo.execute("u1", { path: "target.txt" }, undefined, undefined, ctx);
+        chmodSync(cwd, 0o755);
 
-      expect(seamFired, "the undo write seam must fire inside the revert window").toBe(true);
-      expect(result.isError, "a defeated revert must refuse, not escape raw").toBe(true);
-      const text = getText(result);
-      expect(text).toContain("E_UNDO_REVERT_FAILED");
-      expect(text, "the code must select the retry: the refusal names the repair").toContain(
-        "repair",
-      );
+        expect(seamFired, "the undo write seam must fire inside the revert window").toBe(true);
+        expect(result.isError, "a defeated revert must refuse, not escape raw").toBe(true);
+        const text = getText(result);
+        expect(text).toContain("E_UNDO_REVERT_FAILED");
+        expect(text, "the code must select the retry: the refusal names the repair").toContain(
+          "repair",
+        );
 
-      // The half-reverted residue is preserved, NOT hidden by a row clear: source reverted
-      // (sorted members are [source.txt, target.txt]), target still at the cut's post bytes.
-      expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
-      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
-      expect((await getUndo(sourceReal))?.transactionId, "no undo row may be cleared").toBe(txnId);
-      expect((await getUndo(targetReal))?.transactionId).toBe(txnId);
-      const intent = (await listCutIntentsAsync()).find((i) => i.txnId === txnId);
-      expect(intent?.direction, "the revert-intent record must be durable").toBe("revert");
+        // The half-reverted residue is preserved, NOT hidden by a row clear: source reverted
+        // (sorted members are [source.txt, target.txt]), target still at the cut's post bytes.
+        expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
+        expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
+        expect((await getUndo(sourceReal))?.transactionId, "no undo row may be cleared").toBe(
+          txnId,
+        );
+        expect((await getUndo(targetReal))?.transactionId).toBe(txnId);
+        const intent = (await listCutIntentsAsync()).find((i) => i.txnId === txnId);
+        expect(intent?.direction, "the revert-intent record must be durable").toBe("revert");
 
-      // A retry before the repair is a typed stale refusal (rows survive), never "No undo
-      // history" — the residue must not be forgotten just because one member moved.
-      const retry = await undo.execute("u2", { path: "target.txt" }, undefined, undefined, ctx);
-      expect(getText(retry)).toContain("E_UNDO_STALE");
-      expect(getText(retry)).not.toContain("No undo history");
+        // A retry before the repair is a typed stale refusal (rows survive), never "No undo
+        // history" — the residue must not be forgotten just because one member moved.
+        const retry = await undo.execute("u2", { path: "target.txt" }, undefined, undefined, ctx);
+        expect(getText(retry)).toContain("E_UNDO_STALE");
+        expect(getText(retry)).not.toContain("No undo history");
 
-      // THE NEXT RUN REPAIRS: any live edit fires repairCutIntents, which finishes the revert
-      // from the rows' pre bytes, then retires the rows and the intent. No content lost.
-      await writeFile(join(cwd, "misc.txt"), "m\nn\n", "utf-8");
-      await readTool.execute("r9", { file: "misc.txt" }, undefined, undefined, ctx);
-      const hm = await lineHashes("m\nn\n", join(cwd, "misc.txt"));
-      const trigger = await execute(
-        admit({
-          file: "misc.txt",
-          edits: [{ anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }],
-        }),
-        cwd,
-        { sessionKey: TEST_SESSION_ID },
-      );
-      expect(isMutationSuccess(trigger), "the repair trigger edit must succeed").toBe(true);
+        // THE NEXT RUN REPAIRS: any live edit fires repairCutIntents, which finishes the revert
+        // from the rows' pre bytes, then retires the rows and the intent. No content lost.
+        await writeFile(join(cwd, "misc.txt"), "m\nn\n", "utf-8");
+        await readTool.execute("r9", { file: "misc.txt" }, undefined, undefined, ctx);
+        const hm = await lineHashes("m\nn\n", join(cwd, "misc.txt"));
+        const trigger = await execute(
+          admit({
+            file: "misc.txt",
+            edits: [{ anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }],
+          }),
+          cwd,
+          { sessionKey: TEST_SESSION_ID },
+        );
+        expect(isMutationSuccess(trigger), "the repair trigger edit must succeed").toBe(true);
 
-      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe(TARGET_BEFORE);
-      expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
-      expect(await getUndo(targetReal)).toBeUndefined();
-      expect(await getUndo(sourceReal)).toBeUndefined();
-      expect((await listCutIntentsAsync()).find((i) => i.txnId === txnId)).toBeUndefined();
-    });
-  });
+        expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe(TARGET_BEFORE);
+        expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
+        expect(await getUndo(targetReal)).toBeUndefined();
+        expect(await getUndo(sourceReal)).toBeUndefined();
+        expect((await listCutIntentsAsync()).find((i) => i.txnId === txnId)).toBeUndefined();
+      });
+    },
+  );
 
   // REMEDIATION-2 R2, revert side: the same write-AHEAD rule observed at the moment of the
   // FIRST revert write — the intent row is present while every member still sits at the cut's

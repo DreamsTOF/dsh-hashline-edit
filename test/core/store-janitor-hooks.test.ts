@@ -308,43 +308,49 @@ describe("the janitor's session_shutdown surface", () => {
     expect(records[0]?.message).toContain("disk I/O error");
   });
 
-  it("keeps the console silent across a REAL pass whose VACUUM really runs", async () => {
-    await withStoreDir("pi-janitor-real-shutdown-", async () => {
-      const db = (await loadHashStore()).db;
-      seedForeignSnapshots(db, 6_000);
-      const { pi, handlerFor } = fakePi();
-      const consoleSpy = spyConsole();
-      clearDiagnostics();
-      const outcomes: JanitorOutcome[] = [];
-      registerJanitorHooks(pi as never, {
-        // WHY a real `janitorPass` and not a hand-built outcome: #199's defect lived INSIDE the
-        // pass (`compactStore` printed on its own), so a mocked `runJanitor` cannot see it.
-        runJanitor: async () => {
-          const outcome = await janitorPass({
-            db,
-            now: NOW,
-            settings: { mode: "on", intervalMs: 1, batchSize: 512 },
-            cwd: ".",
-          });
-          outcomes.push(outcome);
-          return outcome;
-        },
+  // WHY: on win32 VACUUM over 6k snapshots exceeds the 20s default under disk latency;
+  // WHY: the assertion is about output silence, not speed.
+  it(
+    "keeps the console silent across a REAL pass whose VACUUM really runs",
+    { timeout: 60_000 },
+    async () => {
+      await withStoreDir("pi-janitor-real-shutdown-", async () => {
+        const db = (await loadHashStore()).db;
+        seedForeignSnapshots(db, 6_000);
+        const { pi, handlerFor } = fakePi();
+        const consoleSpy = spyConsole();
+        clearDiagnostics();
+        const outcomes: JanitorOutcome[] = [];
+        registerJanitorHooks(pi as never, {
+          // WHY a real `janitorPass` and not a hand-built outcome: #199's defect lived INSIDE the
+          // pass (`compactStore` printed on its own), so a mocked `runJanitor` cannot see it.
+          runJanitor: async () => {
+            const outcome = await janitorPass({
+              db,
+              now: NOW,
+              settings: { mode: "on", intervalMs: 1, batchSize: 512 },
+              cwd: ".",
+            });
+            outcomes.push(outcome);
+            return outcome;
+          },
+        });
+
+        await handlerFor("session_shutdown")();
+
+        // The real VACUUM really ran: the fixture clears the 1 MiB floor and the quarter-file
+        // share, so the branch whose console write #199 reports is the one taken.
+        expect(outcomes[0]?.compacted.ran).toBe(true);
+        expect(outcomes[0]?.compacted.reclaimedBytes).toBeGreaterThan(0);
+        expect(consoleSpy.info).not.toHaveBeenCalled();
+        expect(consoleSpy.error).not.toHaveBeenCalled();
+        const records = janitorRecords();
+        expect(records).toHaveLength(1);
+        expect(records[0]?.level).toBe("info");
+        expect(records[0]?.message).toContain("reclaimed");
       });
-
-      await handlerFor("session_shutdown")();
-
-      // The real VACUUM really ran: the fixture clears the 1 MiB floor and the quarter-file
-      // share, so the branch whose console write #199 reports is the one taken.
-      expect(outcomes[0]?.compacted.ran).toBe(true);
-      expect(outcomes[0]?.compacted.reclaimedBytes).toBeGreaterThan(0);
-      expect(consoleSpy.info).not.toHaveBeenCalled();
-      expect(consoleSpy.error).not.toHaveBeenCalled();
-      const records = janitorRecords();
-      expect(records).toHaveLength(1);
-      expect(records[0]?.level).toBe("info");
-      expect(records[0]?.message).toContain("reclaimed");
-    });
-  });
+    },
+  );
 });
 
 describe("the janitor's silent case", () => {

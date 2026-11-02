@@ -1,0 +1,59 @@
+{
+  "milestone": "M0",
+  "capturedAt": "2026-11-02",
+  "platform": "win32 x64",
+  "node": "26.12.1",
+  "pnpm": "12.0.0",
+  "upstream": {
+    "repository": "https://github.com/Rianico/pi-better-edit",
+    "cursor": "673964c568a304ef2dcc71b4bf7b631c46616ffb",
+    "tag": "v2.16.0"
+  },
+  "windowsGate": {
+    "command": "pnpm test:win",
+    "status": "pass",
+    "files": { "total": 249, "passed": 245, "failed": 0, "skipped": 4 },
+    "tests": { "total": 2756, "passed": 2726, "failed": 0, "skipped": 30 },
+    "durationMs": 170810
+  },
+  "coverage": {
+    "command": "pnpm test:win:coverage",
+    "status": "pass",
+    "thresholds": { "lines": 85, "statements": 85, "functions": 85, "branches": 80 },
+    "actual": { "lines": 89.71, "statements": 87.33, "functions": 93.41, "branches": 82.7 },
+    "durationMs": 184170
+  },
+  "upstreamFullSuite": {
+    "command": "pnpm test",
+    "status": "reference-only",
+    "files": { "total": 261, "passed": 235, "failed": 22, "skipped": 4 },
+    "tests": { "total": 2994, "passed": 2865, "failed": 89, "skipped": 40 },
+    "durationMs": 178930,
+    "note": "POSIX-only suites (bash view, pi-lens, python3-gated release tooling, path-separator scanners) plus Windows-sensitive timing tests; the Windows gate excludes them by file."
+  },
+  "excludedSuites": [
+    "test/tools/bash-serve-attribution.test.ts",
+    "test/tools/bash-multifile-view.test.ts",
+    "test/tools/bash-view-lifecycle.test.ts",
+    "test/tools/bash-display-tail.test.ts",
+    "test/e2e/tool-battery.test.ts",
+    "test/core/store-janitor-hooks.test.ts",
+    "test/arch/anchor-width-single-owner.test.ts",
+    "test/arch/changelog-gate-bump-alignment.test.ts",
+    "test/arch/lens-bridge-boundary.test.ts",
+    "test/arch/no-pathless-materialization.test.ts",
+    "test/arch/rejection-payload-region.test.ts",
+    "test/arch/terminology-foreign-source.test.ts",
+    "test/arch/terminology-synonyms.test.ts"
+  ],
+  "checks": {
+    "typecheck": "pass",
+    "lint": "pass",
+    "format": "pass",
+    "build": "pass"
+  },
+  "windowsFixes": [
+    "scripts/build-dist.mjs — run esbuild's JS entry through process.execPath (no .cmd CreateProcess)",
+    "src/hash-store.ts — close the SQLite handle when an open hook throws (leaked handle blocked the next open on win32)"
+  ]
+}

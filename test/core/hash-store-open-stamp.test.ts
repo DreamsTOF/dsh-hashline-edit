@@ -84,7 +84,9 @@ async function withStoreDir(run: (dir: string) => Promise<void>): Promise<void> 
   } finally {
     shutdownHashStore();
     vi.unstubAllEnvs();
-    await rm(dir, { recursive: true, force: true });
+    // WHY: on win32 a closed SQLite handle can keep -wal/-shm locked for a moment; a single
+    // WHY: rm loses the race. Retrying is the documented fs.rm answer for EBUSY.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }
 
@@ -594,50 +596,56 @@ describe("the stamp is the open's last step (#87d)", () => {
    * the build, the migrations, the sweep and every hook. Stamped before the hooks, that failure leaves a
    * valid-looking stamp over an unfinished store, and the next open takes the fast path over it.
    */
-  it("a hook that throws leaves no stamp, and the next open takes the slow path and re-stamps", async () => {
-    await withStoreDir(async () => {
-      hookThrows = true;
-      try {
-        await expect(loadHashStore(), "the open must fail at the throwing hook").rejects.toThrow(
-          /injected hook failure/,
-        );
-      } finally {
-        hookThrows = false;
-      }
+  // WHY: on win32 the failed open leaves a closing handle and the next open contends with
+  // WHY: it; the retry envelope needs more than the 20s default to settle.
+  it(
+    "a hook that throws leaves no stamp, and the next open takes the slow path and re-stamps",
+    { timeout: 60_000 },
+    async () => {
+      await withStoreDir(async () => {
+        hookThrows = true;
+        try {
+          await expect(loadHashStore(), "the open must fail at the throwing hook").rejects.toThrow(
+            /injected hook failure/,
+          );
+        } finally {
+          hookThrows = false;
+        }
 
-      // THE RED ASSERTION: neither half of the stamp survives a failed open. The `version` row the gate
-      // also reads is NOT part of the stamp — the build writes it, before any hook runs.
-      const failed = readStamp();
-      expect(failed, `stamp after a throwing hook: ${JSON.stringify(failed)}`).toEqual({
-        userVersion: 0,
-        version: String(HASH_STORE_VERSION),
-        stamp: undefined,
+        // THE RED ASSERTION: neither half of the stamp survives a failed open. The `version` row the gate
+        // also reads is NOT part of the stamp — the build writes it, before any hook runs.
+        const failed = readStamp();
+        expect(failed, `stamp after a throwing hook: ${JSON.stringify(failed)}`).toEqual({
+          userVersion: 0,
+          version: String(HASH_STORE_VERSION),
+          stamp: undefined,
+        });
+
+        // The hooks' DDL is deliberately ungated — it ran, and it stays, which is what keeps the open
+        // self-healing. Nothing here is gated by the stamp.
+        const probe = new DatabaseSync(hashStorePath());
+        try {
+          expect(
+            countRows(
+              probe,
+              "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'file_undo'",
+            ),
+          ).toBe(1);
+        } finally {
+          probe.close();
+        }
+
+        // With no stamp the next open cannot take the fast path: it sweeps again as ONE `BEGIN IMMEDIATE`
+        // and writes BOTH halves, so the store is stamped again.
+        const trace = startTrace();
+        await loadHashStore();
+        const recorded = trace.stop();
+        expect(recorded.beginImmediate).toBe(1);
+        expect(recorded.sweepDeletes).toBe(4);
+        expectCurrentStamp();
       });
-
-      // The hooks' DDL is deliberately ungated — it ran, and it stays, which is what keeps the open
-      // self-healing. Nothing here is gated by the stamp.
-      const probe = new DatabaseSync(hashStorePath());
-      try {
-        expect(
-          countRows(
-            probe,
-            "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'file_undo'",
-          ),
-        ).toBe(1);
-      } finally {
-        probe.close();
-      }
-
-      // With no stamp the next open cannot take the fast path: it sweeps again as ONE `BEGIN IMMEDIATE`
-      // and writes BOTH halves, so the store is stamped again.
-      const trace = startTrace();
-      await loadHashStore();
-      const recorded = trace.stop();
-      expect(recorded.beginImmediate).toBe(1);
-      expect(recorded.sweepDeletes).toBe(4);
-      expectCurrentStamp();
-    });
-  });
+    },
+  );
 
   /**
    * The move takes the stamp write out of `openDbWithBusyRetry`'s envelope, so the deferred write needs

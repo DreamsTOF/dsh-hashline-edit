@@ -1250,6 +1250,12 @@ async function openStore(storePath: string, budget?: BusyBudget): Promise<HashSt
     }
 
     return { db: guarded, engine: "node:sqlite" };
+  } catch (error) {
+    // WHY: a hook that throws must not leak the SQLite handle. POSIX unlinks the open file
+    // WHY: happily, so the leak was invisible upstream; on win32 the leaked handle keeps the
+    // WHY: next open blocked on the store lock until the process exits.
+    shutdownDb(db);
+    throw error;
   } finally {
     // WHY: NOT housekeeping, and not defensive tidiness: this clear is what keeps the slot to the hook
     // WHY: phase. The slot answers one question — "is an open in its hook phase on THIS connection" —
