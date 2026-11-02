@@ -1,0 +1,162 @@
+{
+  "milestone": "M4",
+  "capturedAt": "2026-11-02",
+  "platform": "win32 x64",
+  "node": "26.12.1",
+  "pnpm": "12.0.0",
+  "commit": "d5c9d1f047d87205bcbf7cbc93096c997623d9df",
+  "measuredOnCommit": "1482c0eeb239e0a1f3e5139d418782f240b3d3e1",
+  "integrationFix": "d5c9d1f: five exports with no external importer (singular encoding-bridge helpers; jsonChars/detailsRecord in instrument.ts) were made module-local so pnpm run lint passes; type-only change, the esbuild bundle is byte-identical (sha256 C48FA2A3...).",
+  "measurement": {
+    "profile": "scratch-m4",
+    "tarball": {
+      "path": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\pack\\dsh-hashline-edit-0.1.0.tgz",
+      "bytes": 617439,
+      "entries": 230,
+      "install": "dsh plugin --profile scratch-m4 add <tarball>",
+      "installedIsLink": false,
+      "installedLibSha256": "C48FA2A361E10A0ACFF0496C1C22BB72F3C207281A92616128562E7AC6DAA64F",
+      "buildSha256": "C48FA2A361E10A0ACFF0496C1C22BB72F3C207281A92616128562E7AC6DAA64F",
+      "buildBytes": 504716
+    },
+    "environment": {
+      "DSH_HASHLINE_METRICS": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\metrics\\events.jsonl",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "note": "danger-full-access is required because the default workspace-write pwsh sandbox cannot start pwsh in this environment (see sandboxFinding)."
+    },
+    "commands": [
+      "dsh --profile scratch-m4 --patch D:\\dsh-pulgn\\.tmp\\hashline-m4\\model-overlay.yml --json \"<read + two-edit prompt>\"",
+      "dsh --profile scratch-m4 --patch D:\\dsh-pulgn\\.tmp\\hashline-m4\\model-overlay.yml --json --session-id session-92a126ad-cacc-4a85-8d49-02bf8aeda805 \"<undo prompt>\"",
+      "dsh --profile scratch-m4 --patch D:\\dsh-pulgn\\.tmp\\hashline-m4\\model-overlay.yml --json --session-id session-92a126ad-cacc-4a85-8d49-02bf8aeda805 \"<stale-anchor then fresh-anchor retry prompt>\"",
+      "dsh --profile scratch-m4 --patch D:\\dsh-pulgn\\.tmp\\hashline-m4\\model-overlay.yml --json --session-id session-92a126ad-cacc-4a85-8d49-02bf8aeda805 \"<Get-Content prompt>\"",
+      "dsh --profile scratch-m4 --patch D:\\dsh-pulgn\\.tmp\\hashline-m4\\model-overlay.yml --json --session-id session-92a126ad-cacc-4a85-8d49-02bf8aeda805 \"<Select-String prompt>\"",
+      "node dsh/metrics/summary.ts D:\\dsh-pulgn\\.tmp\\hashline-m4\\metrics\\events.jsonl --out D:\\dsh-pulgn\\.tmp\\hashline-m4\\metrics\\summary.json"
+    ],
+    "sessionId": "session-92a126ad-cacc-4a85-8d49-02bf8aeda805",
+    "eventsPath": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\metrics\\events.jsonl",
+    "summaryPath": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\metrics\\summary.json",
+    "transcripts": [
+      "D:\\dsh-pulgn\\.tmp\\hashline-m4\\run1_read_edits.jsonl",
+      "D:\\dsh-pulgn\\.tmp\\hashline-m4\\run1b_edits.jsonl",
+      "D:\\dsh-pulgn\\.tmp\\hashline-m4\\run2_undo.jsonl",
+      "D:\\dsh-pulgn\\.tmp\\hashline-m4\\run3_stale_retry.jsonl",
+      "D:\\dsh-pulgn\\.tmp\\hashline-m4\\run4_shell_views.jsonl",
+      "D:\\dsh-pulgn\\.tmp\\hashline-m4\\run4b_select_string.jsonl"
+    ],
+    "note": "The event `session` field is the agent id produced by t19's buildEvent; the dsh session id above comes from the run log."
+  },
+  "representativeTask": {
+    "file": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\metrics.txt",
+    "flow": [
+      "read -> anchors j5xN/OZny/a2IE/clzh/fxrj (5 served rows)",
+      "edit OZny: 'beta line' -> 'BETA line'",
+      "edit clzh: 'delta line' -> 'DELTA line'",
+      "undo_last_edit -> delta restored to 'delta line'",
+      "stale-anchor retry: edit with the old OZny anchor refused E_TARGET_LOST; read fresh anchors; edit f8g9 'BETA line' -> 'BETA2 line'",
+      "pwsh Get-Content -> 5 anchored rows (shell_view)",
+      "pwsh Select-String BETA2 -> 1 anchored row (shell_view)"
+    ],
+    "deliberateRefusal": "E_TARGET_LOST"
+  },
+  "summary": {
+    "events": 12,
+    "retries": 0,
+    "codes": {
+      "E_TARGET_LOST": 1
+    },
+    "tools": {
+      "read": {
+        "count": 5,
+        "okRate": 1,
+        "p50Ms": 7,
+        "p95Ms": 64,
+        "maxMs": 64,
+        "charsIn": 334,
+        "charsOut": 326,
+        "tokensInEst": 84,
+        "tokensOutEst": 82,
+        "fileLines": 0,
+        "servedLines": 10,
+        "changedLines": 0
+      },
+      "edit": {
+        "count": 4,
+        "okRate": 0.75,
+        "p50Ms": 193,
+        "p95Ms": 254,
+        "maxMs": 254,
+        "charsIn": 511,
+        "charsOut": 634,
+        "tokensInEst": 128,
+        "tokensOutEst": 159,
+        "fileLines": 0,
+        "servedLines": 15,
+        "changedLines": 6
+      },
+      "undo_last_edit": {
+        "count": 1,
+        "okRate": 1,
+        "p50Ms": 125,
+        "p95Ms": 125,
+        "maxMs": 125,
+        "charsIn": 56,
+        "charsOut": 204,
+        "tokensInEst": 14,
+        "tokensOutEst": 51,
+        "fileLines": 5,
+        "servedLines": 5,
+        "changedLines": 2
+      },
+      "shell_view": {
+        "count": 2,
+        "okRate": 1,
+        "p50Ms": 34,
+        "p95Ms": 35,
+        "maxMs": 35,
+        "charsIn": 206,
+        "charsOut": 98,
+        "tokensInEst": 52,
+        "tokensOutEst": 25,
+        "fileLines": 0,
+        "servedLines": 6,
+        "changedLines": 0
+      }
+    },
+    "charsPerToken": 4
+  },
+  "retryNote": "summary.retries is 0 because the t19 event schema does not emit an `attempt` field; the deliberate stale-anchor retry is visible as the edit ok:false E_TARGET_LOST event followed by a successful edit.",
+  "sandboxFinding": {
+    "status": "reproduced",
+    "classification": "host-side",
+    "finding": "dsh-pwsh-sandbox under the default workspace-write policy launches pwsh through the Windows ACL restricted-token runner, and the child dies at process start with exit code 3221225794 (0xC0000142 STATUS_DLL_INIT_FAILED). It reproduces in a headless profile with no hashline plugin installed, so the failure is in dsh-tool-pwsh + dsh-sandbox-windows-acl, not in this plugin.",
+    "reproduction": {
+      "profile": "scratch-sandbox",
+      "profileBundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-headless"],
+      "pluginInstalled": false,
+      "sessionId": "session-fbcf8dfb-64ea-4246-8d75-83daf560e147",
+      "command": "dsh --profile scratch-sandbox --patch D:\\dsh-pulgn\\.tmp\\hashline-m4\\model-overlay.yml --json \"Use the pwsh tool to run exactly this command: echo hi ...\" (DSH_PERMISSION_MODE unset -> workspace-write)",
+      "result": "pwsh `echo hi` (twice) and `$PSVersionTable.PSVersion.ToString()` all returned `(no output)\\n[exit code: 3221225794]`",
+      "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\sandbox\\workspace-write.jsonl"
+    },
+    "control": {
+      "command": "same profile/prompt with DSH_PERMISSION_MODE=danger-full-access",
+      "result": "`hi\\r\\n` (success)",
+      "sessionId": "session-649301bb-8694-4d17-8104-400ddc457444",
+      "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\sandbox\\danger-full-access.jsonl"
+    },
+    "hostEvidence": {
+      "dshVersion": "0.2.1-rc.2",
+      "nativePwsh": "PowerShell 7.6.9 (C:\\Users\\Administrator\\AppData\\Local\\Microsoft\\WindowsApps\\Microsoft.PowerShell_8wekyb3d8bbwe\\pwsh.exe) — works outside the sandbox",
+      "sandboxConfig": "sandbox-policy mode = process.env.DSH_PERMISSION_MODE ?? 'workspace-write'; pwsh-sandbox wraps the local pwsh argv through ctx.sandbox, which on Windows resolves to the ACL restricted-token runner",
+      "source": "deepseek-harness packages/sandbox/sandbox-windows-acl/src/index.ts (known boundary of the restricted-token runner: CREATE_NO_WINDOW / CREATE_NEW_CONSOLE children die with STATUS_DLL_INIT_FAILED under the restriction) and packages/shell/pwsh-sandbox/src/index.ts:2-6 (ACL restricted-token runner chain)."
+    },
+    "workaround": "Run headless smoke sessions with DSH_PERMISSION_MODE=danger-full-access. No host code was modified.",
+    "pluginVerdict": "Not plugin-side: the failure occurs with the plugin absent and the workaround changes only the host sandbox policy."
+  },
+  "limitations": [
+    "The baseline is one real session on this machine; p50/p95 over 2-5 calls are indicative, not statistical.",
+    "summary.retries reads an `attempt` field that the t19 event schema does not emit; the deliberate stale-anchor retry is represented by the E_TARGET_LOST refusal event plus the following successful edit.",
+    "The event `session` field is the agent id (t19 implementation), not the dsh session id; both are recorded separately.",
+    "The workspace-write pwsh sandbox failure is host-side and inherent to the Windows ACL restricted-token runner; the danger-full-access workaround masks it by disabling the sandbox."
+  ]
+}
