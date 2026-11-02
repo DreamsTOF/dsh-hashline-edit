@@ -166,7 +166,11 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         const result = await tool.execute(admitted, toolCtx.signal, upstreamContext(toolCtx));
         return toCanonicalValue(result);
       } catch (error) {
-        throw toDshToolError(deps.sandbox.mapError(error, decision));
+        // WHY: the pi registration re-attributes a routed E_BAD_PAYLOAD to this tool at its own
+        // WHY: boundary; dsh mirrors that so an engine-emitted payload refusal names the call the
+        // WHY: model must repair instead of the neutral clause. Other codes pass through unchanged.
+        const attributed = attributePayloadSubject(error, EDIT_TOOL_NAME);
+        throw toDshToolError(deps.sandbox.mapError(attributed, decision));
       }
     },
   });

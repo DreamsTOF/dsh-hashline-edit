@@ -10,19 +10,51 @@
  *
  * @module dsh-hashline-edit/tools/errors
  */
-import { DomainError } from "../../src/domain-errors.js";
+import { DomainError, type RangeCause, type ServedRow } from "../../src/domain-errors.js";
 import { readEnvelope } from "../../src/error-envelope.js";
 
-/** A hashline tool failure whose registry code survives the host boundary as a typed field. */
+/** Construction options for {@link DshToolError}: the standard cause plus the core envelope slots. */
+export interface DshToolErrorOptions extends ErrorOptions {
+  /** The refusal's user-facing diagnosis (the wire `details.cause`). */
+  diagnosis?: RangeCause;
+  /** reject-and-serve rows the refusal carried, in wire order. */
+  servedRows?: readonly ServedRow[];
+  /** Pre-rendered reject-and-serve block, verbatim. */
+  servedBlock?: string;
+  /** Raw `E_BAD_PAYLOAD` payload message behind a rendered refusal. */
+  payloadMessage?: string;
+}
+
 // HACK: dsh's structured failure identity (`error.info.code`) is only derived for HarnessError subclasses, and @deepseek-ai/dsh-llm is not a direct dependency of this package → these host errors keep the code as a local field and the rendered `[E_*]` message header, so durable tool events carry no structured code for them → when the lane adds @deepseek-ai/dsh-llm as a dependency, extend HarnessError here and delete the local field.
+
+/**
+ * A hashline tool failure whose registry code survives the host boundary as a typed field.
+ *
+ * The model-facing `message` is always the core's rendered refusal, byte for byte. The envelope
+ * fields beside it are the same rejection's structured half (`details.cause`, reject-and-serve
+ * rows/block, the raw payload message), carried so a host or test can route on them without
+ * re-parsing the rendered text.
+ */
 export class DshToolError extends Error {
   /** Machine-routable failure class, e.g. `E_STALE_ANCHOR` or `E_UNDO_STALE`. */
   readonly code: string;
+  /** The refusal's user-facing diagnosis, i.e. the wire `details.cause`; undefined when absent. */
+  readonly diagnosis: RangeCause | undefined;
+  /** reject-and-serve rows the refusal carried; empty when the refusal serves none. */
+  readonly servedRows: readonly ServedRow[];
+  /** Pre-rendered reject-and-serve block, verbatim; empty when absent. */
+  readonly servedBlock: string;
+  /** Raw `E_BAD_PAYLOAD` payload message, when the core carried one. */
+  readonly payloadMessage: string | undefined;
 
-  constructor(code: string, message: string, options?: ErrorOptions) {
-    super(message, options);
+  constructor(code: string, message: string, options: DshToolErrorOptions = {}) {
+    super(message, { cause: options.cause });
     this.name = "DshToolError";
     this.code = code;
+    this.diagnosis = options.diagnosis;
+    this.servedRows = options.servedRows ?? [];
+    this.servedBlock = options.servedBlock ?? "";
+    this.payloadMessage = options.payloadMessage;
   }
 }
 
@@ -55,5 +87,12 @@ export function domainCodeOf(error: unknown): string | undefined {
 export function toDshToolError(error: unknown, fallbackCode: string = "E_UNKNOWN"): DshToolError {
   if (error instanceof DshToolError) return error;
   const message = error instanceof Error ? error.message : String(error);
-  return new DshToolError(domainCodeOf(error) ?? fallbackCode, message, { cause: error });
+  const envelope = readEnvelope(error);
+  return new DshToolError(domainCodeOf(error) ?? fallbackCode, message, {
+    cause: error,
+    ...(envelope?.cause !== undefined ? { diagnosis: envelope.cause } : {}),
+    ...(envelope?.servedRows !== undefined ? { servedRows: envelope.servedRows } : {}),
+    ...(envelope?.servedBlock !== undefined ? { servedBlock: envelope.servedBlock } : {}),
+    ...(envelope?.payloadMessage !== undefined ? { payloadMessage: envelope.payloadMessage } : {}),
+  });
 }
