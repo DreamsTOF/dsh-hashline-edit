@@ -1,0 +1,53 @@
+{
+  "milestone": "M1",
+  "capturedAt": "2026-11-02",
+  "platform": "win32 x64",
+  "node": "26.12.1",
+  "pnpm": "12.0.0",
+  "commit": "ab61581bd18a857a1cfc3ed509b55cf02b10b98b",
+  "package": {
+    "name": "dsh-hashline-edit",
+    "version": "0.1.0",
+    "main": "./lib/index.js",
+    "types": "./lib/types/dsh/index.d.ts"
+  },
+  "gate": {
+    "command": "pnpm test:win",
+    "status": "pass",
+    "files": { "total": 259, "passed": 255, "failed": 0, "skipped": 4 },
+    "tests": { "total": 2857, "passed": 2827, "failed": 0, "skipped": 30 },
+    "durationMs": 165360
+  },
+  "dshLayer": {
+    "command": "pnpm exec vitest run --config vitest.config.windows.ts dsh/",
+    "files": 11,
+    "tests": 104,
+    "status": "pass"
+  },
+  "build": {
+    "command": "pnpm run build",
+    "artifact": "lib/index.js",
+    "bytes": 394547,
+    "guards": ["no inlined node_modules input", "no pi reference", "no undeclared bare import"]
+  },
+  "smoke": {
+    "install": "dsh plugin --profile scratch-t5 add <repo>",
+    "flow": ["read", "edit anchor F2hf", "undo_last_edit after session resume"],
+    "sha256Before": "9AED7D04410BE0AEE21B86570884FC6662A5CAEAD66EBB9BF1AB3B30FF4F14CA",
+    "sha256After": "9AED7D04410BE0AEE21B86570884FC6662A5CAEAD66EBB9BF1AB3B30FF4F14CA",
+    "evidence": ["D:\\dsh-pulgn\\.tmp\\hashline-smoke\\run3.jsonl", "D:\\dsh-pulgn\\.tmp\\hashline-smoke\\run4.jsonl"]
+  },
+  "checks": {
+    "typecheck": "pass",
+    "lint": "pass (0 warnings / 0 errors, knip 0)",
+    "format": "pass",
+    "build": "pass"
+  },
+  "limitations": [
+    "Local-path install is a pnpm link, so @deepseek-ai/* resolve from the repo node_modules; packed-tarball resolution is not exercised.",
+    "Guidance materializes override dirs only when the deployment exposes agentPresets.composedPreset; without it the compiled defaults register (designed fail-open).",
+    "dsh/encoding.ts has no production consumer yet; read decodes in-lane and edit/write use the core. Wiring is a follow-up.",
+    "ctx.fs bridge deferred: the core is node:fs-bound (22 files); M1 uses local node:fs with boundary validation.",
+    "ADR-0043 stat adoption is skipped in the read lane (full anchor array in the materialization descriptor)."
+  ]
+}
