@@ -16,7 +16,8 @@
     "status": "pass",
     "files": { "total": 266, "passed": 262, "failed": 0, "skipped": 4 },
     "tests": { "total": 2920, "passed": 2890, "failed": 0, "skipped": 30 },
-    "durationMs": 247030
+    "durationMs": 247030,
+    "gateFlake": "One pnpm test:win attempt on the later baseline commit 07a4e5f (docs: m3.json only) reported 1 failed / 2889 passed under heavy parallel load; the immediate re-run on the same commit passed all 2890 tests. The failing test's name was not retained; the suite had been green on the measured code commit 8731cfc minutes earlier."
   },
   "dshLayer": {
     "command": "pnpm exec vitest run --config vitest.config.windows.ts dsh/",
