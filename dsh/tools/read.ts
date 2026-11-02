@@ -40,6 +40,7 @@ import {
   stateFromDecode,
   versionOfStat,
   type DecodeResult,
+  type EncodingConfig,
 } from "../encoding.js";
 import {
   decodeNormText,
@@ -95,6 +96,7 @@ import {
   snapshotIOFor,
   upsertSnapshotsFor,
 } from "../../src/snapshot-store/index.js";
+import { splitLines, visLines } from "../../src/utils.js";
 import { valAccess } from "../../src/validation.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
 
@@ -152,8 +154,9 @@ function decodeGoverned(
   bytes: Uint8Array,
   displayPath: string,
   encodingHint: string | undefined,
+  config: EncodingConfig = DEFAULT_ENCODING_CONFIG,
 ): DecodeResult {
-  return decodeForOpen(bytes, DEFAULT_ENCODING_CONFIG, {
+  return decodeForOpen(bytes, config, {
     displayPath,
     ...(encodingHint === undefined ? {} : { encodingHint }),
   });
@@ -172,12 +175,18 @@ async function loadGovernedText(
   displayPath: string,
   encoding: string | undefined,
   signal: AbortSignal | undefined,
+  config: EncodingConfig = DEFAULT_ENCODING_CONFIG,
 ): Promise<{ preloaded: LFile; decoded: DecodeResult }> {
   if (encoding !== undefined) {
     // WHY: an explicit encoding reinterprets the bytes, so the committed snapshot's
     // WHY: normalized text cannot be assumed to match this read; withhold the stat
     // WHY: identity and let the content hash decide.
-    const decoded = decodeGoverned(await deps.io.read(absolutePath, signal), displayPath, encoding);
+    const decoded = decodeGoverned(
+      await deps.io.read(absolutePath, signal),
+      displayPath,
+      encoding,
+      config,
+    );
     return { preloaded: { kind: "text", text: decoded.text }, decoded };
   }
   const loaded = await loadFileKindAndText(absolutePath, { displayPath });
@@ -187,6 +196,7 @@ async function loadGovernedText(
       await deps.io.read(absolutePath, signal),
       displayPath,
       undefined,
+      config,
     );
     // WHY: the loader's stat identity is what ADR-0043 adoption needs; it is
     // WHY: offered only on this default decode path, where a committed snapshot
@@ -503,6 +513,146 @@ async function recordServed(
     content: prepared.normalized,
   });
   return warning;
+}
+
+/** One served line a shell view (or any non-read consumer) may edit by anchor. */
+export interface ServedFileLine {
+  /** 1-based line number the anchor addresses. */
+  readonly line: number;
+  /** The line's 4-character anchor, usable by `edit`. */
+  readonly hash: string;
+  /** The line's decoded text, without the anchor prefix. */
+  readonly text: string;
+}
+
+/** The facts one line-set serve needs; `autoGuess` admits a probabilistic decode. */
+export interface ServeFileLinesOptions {
+  readonly path: string;
+  readonly cwd: string;
+  readonly signal: AbortSignal | undefined;
+  /**
+   * Admit a probabilistic decode. WHY off for the read tool: only a caller with
+   * independent evidence of the text (a shell view's own stdout, aligned line by
+   * line) may accept a guessed code page.
+   */
+  readonly autoGuess?: boolean;
+}
+
+/** A line-set serve: the file plus the lines to materialize and lease. */
+export interface ServeFileLinesRequest extends ServeFileLinesOptions {
+  readonly sessionKey: string;
+  /** 1-based line numbers; duplicates collapse and the result is ascending. */
+  readonly lineNumbers: readonly number[];
+}
+
+/** The governance config one host serve uses; the read tool keeps the strict default. */
+function decodeConfigFor(autoGuess: boolean | undefined): EncodingConfig {
+  if (autoGuess !== true) return DEFAULT_ENCODING_CONFIG;
+  return {
+    autoGuessEncoding: true,
+    supportedEncodings: DEFAULT_ENCODING_CONFIG.supportedEncodings,
+  };
+}
+
+/**
+ * The file's visible lines after the same governance decode a serve uses, with
+ * no serve write. WHY exported: an alignment consumer (the shell view) must see
+ * exactly the lines the serving seam anchors, or its line numbers would drift.
+ */
+export async function decodeFileLines(
+  deps: ToolDependencies,
+  request: ServeFileLinesOptions,
+): Promise<string[]> {
+  const absolutePath = toCwd(request.path, request.cwd);
+  request.signal?.throwIfAborted();
+  await valAccess(absolutePath, request.path);
+  const { preloaded } = await loadGovernedText(
+    deps,
+    absolutePath,
+    request.path,
+    undefined,
+    request.signal,
+    decodeConfigFor(request.autoGuess),
+  );
+  if (preloaded.kind !== "text") throw unsupportedLoaded(request.path, preloaded);
+  const resolved = await decodeNormText(request.path, request.cwd, {
+    ...(request.signal !== undefined ? { signal: request.signal } : {}),
+    maxLines: SERVED_MAX_LINES,
+    preloadedFile: preloaded,
+  });
+  return visLines(resolved.normalized);
+}
+
+/** Merge 1-based line numbers into ascending contiguous offset windows. */
+function lineWindows(lineNumbers: readonly number[]): Array<{ offset: number; limit: number }> {
+  const windows: Array<{ offset: number; limit: number }> = [];
+  for (const line of lineNumbers) {
+    const last = windows[windows.length - 1];
+    if (last !== undefined && line === last.offset + last.limit) last.limit += 1;
+    else windows.push({ offset: line, limit: 1 });
+  }
+  return windows;
+}
+
+/**
+ * Serve exactly the requested lines through the read tool's own path — governed
+ * decode, `prepareFile`, ADR-0043 stat adoption, snapshot materialization and
+ * the served leases — and return each line's anchor and decoded text.
+ *
+ * WHY a separate seam: the shell view must turn already-aligned disk lines into
+ * editable anchors without re-implementing the read pipeline, and those anchors
+ * must be leased to the session the following `edit` uses.
+ */
+export async function serveFileLines(
+  deps: ToolDependencies,
+  request: ServeFileLinesRequest,
+): Promise<ServedFileLine[]> {
+  const lineNumbers = [...new Set(request.lineNumbers)]
+    .filter((line) => Number.isInteger(line) && line >= 1)
+    .sort((left, right) => left - right);
+  if (lineNumbers.length === 0) return [];
+  const absolutePath = toCwd(request.path, request.cwd);
+  request.signal?.throwIfAborted();
+  await valAccess(absolutePath, request.path);
+  const { preloaded, decoded } = await loadGovernedText(
+    deps,
+    absolutePath,
+    request.path,
+    undefined,
+    request.signal,
+    decodeConfigFor(request.autoGuess),
+  );
+  if (preloaded.kind !== "text") throw unsupportedLoaded(request.path, preloaded);
+  const store = await loadHashStore();
+  const windows = lineWindows(lineNumbers);
+  const rows: ServedFileLine[] = [];
+  for (let start = 0; start < windows.length; start += MAX_READ_WINDOWS) {
+    const chunk = windows.slice(start, start + MAX_READ_WINDOWS);
+    const plan: WindowPlan = { windows: chunk, warnings: [], omittedAll: false };
+    const prepared = await prepareFile(request.path, request.cwd, {
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      windows: chunk,
+      maxLines: SERVED_MAX_LINES,
+      render: "served",
+      store,
+      noPersist: true,
+      preloadedFile: preloaded,
+    });
+    if (prepared.kind !== "text") throw unsupportedFile(request.path, prepared);
+    const lines = splitLines(prepared.normalized);
+    await recordServed(prepared, plan, request.sessionKey);
+    for (const served of prepared.served) {
+      const text = lines[served.position];
+      if (text !== undefined) rows.push({ line: served.position + 1, hash: served.hash, text });
+    }
+  }
+  // WHY: the following edit must invert the encoding this serve decoded, exactly
+  // WHY: as a read records it; the shell view is a read that arrived through stdout.
+  recordEncodingState(
+    absolutePath,
+    stateFromDecode(decoded, versionOfStat(await deps.io.stat(absolutePath, request.signal))),
+  );
+  return rows.sort((left, right) => left.line - right.line);
 }
 
 /** One read call: admit, load/decode, expand, render the page, then (served only) record what was served. */
