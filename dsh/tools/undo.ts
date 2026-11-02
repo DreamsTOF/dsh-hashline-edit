@@ -24,6 +24,12 @@ import {
   type UndoMutationQueue,
 } from "../../src/edit-undo.js";
 import type { SandboxArgs, ToolDependencies } from "../contracts.js";
+import {
+  captureEncodingBridge,
+  finishEncodingBridge,
+  restoreEncodingBridge,
+  type EncodingBridge,
+} from "../encoding-bridge.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
 import { DshToolError, domainCodeOf, toDshToolError } from "./errors.js";
 import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
@@ -65,15 +71,26 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
         args as unknown as SandboxArgs,
         exec,
       );
+      let bridge: EncodingBridge | undefined;
       try {
         const path = admit(args as unknown as Record<string, unknown>, deps);
         const toolCtx = resolveToolContext(exec);
+        // WHY: stage before the core runs — the core's undo loader only speaks UTF-8,
+        // WHY: so a legacy/UTF-16 file must reach it as the decoded text, and its
+        // WHY: restored UTF-8 result is re-encoded back to the recorded state below.
+        bridge = await captureEncodingBridge(deps.io, path, toolCtx.cwd, toolCtx.signal);
         const result = await executeUndoLastEdit({ path }, upstreamContext(toolCtx), {
           withFileMutationQueue: EXCLUSIVE_MUTATION_QUEUE,
         });
         if (result.isError === true) throw refusal(result);
-        return toCanonicalValue(result);
+        const canonical = toCanonicalValue(result);
+        if (bridge !== undefined) {
+          const warning = await finishEncodingBridge(deps.io, bridge, "undo");
+          if (warning !== undefined) canonical.content.push({ type: "text", text: warning });
+        }
+        return canonical;
       } catch (error) {
+        if (bridge !== undefined) await restoreEncodingBridge(deps.io, bridge, "undo");
         throw toDshToolError(deps.sandbox.mapError(error, decision));
       }
     },
