@@ -19,8 +19,10 @@ export interface GrammarManifestEntry {
 export type GrammarManifest = Readonly<Record<string, GrammarManifestEntry>>;
 
 /**
- * TypeScript/TSX grammars from the pinned tree-sitter-typescript release. Both are fetched from a
- * versioned URL and verified against the committed digest before they reach the parser.
+ * Pinned grammars: TypeScript/TSX from the tree-sitter-typescript release, Python/Go/Rust from their
+ * own releases, Java from the tree-sitter-java release and Vue from the tree-sitter-vue-wasm npm
+ * package. Every entry is fetched from a versioned URL and verified against the committed digest
+ * before it reaches the parser.
  */
 export const GRAMMAR_MANIFEST: GrammarManifest = {
   typescript: {
@@ -53,6 +55,18 @@ export const GRAMMAR_MANIFEST: GrammarManifest = {
     url: "https://github.com/tree-sitter/tree-sitter-rust/releases/download/v0.24.2/tree-sitter-rust.wasm",
     sha256: "24c89bd9252255e4aebbcbd7d2d308bd92c86dd95a130fdc80efa49577b8d738",
   },
+  java: {
+    language: "java",
+    version: "0.23.5",
+    url: "https://github.com/tree-sitter/tree-sitter-java/releases/download/v0.23.5/tree-sitter-java.wasm",
+    sha256: "4fdeac4ca6ca089f06c6f7e562abcac1733cd465728cc7031ebb73c2019122c4",
+  },
+  vue: {
+    language: "vue",
+    version: "0.1.0",
+    url: "https://unpkg.com/tree-sitter-vue-wasm@0.1.0/tree-sitter-vue.wasm",
+    sha256: "193c01119229352f1a772952e590b2ad59a75ee21eb7244433abdafdaacaea71",
+  },
 };
 
 const LANGUAGE_BY_EXTENSION = new Map([
@@ -63,6 +77,11 @@ const LANGUAGE_BY_EXTENSION = new Map([
   [".py", "python"],
   [".go", "go"],
   [".rs", "rust"],
+  [".java", "java"],
+  [".vue", "vue"],
+  // WHY: no .sh/.bash here — bash-provider.ts already serves shell functions through the existing
+  // WHY: `unbash` dependency (ADR-0008 decision 10); mapping them here would prefetch a second,
+  // WHY: unused parser and contradict the no-new-download decision.
 ]);
 
 /** The manifest entry for a source path, or undefined when no grammar is supported yet. */

@@ -5,7 +5,8 @@
  * `SPAN_KIND_TO_LSP` carries the canonical PascalCase name next to it. Six extensions cover
  * concepts the protocol cannot express honestly: `arrow` (an anonymous function assigned to a
  * name), `typeAlias`, `impl` and `trait` (Rust items; mapping them to `Object` would be a lie),
- * and the non-AST prose units `section` and `paragraph`.
+ * and the non-symbol document units `section` (Markdown sections and Vue SFC blocks) and
+ * `paragraph` (plain-text paragraphs).
  *
  * Display stays lowercase because the note is model-facing prose, not a protocol symbol. The two
  * camel-case members `enumMember` and `typeParameter` are rendered as `enum member` and
@@ -187,6 +188,7 @@ export const PRODUCED_KINDS = [
   "typeAlias",
   "section",
   "paragraph",
+  "constructor",
 ] as const satisfies readonly SpanKind[];
 
 /** One language's grammar-node-type to note-kind data table. */

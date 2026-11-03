@@ -21,6 +21,7 @@ import type { SpanKind } from "../../src/read-expansion/span-kind";
 import { READ_EXPANSION_ENV_VAR } from "../../src/read-expansion-config";
 import {
   REFUSAL_REASONS,
+  TRIGGER_MAX,
   widenWindow,
   type SpanProvider,
 } from "../../src/read-expansion/span-expansion";
@@ -223,12 +224,12 @@ describe("read expansion refusal reasons", () => {
         return { start: 1, end: 30, kind: "function", name: "tooBig", source: "ast" };
       },
     };
-    await withTempFile("wide.txt", numbered(40), async ({ cwd, path }) => {
+    await withTempFile("wide.txt", numbered(TRIGGER_MAX + 10), async ({ cwd, path }) => {
       const result = await runRead(readerWith(provider), cwd, {
         file: path,
-        windows: [{ offset: 1, limit: 30 }],
+        windows: [{ offset: 1, limit: TRIGGER_MAX + 1 }],
       });
-      expect(lines(result)).toHaveLength(30);
+      expect(lines(result)).toHaveLength(TRIGGER_MAX + 1);
       expect(notes(result)).toEqual([]);
     });
     expect(calls).toBe(0);

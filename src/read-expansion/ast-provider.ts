@@ -24,6 +24,8 @@ import { TYPESCRIPT_DECORATION } from "./typescript-decoration.js";
 import { PYTHON_DECORATION } from "./python-decoration.js";
 import { GO_DECORATION } from "./go-decoration.js";
 import { RUST_DECORATION } from "./rust-decoration.js";
+import { JAVA_DECORATION } from "./java-decoration.js";
+import { VUE_DECORATION } from "./vue-decoration.js";
 
 interface LanguageScope {
   readonly decorate: ScopeDecorator;
@@ -45,6 +47,8 @@ export const LANGUAGES: Readonly<Record<string, LanguageScope>> = {
   },
   go: { decorate: createScopeDecorator(GO_DECORATION), kinds: GO_DECORATION.kinds },
   rust: { decorate: createScopeDecorator(RUST_DECORATION), kinds: RUST_DECORATION.kinds },
+  java: { decorate: createScopeDecorator(JAVA_DECORATION), kinds: JAVA_DECORATION.kinds },
+  vue: { decorate: createScopeDecorator(VUE_DECORATION), kinds: VUE_DECORATION.kinds },
 };
 
 export interface AstSpanProviderOptions extends GrammarCacheOptions {
