@@ -8,7 +8,7 @@
   - `retirement`: Target line identity was retired by an external modification or preceding edit.
   - `never-served`: Target boundary anchor was never served to this session. (Unread interiors between two leased boundaries are accepted per [ADR-0024](../adr/0024-narrow-p2-interior-exposure-cap-removed-diffs.md)).
   - `served-range staleness`: A line within the targeted range moved or changed on disk since it was served.
-- **Self-Healing Reject-and-Serve**: For same-file edits, contested spans (`[E_STALE_RANGE]`, `[E_UNVERIFIED_RANGE]`) immediately return the current on-disk lines with fresh, valid leases, enabling exact 1-turn recovery without an extra `read` call (battery verified in `test/e2e/tool-battery.test.ts`). Foreign-source edit rejections render without fresh rows to avoid cross-file leakage.
+- **Self-Healing Reject-and-Serve**: For same-file edits, contested spans (`[E_STALE_RANGE]`, `[E_UNVERIFIED_RANGE]`) immediately return the current on-disk lines with fresh, valid leases, enabling exact 1-turn recovery without an extra `read` call (battery verified in `test/e2e/tool-battery.test.ts`). Foreign-source edit rejections render without fresh rows to avoid cross-file leakage. A range-family rejection renders its current-row evidence exactly once — the headline plus one `Current range (fresh read):` block. A single-line anchor pair (`anchor_from` equals `anchor_to`) is listed once, and the distinct-anchor lists de-duplicate (`appendServedBlock` / `distinctAnchors` in `src/domain-errors.ts`).
 
 ---
 

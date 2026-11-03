@@ -135,7 +135,7 @@ The principle that the payload's `mode` field, not the tool name, selects the mo
 _Avoid_: —
 
 **payload contract**:
-The model-facing JSON shape used to state one or more file edits in a single `edit` call: `{ "file": …, "edits": [{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] }, …] }`. Items are flat with no discriminator: exactly one payload per item — `text` (by value) XOR `text_ref` (a `served span` taken by reference, `mode: "copy" | "cut"` required) — and the optional `at` is placement only, defaulting to `"in-place"` when omitted. The file is hoisted to the payload root (see file), and the `edits` array expresses arity — length 1 is a single edit, longer is a batched edit applied atomically to one file. There is no separate batch tool.
+The model-facing JSON shape used to state one or more file edits in a single `edit` call: `{ "file": …, "edits": [{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] [, "file"] }, …] }`. Items are flat with no discriminator: exactly one payload per item — `text` (by value) XOR `text_ref` (a `served span` taken by reference, `mode: "copy" | "cut"` required) — and the optional `at` is placement only, defaulting to `"in-place"` when omitted. The top-level `file` is the default target; an item that names its own `file` overrides it, so the `edits` array expresses arity and may target several served files in one call. There is no separate batch tool.
 _Avoid_: patch language, command language, operation tag (the payload's presence states the intent; no tag field exists)
 
 **edits**:
@@ -151,11 +151,11 @@ The `│` character dividing a served row into `HASH│content`. The model copie
 _Avoid_: pipe, delimiter
 
 **file**:
-The top-level payload field naming the text file to edit — a non-empty string, never a directory. It sits above the `edits` array rather than inside each item, so every edit in one call targets the same file. A missing, `null`, empty, or wrapper-only `file` is refused fail-closed at admission with `[E_BAD_PAYLOAD]` naming the field.
+The top-level payload field naming the default text file to edit — a non-empty string, never a directory. It sits above the `edits` array; an item may name its own `file` to target another served file, defaulting to this value. A missing, `null`, empty, or wrapper-only top-level `file` is refused fail-closed at admission with `[E_BAD_PAYLOAD]` naming the field.
 _Avoid_: path, optional path
 
 **edit item**:
-A named, flat object `{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] }` — one entry inside the payload's `edits` array, the model-facing unit of mutation. Named fields (not positional tuples) so every provider schema accepts them; exactly one payload per item (`text` XOR `text_ref`, both or neither refused). `at` is placement relative to the resolved range — `"in-place"` (default when omitted), `"before"`, `"after"` — and placement is decoupled from payload semantics: the payload's *presence* carries the meaning, so no tag field is needed. The file is not part of the item; it is hoisted to the payload root.
+A named, flat object `{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] [, "file"] }` — one entry inside the payload's `edits` array, the model-facing unit of mutation. Named fields (not positional tuples) so every provider schema accepts them; exactly one payload per item (`text` XOR `text_ref`, both or neither refused). `at` is placement relative to the resolved range — `"in-place"` (default when omitted), `"before"`, `"after"` — and placement is decoupled from payload semantics: the payload's *presence* carries the meaning, so no tag field is needed. `file`, when present, names the item's own target and overrides the payload root; without it the item targets the root's file.
 _Avoid_: patch language, tuple, move (retired fused verb for retiring a referenced span — the current word is `cut`)
 
 **DesiredContent** (internal):
@@ -306,7 +306,7 @@ The `(sessionKey, file, anchor)` identity a served lease is keyed by. In the dsh
 _Avoid_: session id (the raw host id before it becomes the served key), user id
 
 **host layer**:
-The `dsh/**` adapter over the upstream hashline core: tool registration, filesystem and `CoreReadIo` bridging, sandbox escalation, encoding governance, prompt guidance, shell and write integration, and telemetry. It exists only because dsh has different services from pi; `src/**` semantics stay upstream, and an upstream merge never edits `dsh/**` ([`dsh/README.md`](dsh/README.md)).
+The `dsh/**` adapter over the upstream hashline core: tool registration, filesystem and `CoreReadIo` bridging, sandbox escalation, UTF-8-only admission, prompt guidance, shell and write integration, and telemetry. It exists only because dsh has different services from pi; `src/**` semantics stay upstream, and an upstream merge never edits `dsh/**` ([`dsh/README.md`](dsh/README.md)).
 _Avoid_: wrapper (it is the host adaptation, not a pass-through), plugin core
 
 **shell view**:

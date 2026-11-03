@@ -39,6 +39,7 @@ We will standardize on two primary tool schemas featuring hoisted file targets, 
      "file": "<string>",
      "edits": [
        {
+        "file": "<string | null>",
          "anchor_from": "<string>",
          "anchor_to": "<string>",
          "text": "<string | null>",
@@ -54,12 +55,13 @@ We will standardize on two primary tool schemas featuring hoisted file targets, 
      "mode": "general | literal | null"
    }
    ```
-   - Arity: Length 1 is a single edit; length > 1 is an atomic batch (maximum `EDITS_MAX_ITEMS = 32`), applied in memory with cumulative preceding-delta shifts.
+   - Arity: Length 1 is a single edit; length > 1 is an atomic batch (maximum `EDITS_MAX_ITEMS = 32`), applied in memory with cumulative preceding-delta shifts. A call may target several files when items name their own `file`.
    - Content: Exactly one of `text` (literal payload) XOR `text_ref` (span reference).
-   - Cross-File Operations: `text_ref.file` allows referencing spans across files for atomic cut operations.
+   - Target selection: The top-level `file` is the default target; an item may carry its own `file` (string or `null`, `null` folded to absent) to target another served file. An item with no `file` falls back to the top-level target.
+   - Cross-file operations: `text_ref.file` allows referencing spans across files for atomic cut operations; item-level `file` alone selects the mutation target.
    - Placement: Optional `at` defaults to `"in-place"` when omitted or `null`.
-   - Nullability: Optional edit fields (`at`, `text`, `text_ref`, `text_ref.file`, root `mode`) accept `null` to accommodate model emission patterns.
-   - Durability: Multi-file cut operations are supported via correlated transaction commits with CAS undo snapshots.
+   - Nullability: Optional edit fields (`file`, `at`, `text`, `text_ref`, `text_ref.file`, root `mode`) accept `null` to accommodate model emission patterns.
+   - Durability: Multi-file calls and multi-file cut operations commit through the same correlated transaction skeleton (pre-mirror, undo rows with a transaction id, intent record, main-file-first ordered renames, full rollback, per-file store commits, one response). A refusal before the first rename writes nothing; a rollback defeated inside the two-rename window restores captured bytes or is repaired on the next run.
 
 ### Considered Options
 

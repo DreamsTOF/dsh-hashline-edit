@@ -44,17 +44,23 @@ Each corpus is parsed from pi's session records: assistant `toolCall` entries ar
   each record it covers.
   Audit-log writes (`read-expansion.log`) never count as touches: the touch scan walks only `toolCall` events.
 - Languages come from file extensions (`.ts`/`.tsx` → `typescript`, `.py` → `python`, `.md` →
-  `markdown`, `.txt` → `text`, `.sh`/`.bash`/`.zsh` → `shell`, and so on). Unknown extensions are
+  `markdown`, `.txt` → `text`, `.sh`/`.bash`/`.zsh` → `shell`, `.java` → `java`, `.vue` → `vue`, and so on). Unknown extensions are
   reported as `unknown` but never gated.
   A retired multi-file read shape attributes to its first file (`files[0]`); while `read` keeps its `files?.[0]` tolerance, this has no corpus impact.
 
+Real-corpus boundary verification for the Java/Vue providers lives in
+`test/tools/read-expansion-corpus.test.ts`. Its read-only source trees are
+machine-local; the roots are overridable with
+`READ_EXPANSION_VUE_CORPUS` / `READ_EXPANSION_JAVA_CORPUS`
+(semicolon-separated). A machine without those trees reports the corpus arms as
+skipped instead of failing; the fixture tests remain the always-on boundary pin.
 ## Refusal vocabulary
 
 `read-expansion.log` uses one `reason` code per refused attempt. The audit sink's module comment points here; `REFUSAL_REASONS` in `src/read-expansion/span-expansion.ts` is the code authority.
 
 | Reason | Meaning | Extra fields |
 |---|---|---|
-| `above_trigger` | The folded window is larger than 24 lines, so expansion never starts. | — |
+| `above_trigger` | The folded window is larger than 61 lines, so expansion never starts. | — |
 | `past_eof` | The requested offset is beyond the visible line count. | — |
 | `not_text` | The file loaded as something other than text, so no boundary can be read. | — |
 | `toggle_off` | `read.expansion` resolved to `off`; the read is exact and provider work is skipped. Recorded once per session. | — |

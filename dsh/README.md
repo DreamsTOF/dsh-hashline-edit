@@ -10,7 +10,7 @@ back into `src/`.
 | --- | --- | --- |
 | `src/**` | upstream `pi-better-edit` | Semantic source. Port behavior by merging upstream; do not fork logic here. |
 | `index.ts` | upstream | pi extension entry. Excluded from the dsh build. |
-| `dsh/**` | this repo | dsh wiring only: tool registration, fs bridge, sandbox, encoding governance, guidance, shell integration, write integration, metrics. |
+| `dsh/**` | this repo | dsh wiring only: tool registration, fs bridge, UTF-8-only admission, sandbox, guidance, shell integration, write integration, metrics. |
 
 The rule of thumb: if a change would be meaningful to a pi user, it belongs in
 `src/` and should go upstream. If it only exists because dsh has different
@@ -21,18 +21,16 @@ services, it belongs here.
 | Path | Purpose |
 | --- | --- |
 | `contracts.ts` | Shared lane contract: `ToolContext`, `FileIO`, `FileStat`, `SandboxArgs`, `SandboxDecision`, `SandboxController`, `ToolDependencies` (`io`, `sandbox`, optional `coreIo` and `metrics`), `ToolDefinitionFactory`. |
-| `fs.ts` | Local `node:fs/promises` implementation of `FileIO` with boundary validation (absolute path, null byte, access-mode bitmask), plus the two M5 `CoreReadIo` bridges: `createCoreReadIo(io)` over the local seam and `createCtxFsCoreReadIo(fs)` over a mounted `ctx.fs`. |
+| `fs.ts` | Local `node:fs/promises` implementation of `FileIO` with boundary validation (absolute path, null byte, access-mode bitmask), the two M5 `CoreReadIo` bridges (`createCoreReadIo(io)` over the local seam and `createCtxFsCoreReadIo(fs)` over a mounted `ctx.fs`), and the observation channel (`createCtxFsObservations`): `fs/observed` publication plus `fs/write-intent` dispatch, both fail-open. |
 | `sandbox.ts` | `FsSandboxController`: the `sandbox_permissions`/`justification` escalation fields, per-call policy resolution, approval choreography and denial-marker mapping. |
 | `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the three tools plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
-| `tools/` | `read` / `edit` / `undo_last_edit` registration and payload mapping. `read.ts` also owns the governed decode/serve helpers the shell view reuses and the per-agent read-expansion provider; `edit.ts` owns the forward encoding bridge; `undo.ts` resolves correlated-cut members before the core undo. |
-| `encoding.ts` | Host encoding governance: deterministic read admission (hint → BOM → strict UTF-8 → autoGuess gate → Top-3), the version-gated per-target state memo, and the save-side codec (`encodeForSave`, lossy-degrade reporting). |
-| `encoding-bridge.ts` | The shared UTF-8 staging bridge for `edit` and `undo_last_edit`: `captureEncodingBridges` / `finishEncodingBridges` / `restoreEncodingBridges` over a member list, preserving BOM and line ending and restoring captured bytes on refusal. |
-| `guidance.ts` | Per-preset prompt sections for the three tools: resolves a preset, materializes `<DSH_HOME>/plugins/dsh-hashline-edit/guidance/<preset>/<section>.md`, applies overrides, and falls back to the stable `default` preset when no `agentPresets` service is mounted. |
-| `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row echo; a post-write encoding finalize and auto-read re-serve the written file so a following `edit` has fresh anchors. |
+| `tools/` | `read` / `edit` / `undo_last_edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses and the per-agent read-expansion provider; `edit.ts` resolves the call's member list and delegates the correlated multi-file transaction; `undo.ts` resolves correlated-cut members before the core undo. |
+| `guidance.ts` | Per-preset prompt sections for the three tools: resolves a preset, materializes `<DSH_HOME>/plugins/dsh-hashline-edit/guidance/<preset>/<section>.md`, applies overrides, and falls back to the stable `default` preset when no `agentPresets` service is mounted. Override files are read through an `(mtime, size)` cache, so a change takes effect at the next section assembly without a restart; missing, blank, malformed and unreadable files fall back to the compiled default. |
+| `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row auto-read over the strict-UTF-8 read seam, and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
 | `shell-view.ts` | The pwsh/bash shell-view planner: parse a whitelisted read-only file command, align its stdout to disk lines, then serve the aligned lines through the read tool's seam. |
-| `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground stdout with the shell-view rows; every failure or ambiguity passes the raw output through. |
+| `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a built-in `grep` result with the served match rows; every failure or ambiguity passes the raw output through. |
 | `host-compat.ts` | Host shim for the host-neutral utilities the core imports from pi (`formatSize`, `truncateHead`, `withFileMutationQueue`); aliased in by the dsh build only. |
-| `metrics/` | JSONL tool-call telemetry (`events.ts`), the boundary instrumentation (`instrument.ts`) and the offline summarizer (`summary.ts`). |
+| `metrics/` | JSONL tool-call telemetry (`events.ts`), the boundary instrumentation (`instrument.ts`), the global `tools/execute` observer (`observer.ts`) and the offline summarizer (`summary.ts`). |
 | `baseline/` | Milestone measurement baselines M0–M5. |
 
 ## Host plugin contract
@@ -55,6 +53,23 @@ The lane module contract is fixed by `contracts.ts`:
 `edit`, or `undo_last_edit`. `dsh/host.test.ts` pins the registration names
 against a fake agent context.
 
+## Presentation descriptors
+
+The three tool definitions declare `presentCall`, `presentResult` and
+`output.presentationMeta`, so a host-local presentation consumer can render a
+file card or a diff card without re-reading the tool payload. The read window
+descriptor covers 400 lines and its line numbers are the plugin's own served
+rows. The edit/undo hunk descriptors are capped at 24 hunks and 8 KiB per side;
+an over-budget block is dropped whole (never truncated mid-hunk), and a single
+side longer than 2048 characters ends in `… (truncated)`.
+
+The dsh Web Client does not consume `presentCall`/`presentResult` (host README,
+Web Client section, line 89); a client-side card needs a `tool.call.toolview`
+registration plus a client entry point, which this repository does not ship yet.
+Until then the descriptors are inert on the Web Client and available to
+host-local consumers.
+
+
 ## ctx.fs bridge (M5: read-only)
 
 The **read path** accepts the core's injected `CoreReadIo` port: `prepareFile`,
@@ -65,11 +80,11 @@ otherwise the local `createCoreReadIo` over `FileIO`.
 
 Detection reads the sniff window and every later chunk through
 `CoreReadIo.readRange`. The dsh read tool still makes one whole-file
-`readFile` call for encoding governance (`decodeForOpen` takes complete bytes),
-and the core then normalizes the complete text; those two whole-file reads are
-bounded by `MAX_BYTES` and are the remaining `readRange` candidates (incremental
-governed decoding / normalized-text streaming). The UTF-8 round-trip oracle also
-uses `readFile`, but only when a replacement character makes the decode
+`readFile` call for strict-UTF-8 admission (`decodeUtf8Strict` takes complete
+bytes), and the core then normalizes the complete text; those two whole-file
+reads are bounded by `MAX_BYTES` and are the remaining `readRange` candidates
+(incremental admission / normalized-text streaming). The UTF-8 round-trip oracle
+also uses `readFile`, but only when a replacement character makes the decode
 suspicious. `dsh/io-bridge.test.ts` pins that the local port produces the same
 served rows as the node:fs path, that a fake `ctx.fs` target drives a served
 read through the tool, and that detection streams through `readRange`.
@@ -85,37 +100,26 @@ when a `ctx.fs` bridge is mounted `edit`/`undo_last_edit` fail closed with
 `E_NOT_FOUND` when the target is not reachable through the local `FileIO`
 (`dsh/io-bridge.test.ts` covers both). The dsh read factory passes a
 bridge-backed `readTextFile` into the read-expansion providers; the grammar
-cache itself remains host-local.
+cache itself remains host-local. The grammar provider covers TypeScript/TSX,
+Python, Go, Rust, Java and Vue through pinned tree-sitter wasm; Bash reuses the
+existing `unbash` parser, so no bash grammar is fetched.
 
-## Encoding and the staging bridge
+## UTF-8 admission
 
-`dsh/encoding.ts` is the single codec for reads and saves. Read admission is
-deterministic: explicit hint → BOM sniff → strict UTF-8 → the autoGuess gate →
-Top-3 candidate preview; a successful read records `EncodingState` in a
-per-process, version-gated memo (`encodingStateFor` drops a stale entry). The
-save side (`encodeForSave`) inverts that state over the written text, including
-BOM and line ending; a legacy code page that cannot represent the text returns
-`degraded: true` and never writes lossy bytes.
+The host reads and writes UTF-8 only. `dsh/tools/read.ts` and `dsh/write-hook.ts`
+call `decodeUtf8Strict` (`src/file-content/detection.ts`): a leading UTF-8 BOM
+is stripped, then the bytes must pass a fatal UTF-8 decode. A non-UTF-8 target
+is refused with `E_UNSUPPORTED_FILE` whose description names the path and tells
+the model to ask the user how to handle the file. UTF-16/UTF-32 BOMs are still
+classified by kind detection and named in that refusal (`UTF-16LE encoded
+text`, …) rather than decoded.
 
-`dsh/encoding-bridge.ts` is the host glue between that codec and the UTF-8-only
-core mutation pipeline. Because the core reads and writes through its own
-`node:fs` path, a legacy/UTF-16 file must be staged as UTF-8 before the core
-runs and re-encoded after it commits:
-
-- `captureEncodingBridges` stages every member of a mutation whose recorded
-  state is legacy/UTF-16 (deduped; all-or-nothing with rollback of already
-  staged members);
-- `finishEncodingBridges` inverts each member's state over the core's UTF-8
-  result, re-records the version, and collects lossy-degrade warnings;
-- `restoreEncodingBridges` puts every captured pre-mutation byte back on a
-  refusal.
-
-`edit` uses this for its target and foreign-cut source members; `undo_last_edit`
-resolves the cut transaction from the undo store (`getUndo` → `transactionId` →
-`readUndoTransaction`) and bridges every member. Members without a recorded
-state keep the core's UTF-8 behavior — the host never guesses an encoding.
-`write-hook.ts` performs the same inversion for the built-in `write` lane
-without the staging step (the tool writes UTF-8, then the hook re-encodes).
+The multi-encoding governance and the `edit`/`undo_last_edit` staging bridge are
+gone: no `read({ encoding })` hint, no auto-guess gate, no per-target encoding
+memo, no save-side re-encode and no lossy-degrade warning. The core's own UTF-8
+behavior is the only path for `edit`/`undo_last_edit`; a file whose bytes do not
+round-trip UTF-8 is still refused by the core's edit admission (`E_LOSSY_TEXT`).
+`iconv-lite` is no longer a dependency.
 
 ## Guidance
 
@@ -126,8 +130,11 @@ shipped presets (`standard`, `ptc`, `minimal`, `cordis`) plus the stable
 `default` fallback, never overwriting an existing file. A deployment without an
 `agentPresets` service resolves the `default` preset, so override files still
 seed and apply; a composed preset always wins when the service names one.
-Blank files are healed with the seeded default and malformed fences fall back to
-the compiled default; only the three sections are registered.
+Override files are read on demand through an `(mtime, size)` cache: an edit
+reaches the model at the next section assembly without restarting the host, and
+unchanged files cost one `stat`. Missing, blank, malformed-fence and unreadable
+files each fall back to the compiled default (malformed and unreadable ones also
+log a warning). Only the three sections are registered.
 
 ## Write hook
 
@@ -137,12 +144,18 @@ around it with two `tools` listeners:
 - `tools/pre-execute` runs the served-echo guard: a `write` whose payload
   reproduces a served `HASH│content` row is refused (or accepted for a literal
   declaration), and the refusal serves the current rows.
-- `tools/post-execute` first re-encodes the written UTF-8 bytes to the file's
-  recorded encoding when one exists, then auto-reads the file on the read
-  tool's seam (governed decode, snapshot materialization, leases) and appends
-  the anchored rows under `--- Auto-read (hashline anchors) ---`, so a
-  following `edit` needs no separate `read`.
+- `tools/post-execute` auto-reads the file on the read tool's seam (strict-UTF-8
+  admission, snapshot materialization, leases), appends the anchored rows under
+  `--- Auto-read (hashline anchors) ---` so a following `edit` needs no separate
+  `read`, then publishes `fs/observed` for the post-write version.
 
+The host's `fs-observation-policy` only lets a built-in `write` replace an
+existing file after this session has observed it. The plugin therefore publishes
+`fs/observed` after every successful `read`, `edit`, `undo_last_edit`, bash/grep
+view and built-in write, and dispatches `fs/write-intent` before its own
+mutations (`edit`/`undo_last_edit`; the built-in write dispatches the host's own
+intent). Both paths are fail-open: a provider round-trip or listener that throws
+only logs a warning and never changes the tool result.
 ## Shell view and hook
 
 `dsh/shell-view.ts` turns a whitelisted `pwsh`/`bash` file view into anchored
@@ -163,14 +176,32 @@ value field is copied); a failed call, truncated capture, unmodelled command —
 including a `;` statement or a `$var` path — or ambiguous alignment passes the
 raw output through untouched. The hook never guesses.
 
+A built-in `grep` result (`@deepseek-ai/dsh-tool-fs-search`) is the second
+served surface: matches are grouped by file, each hit line is verified byte-for-byte
+against the file on disk, and the grouped rows are served through the same
+`serveFileLines` seam under `[Bash search (anchors)]`. The host's spill policy is
+applied before the first lease: at most 250 matches and at most 12,500 inline
+tokens (the host estimate `ceil(chars / 4) + 4`). A no-match or failed call, an
+over-cap result, a forged/stale match line, or non-ascending coordinates passes
+the original result through untouched with no lease.
+
+
 ## Metrics
 
 `dsh/metrics/events.ts` is the optional JSONL sink, gated by
 `DSH_HASHLINE_METRICS=<file>`; no variable means no sink and no allocation on
-the tool path. `instrument.ts` emits events for `read`, `edit`, `undo_last_edit`
-and rewritten `shell_view` calls with exact character counts, path, outcome,
-duration, served/changed lines and rejection/retry codes. (`write` is a declared
-tool key, but the built-in write lane does not emit a separate event.)
+the tool path. The plugin installs a global `tools/execute` observer
+(`dsh/metrics/observer.ts`) on the agent's own scope, so every host tool call is
+recorded under its own name — the built-in `write`, `pwsh`, `grep`, … — while
+the three tools this plugin defines keep their richer boundary events (the
+observer skips them to avoid double counting). `shell_view` is emitted only when
+the hook rewrites a result.
+
+Every event carries `attempt`: a call that follows a failed call for the same
+target (the path, or the command when no path exists) reports its 1-based
+position in the retry chain; the first call omits it. The pre-change baseline of
+the observed channel is `dsh/metrics/pre-w1-observed-baseline.json`.
+
 `dsh/metrics/summary.ts` is the offline summarizer:
 
 ```sh
@@ -180,7 +211,6 @@ node dsh/metrics/summary.ts <events.jsonl> [--out <summary.json>] [--chars-per-t
 It reports per-tool count, ok-rate, p50/p95/max latency, character volume, a
 token estimate, a rejection-code histogram and retry counts. Telemetry is
 observability only: a missing, disabled or throwing sink never fails a call.
-
 ## Build and packaging
 
 The package is the dsh bundle: `name` is `dsh-hashline-edit`, `dsh.bundle.patch`
@@ -196,7 +226,7 @@ contract:
 
 - `lib/index.js` — one ESM bundle from `dsh/index.ts`. Node builtins,
   `@deepseek-ai/*` and the core's runtime dependencies (`diff`, `file-type`,
-  `iconv-lite`, `typebox`, `unbash`, `web-tree-sitter`, `xxhash-wasm`) stay
+  `typebox`, `unbash`, `web-tree-sitter`, `xxhash-wasm`) stay
   external; the pi utility package is aliased to `dsh/host-compat.ts` so the
   bundle neither ships nor imports pi. The build fails on an inlined
   `node_modules` input, any `@earendil-works` reference, or a bare import
