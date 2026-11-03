@@ -54,7 +54,7 @@ import {
 import { snapshotHashFor, upsertSnapshotsFor } from "../src/snapshot-store/index.js";
 import { SERVED_MAX_LINES } from "../src/constants.js";
 import { splitLines } from "../src/utils.js";
-import type { FileIO } from "./contracts.js";
+import type { FileIO, FsObservationChannel } from "./contracts.js";
 import {
   DEFAULT_ENCODING_CONFIG,
   decodeForOpen,
@@ -116,6 +116,12 @@ export interface WriteHookDeps {
     cwd: string,
     signal?: AbortSignal,
   ): Promise<string | undefined>;
+  /**
+   * Optional host observation channel. The encoding finish below can write bytes
+   * of this plugin's own, and the read-back is what re-observes the file for the
+   * host's read-before-write guard.
+   */
+  readonly observations?: FsObservationChannel;
   /** Host diagnostic sink; the hook must never throw through this. */
   warn(message: string): void;
 }
@@ -285,6 +291,13 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
       const { cwd, sessionKey } = execContext(exec);
       if (sessionKey === undefined) return decision;
       try {
+        const absolutePath = await deps.resolvePath(request.rawPath, cwd, exec.signal);
+        // WHY: only with a capture: that is exactly when the encoding finish below
+        // WHY: rewrites bytes itself, and that write is one the host's provider path
+        // WHY: never sees (the built-in write dispatched its own intent already).
+        if (captured !== undefined) {
+          await deps.observations?.announceWrite(absolutePath, exec, exec.signal);
+        }
         const finalizedWarning = await deps.finalizeWrite?.(
           captured,
           request.rawPath,
@@ -292,6 +305,12 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
           exec.signal,
         );
         const text = await deps.autoRead(request.rawPath, cwd, sessionKey, exec.signal);
+        // WHY: after the read-back: the auto-read restores this session's view of
+        // WHY: the file, and the observation must carry the post-write version.
+        await deps.observations?.publish(absolutePath, exec, {
+          fresh: true,
+          signal: exec.signal,
+        });
         return {
           kind: "accept",
           content: [
@@ -431,7 +450,11 @@ async function defaultAutoRead(
 }
 
 /** The production dependency set: the byte seam plus core served state, core read pipeline, local paths. */
-export function defaultWriteHookDeps(warn: (message: string) => void, io: FileIO): WriteHookDeps {
+export function defaultWriteHookDeps(
+  warn: (message: string) => void,
+  io: FileIO,
+  observations?: FsObservationChannel,
+): WriteHookDeps {
   return {
     async resolvePath(rawPath, cwd, signal) {
       signal?.throwIfAborted();
@@ -460,6 +483,7 @@ export function defaultWriteHookDeps(warn: (message: string) => void, io: FileIO
     autoRead(rawPath, cwd, sessionKey, signal) {
       return defaultAutoRead(io, rawPath, cwd, sessionKey, signal);
     },
+    ...(observations === undefined ? {} : { observations }),
     warn,
   };
 }
@@ -479,8 +503,15 @@ function warnVia(rootCtx: Context, message: string): void {
  *   post-write step inverts the recorded encoding with it.
  * @returns the exact disposer that unregisters both listeners.
  */
-export function registerWriteHook(rootCtx: Context, agentCtx: Context, io: FileIO): () => void {
-  const hooks = createWriteHooks(defaultWriteHookDeps((message) => warnVia(rootCtx, message), io));
+export function registerWriteHook(
+  rootCtx: Context,
+  agentCtx: Context,
+  io: FileIO,
+  observations?: FsObservationChannel,
+): () => void {
+  const hooks = createWriteHooks(
+    defaultWriteHookDeps((message) => warnVia(rootCtx, message), io, observations),
+  );
   const disposeGuard = agentCtx.on("tools/pre-execute", (exec, next) =>
     hooks.preExecute(exec, next),
   );

@@ -194,6 +194,12 @@ async function readTargetBytes(
   return io.readFile(await io.resolve(absolutePath), signal);
 }
 
+/** True for a missing-file error, whichever layer reported it. */
+function isMissingFileError(error: unknown): boolean {
+  const code = (error as { readonly code?: unknown } | null)?.code;
+  return code === "ENOENT" || code === "E_NOT_FOUND";
+}
+
 /** Version token for the encoding memo; undefined for identity-less backends. */
 async function versionOfTarget(
   deps: ToolDependencies,
@@ -736,7 +742,17 @@ async function readAndServe(
   const mode = request.mode;
   const absolutePath = toCwd(request.file, ctx.cwd);
   ctx.signal?.throwIfAborted();
-  await valAccess(absolutePath, request.file, undefined, deps.coreIo);
+  try {
+    await valAccess(absolutePath, request.file, undefined, deps.coreIo);
+  } catch (error) {
+    // WHY: emit absent before rethrowing: the host's policy distinguishes "this
+    // WHY: session confirmed the target missing" from "never seen", and that
+    // WHY: evidence authorizes a later guarded create.
+    if (isMissingFileError(error)) {
+      await deps.observations?.publish(absolutePath, exec, { signal: ctx.signal });
+    }
+    throw error;
+  }
 
   const { preloaded, decoded } = await loadGovernedText(
     deps,
@@ -819,7 +835,13 @@ async function readAndServe(
   ].join("\n\n");
   // WHY: a verbatim read is a reference read — it must not write served state
   // WHY: (no lease, snapshot, mirror, epoch, drift clear, or span notification).
-  if (mode === "verbatim") return { text };
+  if (mode === "verbatim") {
+    // WHY: a verbatim read still observes the file: the host's guard asks whether
+    // WHY: this session has seen the target, and it has — only the served lease is
+    // WHY: withheld, because a reference read writes no served state.
+    await deps.observations?.publish(prepared.absolutePath, exec, { signal: ctx.signal });
+    return { text };
+  }
   const warning = await recordServed(
     prepared,
     effectivePlan,
@@ -835,6 +857,11 @@ async function readAndServe(
       await versionOfTarget(deps, prepared.absolutePath, ctx.signal, prepared.stats),
     ),
   );
+  // WHY: here: the host's observation policy fills its state only from
+  // WHY: fs/observed, so a file this session served must count as read — otherwise
+  // WHY: the built-in write that follows is refused as "file has not been read"
+  // WHY: and re-reading can never clear it.
+  await deps.observations?.publish(prepared.absolutePath, exec, { signal: ctx.signal });
   return { text, ...(warning !== undefined ? { warning } : {}) };
 }
 

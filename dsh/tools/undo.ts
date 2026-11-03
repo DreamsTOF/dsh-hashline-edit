@@ -45,7 +45,12 @@ import {
   restoreEncodingBridges,
   type EncodingBridge,
 } from "../encoding-bridge.js";
-import { resolveToolContext, upstreamContext } from "./context.js";
+import {
+  announcePluginWrites,
+  publishPluginWrites,
+  resolveToolContext,
+  upstreamContext,
+} from "./context.js";
 import { DshToolError, domainCodeOf, toDshToolError } from "./errors.js";
 import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
 
@@ -94,16 +99,21 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
         const toolCtx = resolveToolContext(exec);
         // WHY: undo is local-only; a target the local io cannot reach must fail
         // WHY: closed instead of reverting some unrelated local path.
+        // WHY: one absolute path keys the local-only check and the observation
+        // WHY: channel, so it is derived once.
+        const absolutePath = toCwd(path, toolCtx.cwd);
         if (deps.coreIo !== undefined) {
-          const local = await deps.io.stat(toCwd(path, toolCtx.cwd), toolCtx.signal);
+          const local = await deps.io.stat(absolutePath, toolCtx.signal);
           if (local === undefined) throw new DomainError("E_NOT_FOUND", { path });
         }
         // WHY: a correlated undo reverts every member of the cut transaction, so every
         // WHY: member with a recorded legacy/UTF-16 state must be staged as UTF-8 before
         // WHY: the core reads it; otherwise only the requested path survives as UTF-8.
+        const members = await undoMemberFiles(path, toolCtx.cwd);
+        await announcePluginWrites(deps, members, toolCtx, exec);
         bridges = await captureEncodingBridges(
           deps.io,
-          await undoMemberFiles(path, toolCtx.cwd),
+          members,
           toolCtx.cwd,
           toolCtx.signal,
           "undo",
@@ -115,6 +125,9 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
         const canonical = toCanonicalValue(result);
         const warnings = await finishEncodingBridges(deps.io, bridges, "undo");
         for (const warning of warnings) canonical.content.push({ type: "text", text: warning });
+        // WHY: after the encoding finish: that step can rewrite the bytes again, so
+        // WHY: the published version must be the one the files actually end with.
+        await publishPluginWrites(deps, members, toolCtx, exec);
         metrics?.record({
           tool: "undo_last_edit",
           ok: true,
