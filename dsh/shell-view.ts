@@ -20,7 +20,8 @@
  * @module dsh-hashline-edit/shell-view
  */
 
-import { BASH_VIEW_LABEL } from "../src/bash-view-banner.js";
+import { BASH_VIEW_LABEL, bashBanner } from "../src/bash-view-banner.js";
+import { BASH_SEARCH_MAX_FILES } from "../src/constants.js";
 import { reportDiagnostic } from "../src/diagnostics.js";
 import { formatPageHeader } from "../src/file-content/served-header.js";
 import { HASH_SEP } from "../src/hashline/hash-identity.js";
@@ -589,6 +590,181 @@ export async function plan(
     // WHY: a shell view is an optional convenience; an unreadable, oversized or
     // WHY: otherwise unservable target must leave the raw shell output intact.
     reportDiagnostic("shell-view", "Could not serve the shell view; passing through:", error);
+    return undefined;
+  }
+}
+
+// WHY: ---------------------------------------------------------------------------
+// WHY: Built-in grep view — the host search tool's matches become anchored rows
+// WHY: ---------------------------------------------------------------------------
+
+/** The host tool whose canonical value is `{ matches: [{ path, lineNumber, line }] }`. */
+export const GREP_TOOL_NAME = "grep";
+
+/** The host `grepMaxMatches` default (`@deepseek-ai/dsh-tool-fs-search` `Config`). */
+export const GREP_INLINE_MAX_MATCHES = 250;
+
+/**
+ * WHY: the host spill policy's own budget is `maxInlineTokens: 12500`
+ * (`dsh-base/cordis.patch.yml`, `@deepseek-ai/dsh-spill-policy`), and grep is not
+ * on its exemption list — only `read` is. A `post-execute` accept decision that
+ * carries a `value` bypasses that policy (`Object.hasOwn(decision, "value")`), so
+ * this seam must hold the same line itself, using the host's own price for one
+ * text block: `ceil(chars / 4) + 4` (`@deepseek-ai/dsh-token-meter/estimate`).
+ */
+export const GREP_VIEW_MAX_INLINE_TOKENS = 12_500;
+const TOKEN_CHARS_PER_UNIT = 4;
+const TOKEN_BLOCK_OVERHEAD = 4;
+
+/** The host estimator's price for one text block, so a self-check matches the policy's. */
+export function estimateTextTokens(text: string): number {
+  return Math.ceil(text.length / TOKEN_CHARS_PER_UNIT) + TOKEN_BLOCK_OVERHEAD;
+}
+
+/** One match of the host `grep` value. */
+export interface GrepViewMatch {
+  readonly path: string;
+  readonly lineNumber: number;
+  readonly line: string;
+}
+
+/** The matches plus the session to serve them to. */
+export interface GrepViewRequest {
+  readonly matches: readonly GrepViewMatch[];
+  readonly cwd: string;
+  readonly sessionKey: string;
+  readonly signal: AbortSignal | undefined;
+}
+
+/** The rewritten model-facing grep result. */
+export interface GrepViewPlan {
+  /** The shared search banner, one count header per file, and anchored `HASH│content` rows. */
+  readonly text: string;
+  /** Total rows served (and leased) by this plan. */
+  readonly servedLines: number;
+  /** The served files, in first-seen match order. */
+  readonly paths: readonly string[];
+}
+
+interface GrepViewGroup {
+  readonly path: string;
+  readonly lineNumbers: number[];
+  readonly rows: string[];
+}
+
+/** One rendered grep page: the shared search banner over per-file count headers and rows. */
+function grepViewText(groups: readonly GrepViewGroup[]): string {
+  const blocks = groups.map((group) => {
+    const count = group.lineNumbers.length;
+    const noun = count === 1 ? "match" : "matches";
+    return `[${group.path} (${count} ${noun})]\n${group.rows.join("\n")}`;
+  });
+  return `${bashBanner("search")}\n${blocks.join("\n")}`;
+}
+
+/**
+ * Turn one built-in `grep` result into anchored rows for the files it matched,
+ * serving (and leasing) exactly those lines.
+ *
+ * Fail-closed discipline mirrors the shell view: a result that is empty, over the
+ * host's inline match cap, over the host's inline token budget, non-ascending per
+ * file, or whose matched text does not byte-equal the file's governed decode leaves
+ * the original result untouched and records no lease. The budget is checked BEFORE
+ * the first serve, so an oversized view can never leave partial leases behind.
+ *
+ * @param deps - host seams; `deps.io` is the only filesystem access used.
+ * @param request - the matches, working directory, session and cancellation signal.
+ * @returns the plan, or `undefined` when the host must pass the result through.
+ */
+export async function planGrepView(
+  deps: ToolDependencies,
+  request: GrepViewRequest,
+): Promise<GrepViewPlan | undefined> {
+  const matches = request.matches;
+  if (matches.length === 0 || matches.length > GREP_INLINE_MAX_MATCHES) return undefined;
+
+  const lineNumbersByPath = new Map<string, number[]>();
+  const expectedByPath = new Map<string, Map<number, string>>();
+  for (const match of matches) {
+    if (typeof match.path !== "string" || match.path.trim() === "") return undefined;
+    if (typeof match.line !== "string") return undefined;
+    if (!Number.isSafeInteger(match.lineNumber) || match.lineNumber < 1) return undefined;
+    const numbers = lineNumbersByPath.get(match.path) ?? [];
+    const previous = numbers[numbers.length - 1];
+    // WHY: ripgrep prints one file's matches in ascending line order; a repeated or
+    // WHY: reordered coordinate means this value is not the shape alignment can prove.
+    if (previous !== undefined && match.lineNumber <= previous) return undefined;
+    numbers.push(match.lineNumber);
+    lineNumbersByPath.set(match.path, numbers);
+    const expected = expectedByPath.get(match.path) ?? new Map<number, string>();
+    expected.set(match.lineNumber, match.line);
+    expectedByPath.set(match.path, expected);
+  }
+  if (lineNumbersByPath.size === 0 || lineNumbersByPath.size > BASH_SEARCH_MAX_FILES) {
+    return undefined;
+  }
+
+  try {
+    const linesByPath = new Map<string, string[]>();
+    for (const [path, lineNumbers] of lineNumbersByPath) {
+      // WHY: strict UTF-8 (no code-page guess): ripgrep already decoded the file, so a
+      // WHY: byte set it could not decode is not text this seam may anchor.
+      const fileLines = await decodeFileLines(deps, {
+        path,
+        cwd: request.cwd,
+        signal: request.signal,
+      });
+      const texts: string[] = [];
+      for (const lineNumber of lineNumbers) {
+        const diskLine = fileLines[lineNumber - 1];
+        const matched = expectedByPath.get(path)?.get(lineNumber);
+        // WHY: byte equality per matched row — a stale or forged grep line fails the
+        // WHY: WHOLE serve, so no lease is recorded from evidence the file denies.
+        if (diskLine === undefined || matched === undefined || diskLine !== matched) {
+          return undefined;
+        }
+        texts.push(diskLine);
+      }
+      linesByPath.set(path, texts);
+    }
+
+    // SAFETY: the token budget is computed on a rendering whose anchors are 4-char
+    // SAFETY: placeholders — every real anchor has the same width, so the pre-serve
+    // SAFETY: price equals the final text's price and no lease precedes the check.
+    const previewGroups: GrepViewGroup[] = [...lineNumbersByPath].map(([path, lineNumbers]) => ({
+      path,
+      lineNumbers: [...lineNumbers],
+      rows: (linesByPath.get(path) ?? []).map((line) => `0000${HASH_SEP}${line}`),
+    }));
+    if (estimateTextTokens(grepViewText(previewGroups)) > GREP_VIEW_MAX_INLINE_TOKENS) {
+      return undefined;
+    }
+
+    const servedGroups: GrepViewGroup[] = [];
+    let servedLines = 0;
+    for (const [path, lineNumbers] of lineNumbersByPath) {
+      const served = await serveFileLines(deps, {
+        path,
+        cwd: request.cwd,
+        sessionKey: request.sessionKey,
+        signal: request.signal,
+        lineNumbers,
+      });
+      if (served.length !== lineNumbers.length) return undefined;
+      const rows: string[] = [];
+      for (let index = 0; index < lineNumbers.length; index += 1) {
+        const row = served[index];
+        if (row === undefined || row.line !== lineNumbers[index]) return undefined;
+        rows.push(`${row.hash}${HASH_SEP}${row.text}`);
+      }
+      servedLines += rows.length;
+      servedGroups.push({ path, lineNumbers: [...lineNumbers], rows });
+    }
+    return { text: grepViewText(servedGroups), servedLines, paths: [...lineNumbersByPath.keys()] };
+  } catch (error) {
+    // WHY: a grep view is an optional convenience; an unreadable, oversized or
+    // WHY: otherwise unservable match set must leave the raw result intact.
+    reportDiagnostic("grep-view", "Could not serve the grep view; passing through:", error);
     return undefined;
   }
 }

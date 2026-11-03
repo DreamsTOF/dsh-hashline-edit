@@ -22,10 +22,39 @@ import type { PostToolDecision, ToolExecution, ToolExecutionResult } from "@deep
 import type { ToolDependencies } from "./contracts.js";
 import { stopwatch } from "./metrics/events.js";
 import type { ToolMetrics } from "./metrics/instrument.js";
-import { plan, type ShellViewPlan, type ShellViewRequest } from "./shell-view.js";
+import {
+  GREP_TOOL_NAME,
+  plan,
+  planGrepView,
+  type GrepViewMatch,
+  type GrepViewPlan,
+  type GrepViewRequest,
+  type ShellViewPlan,
+  type ShellViewRequest,
+} from "./shell-view.js";
 
 /** The shell tools whose value carries a foreground stdout channel. */
 const SHELL_TOOL_NAMES: readonly string[] = ["pwsh", "bash"];
+
+/**
+ * Narrow the built-in `grep` canonical value (`{ matches: [{ path, lineNumber, line }] }`).
+ * A value of any other shape is not this tool's result, so the hook passes it through.
+ */
+function grepMatchesOf(value: unknown): GrepViewMatch[] | undefined {
+  const record = asRecord(value);
+  const raw = record?.matches;
+  if (!Array.isArray(raw)) return undefined;
+  const matches: GrepViewMatch[] = [];
+  for (const item of raw) {
+    const match = asRecord(item);
+    if (match === undefined) return undefined;
+    const { path, lineNumber, line } = match;
+    if (typeof path !== "string" || typeof line !== "string") return undefined;
+    if (typeof lineNumber !== "number" || !Number.isSafeInteger(lineNumber)) return undefined;
+    matches.push({ path, lineNumber, line });
+  }
+  return matches;
+}
 
 /** The canonical value of one successful tool call (the JSON the schema declares). */
 type ToolValue = Extract<ToolExecutionResult, { readonly isError: false }>["value"];
@@ -46,6 +75,8 @@ interface StdoutChannel {
 export interface ShellHookDeps {
   /** Plan anchored rows for a whitelisted command; `undefined` means pass through. */
   plan(request: ShellViewRequest): Promise<ShellViewPlan | undefined>;
+  /** Plan anchored rows for a built-in `grep` result; `undefined` means pass through. */
+  planGrep(request: GrepViewRequest): Promise<GrepViewPlan | undefined>;
   /** Host diagnostic sink; the hook must never throw through this. */
   warn(message: string): void;
   /** Optional telemetry recorder; emits `shell_view` only when a result is rewritten. */
@@ -173,14 +204,76 @@ function execContext(exec: ToolExecution): {
 }
 
 /**
- * Compose the shell hook around one dependency set. The returned function is
- * the test surface; {@link registerShellHook} is a thin `agentCtx.on` binding.
+ * Rewrite one built-in `grep` result into anchored rows. Passes through unless the call
+ * succeeded, the composed decision is a plain accept (no policy already replaced a
+ * projection), the value is the grep match list, and the shared serve seam can align
+ * and price every matched line.
+ */
+async function grepPostExecute(
+  deps: ShellHookDeps,
+  exec: ToolExecution,
+  result: Readonly<ToolExecutionResult>,
+  decision: PostToolDecision,
+  elapsed: (() => number) | undefined,
+): Promise<PostToolDecision> {
+  if (result.isError || decision.kind !== "accept") return decision;
+  // WHY: a policy that already replaced either projection owns this result; rewriting it
+  // WHY: here would drop that decision instead of stacking on it.
+  if (Object.hasOwn(decision, "content") || Object.hasOwn(decision, "value")) return decision;
+  // WHY: a nested `run_code` dispatch is not the model-facing root call; the host's own
+  // WHY: search spill defers there too, so this seam leaves the nested result alone.
+  if (exec.parent !== undefined) return decision;
+  const matches = grepMatchesOf(result.value);
+  if (matches === undefined || matches.length === 0) return decision;
+  const { cwd, sessionKey } = execContext(exec);
+  if (cwd === undefined || sessionKey === undefined) return decision;
+
+  let planned: GrepViewPlan | undefined;
+  try {
+    planned = await deps.planGrep({ matches, cwd, sessionKey, signal: exec.signal });
+  } catch (error) {
+    if (exec.signal.aborted) throw error;
+    deps.warn(`grep view failed open: ${errorMessage(error)}`);
+    return decision;
+  }
+  if (planned === undefined) return decision;
+
+  deps.metrics?.record({
+    tool: "shell_view",
+    ok: true,
+    durationMs: elapsed?.() ?? 0,
+    exec,
+    args: exec.arguments,
+    charsOut: planned.text.length,
+    servedLines: planned.servedLines,
+    ...(planned.paths.length === 1 && planned.paths[0] !== undefined
+      ? { path: planned.paths[0] }
+      : {}),
+  });
+  // WHY: content, not value — the shared search banner and bare `HASH│content` rows are
+  // WHY: the model-facing text; the canonical match list stays untouched for the card.
+  return {
+    kind: "accept",
+    content: [{ type: "text", text: planned.text }],
+    ...(decision.additionalContexts === undefined
+      ? {}
+      : { additionalContexts: decision.additionalContexts }),
+  };
+}
+
+/**
+ * Compose the shell and built-in-grep hooks around one dependency set. Both listen on
+ * `tools/post-execute` and share the serve/lease seam; this single entry point keeps the
+ * registration one listener. The returned function is the test surface;
+ * {@link registerShellHook} is a thin `agentCtx.on` binding.
  */
 export function createShellHooks(deps: ShellHookDeps): ShellHooks {
   return {
     async postExecute(exec, result, next) {
       const elapsed = deps.metrics === undefined ? undefined : stopwatch();
       const decision = await next();
+      if (exec.name === GREP_TOOL_NAME)
+        return grepPostExecute(deps, exec, result, decision, elapsed);
       if (!SHELL_TOOL_NAMES.includes(exec.name)) return decision;
       if (result.isError || decision.kind !== "accept") return decision;
       const command = commandOf(exec);
@@ -254,6 +347,7 @@ export function defaultShellHookDeps(
 ): ShellHookDeps {
   return {
     plan: (request) => plan(deps, request),
+    planGrep: (request) => planGrepView(deps, request),
     warn,
     ...(deps.metrics === undefined ? {} : { metrics: deps.metrics }),
   };
@@ -265,11 +359,11 @@ function warnVia(rootCtx: Context, message: string): void {
 }
 
 /**
- * Register the shell integration for one agent on its own scope layer.
+ * Register the shell and built-in-grep integrations for one agent on its own scope layer.
  *
  * @param rootCtx - host context, used only for diagnostics.
- * @param agentCtx - the agent's scoped context; the listener sees only that agent's shell calls.
- * @param deps - the host seams the shell view plans and serves through.
+ * @param agentCtx - the agent's scoped context; the listener sees only that agent's calls.
+ * @param deps - the host seams the shell view and the grep view plan and serve through.
  * @returns the exact disposer that unregisters the listener.
  */
 export function registerShellHook(
