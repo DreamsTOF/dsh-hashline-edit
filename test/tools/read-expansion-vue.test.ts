@@ -179,6 +179,40 @@ describe("read expansion: Vue single-file-component sections", () => {
     });
   });
 
+  it("selects a nested template fragment and keeps the section template label", async () => {
+    const source = `<template>\n  <div class="app">\n    <template v-if="ok">\n      <span>{{ msg }}</span>\n    </template>\n    <p v-else>none</p>\n  </div>\n</template>\n`;
+    await withRealGrammar(async (cacheRoot) => {
+      await withTempFile("Nested.vue", source, async ({ cwd, path }) => {
+        const result = await runRead(reader(cacheRoot), cwd, {
+          file: path,
+          windows: [{ offset: 4, limit: 1 }],
+        });
+
+        expect(lines(result)).toEqual([
+          '    <template v-if="ok">',
+          "      <span>{{ msg }}</span>",
+          "    </template>",
+        ]);
+        expect(notes(result)).toEqual(["[widened 4-4 -> 3-5, section template]"]);
+      });
+    });
+  });
+
+  it("returns the exact window for a malformed SFC whose root has an error", async () => {
+    const source = `<template>\n  <div>x</div>\n</template>\n\n<style scoped>\n.a { color: red; }\n</style>\n</style>\n`;
+    await withRealGrammar(async (cacheRoot) => {
+      await withTempFile("Broken.vue", source, async ({ cwd, path }) => {
+        const result = await runRead(reader(cacheRoot), cwd, {
+          file: path,
+          windows: [{ offset: 2, limit: 1 }],
+        });
+
+        expect(lines(result)).toEqual(["  <div>x</div>"]);
+        expect(notes(result)).toEqual([]);
+      });
+    });
+  });
+
   it("returns the exact pre-change bytes when the grammar is offline or its digest differs", async () => {
     await withRealGrammar(async (cacheRoot) => {
       await withTempFile("App.vue", SFC_SOURCE, async ({ cwd, path }) => {
