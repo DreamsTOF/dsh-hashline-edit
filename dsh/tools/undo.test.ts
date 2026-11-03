@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
 import type { SandboxController, ToolDependencies } from "../contracts.js";
+import { loadP } from "../../src/prompts.js";
 import { initHasher } from "../../src/hashline/hash-identity.js";
 import {
   anchorRows,
@@ -24,7 +25,7 @@ import {
 } from "../../test/support/fixtures.js";
 import { buildEditTool } from "./edit.js";
 import { DshToolError } from "./errors.js";
-import { buildUndoTool, UNDO_TOOL_NAME } from "./undo.js";
+import { buildUndoTool, UNDO_DESCRIPTION, UNDO_TOOL_NAME } from "./undo.js";
 
 useTestHome();
 
@@ -278,4 +279,12 @@ describe("dsh undo_last_edit correlated and error parity", () => {
       });
     },
   );
+});
+
+describe("undo tool description", () => {
+  it("stays byte-equal to the upstream prompt the guidance section loads", () => {
+    // WHY: the tool description is inlined while dsh/guidance.ts loads prompts/undo-last-edit.md, so
+    // WHY: an upstream prompt edit must fail here instead of drifting the two model-facing texts.
+    expect(UNDO_DESCRIPTION).toBe(loadP("../prompts/undo-last-edit.md").trim());
+  });
 });

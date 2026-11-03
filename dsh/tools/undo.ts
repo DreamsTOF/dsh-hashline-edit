@@ -52,8 +52,11 @@ import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
 /** dsh tool name; `undo_last_edit` is plugin-owned (no preset shadow). */
 export const UNDO_TOOL_NAME = "undo_last_edit";
 
-/** The core's prompt text, kept in sync with `prompts/undo-last-edit.md`. */
-const UNDO_DESCRIPTION =
+/**
+ * The core's prompt text, kept in sync with `prompts/undo-last-edit.md`. Exported only so the drift
+ * test can pin it to the file the guidance section loads; the tool itself uses the inlined copy.
+ */
+export const UNDO_DESCRIPTION =
   "Undo the last edit on the file at `path`, reverting it to its previous state. Use when an edit " +
   "produced incorrect results (e.g., wrong content, duplicated lines, broken syntax). The file " +
   "must be unchanged since that edit.";
