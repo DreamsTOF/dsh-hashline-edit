@@ -542,4 +542,43 @@ describe("dsh tool presentation", () => {
       expect(bytes).toBeLessThan(32 * 1_024);
     });
   });
+
+  it("caps the edit hunk projection at 24 hunks and drops whole hunks over the byte budget", () => {
+    type Hunks = { diffs: Array<{ path: string; oldText: string | null; newText: string }> };
+    const definition = buildEditTool(toolDeps());
+    const project = (diff: string): Hunks =>
+      projectMeta(definition, { file: "a.ts" }, { content: [], details: { diff } }) as Hunks;
+    const hunk = (index: number, pad: number): string =>
+      `--- f${index}.ts ---\n AAAA│ctx\n-AAAA│old${index}${"o".repeat(pad)}\n+AAAA│new${index}${"n".repeat(pad)}`;
+
+    // WHY: the count cap binds first — 30 small hunks keep exactly the first 24, in file order.
+    const many = project(Array.from({ length: 30 }, (_unused, index) => hunk(index, 0)).join("\n"));
+    expect(many.diffs).toHaveLength(24);
+    expect(many.diffs.map((diff) => diff.path)).toEqual(
+      Array.from({ length: 24 }, (_unused, index) => `f${index}.ts`),
+    );
+
+    // WHY: a hunk that would cross the byte budget is DROPPED, never cut in half — a half hunk
+    // WHY: would read as a different edit, so the model-facing text stays the authority.
+    const heavy = project(
+      Array.from({ length: 12 }, (_unused, index) => hunk(index, 1_000)).join("\n"),
+    );
+    expect(heavy.diffs.length).toBeGreaterThan(0);
+    expect(heavy.diffs.length).toBeLessThan(12);
+    expect(JSON.stringify(heavy.diffs).length).toBeLessThanOrEqual(8_192);
+    for (const diff of heavy.diffs) {
+      expect(diff.newText.endsWith("(truncated)")).toBe(false);
+    }
+
+    // WHY: one side larger than a hunk budget IS cut, with an explicit marker, so a reader never
+    // WHY: mistakes the cut for the end of the change.
+    const oversized = project(
+      `--- big.ts ---\n AAAA│ctx\n-AAAA│${"o".repeat(3_000)}\n+AAAA│${"n".repeat(3_000)}`,
+    );
+    const marker = "\n… (truncated)";
+    expect(oversized.diffs).toHaveLength(1);
+    expect(oversized.diffs[0]?.oldText?.endsWith(marker)).toBe(true);
+    expect(oversized.diffs[0]?.oldText?.length).toBe(2_048 + marker.length);
+    expect(oversized.diffs[0]?.newText.endsWith(marker)).toBe(true);
+  });
 });
