@@ -32,6 +32,11 @@ export type EditItem = {
   at?: "in-place" | "before" | "after";
   text?: string;
   text_ref?: SpanRef;
+  /**
+   * The file this item edits; absent means the call's top-level `file`. One call may therefore
+   * cross files: each item resolves its anchors and its lease against the file it names.
+   */
+  file?: string;
 };
 
 type EditMode = "general" | "literal";
@@ -64,7 +69,13 @@ export type DesiredContent =
   | { kind: "reference"; span: SpanRef; mode: "copy" | "cut" }
   | { kind: "empty" };
 
-export type NormalizedEditItem = { target: AnchorSpan; at: Placement; payload: DesiredContent };
+export type NormalizedEditItem = {
+  target: AnchorSpan;
+  at: Placement;
+  payload: DesiredContent;
+  /** The file this item edits, when the wire named one; absent means the request's `file`. */
+  file?: string;
+};
 
 export type NormalizedEditRequest = {
   file: string;
@@ -106,6 +117,21 @@ export const editFileSchema = Type.String({
   minLength: 1,
   description: "Path to the text file to edit (a file, never a directory)",
 });
+
+// WHY: the item-level target file (multi-file edit): an item may name the file it edits instead
+// WHY: of the call's `file`, and every item without one falls back to that top-level file. The
+// WHY: top-level `file` stays REQUIRED — the host's permission and audit surface reads it as the
+// WHY: call's primary target — so this widens which files one call may touch, never the anchor.
+const itemFileSchema = Type.Optional(
+  Type.Union([
+    Type.String({
+      minLength: 1,
+      description:
+        'File THIS item edits; omit it (or null) to edit the call\'s "file". A served file may be named so one call crosses files',
+    }),
+    Type.Null(),
+  ]),
+);
 
 const editAtSchema = Type.Union(
   [Type.Literal("in-place"), Type.Literal("before"), Type.Literal("after")],
@@ -154,6 +180,7 @@ export const editItemSchema = Type.Object(
     // WHY: `anyOf: [<schema>, {"type":"null"}]`, the same spelling pi's strict compiler emits
     // WHY: (`makeJsonSchemaNodeStrict`). Required properties stay non-nullable on purpose.
     at: Type.Optional(Type.Union([editAtSchema, Type.Null()])),
+    file: itemFileSchema,
     text: Type.Optional(
       Type.Union([
         Type.String({ description: 'Bare file content for the range; use "" to delete' }),
@@ -184,7 +211,7 @@ export const editToolSchema = Type.Object(
 );
 
 const ITEM_SHAPE =
-  "an item is exactly { anchor_from, anchor_to, text[, at] } or { anchor_from, anchor_to, text_ref[, at] }";
+  "an item is exactly { anchor_from, anchor_to, text[, at][, file] } or { anchor_from, anchor_to, text_ref[, at][, file] }";
 
 const EDIT_PAYLOAD_HINT =
   "Edit must be called with exactly one payload per item. Use the canonical payload " +
@@ -192,10 +219,10 @@ const EDIT_PAYLOAD_HINT =
   '"file" is the text file to edit (a non-empty string, never a directory); each item names two inclusive ' +
   `bare-${HASH_LEN}-char anchors and exactly one payload — "text" (bare replacement content; an empty string deletes the ` +
   'range) or "text_ref" ({ anchor_from, anchor_to, file?, mode (required): "copy" | "cut" } — the served span\'s bytes, ' +
-  '"file" may name another served file, where both modes apply too); optional "at" is "in-place" (default), ' +
+  '"file" may name another served file, where both modes apply too; optional "file" on an item names the file THAT item edits, absent meaning the call\'s own "file"; optional "at" is "in-place" (default), ' +
   '"before" or "after" (single-line resolved target only); optional "mode" is "general" (default, reproduced ' +
   'served rows are refused) or "literal" (declared literal content).';
-export const EDIT_DESCRIPTION = `Edit a range of lines in a text file via \`edit\`: \`{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }\` (one file per call). Use rows this session served for the file: \`read\`, a diff, or a bash view. \`anchor_from\`/\`anchor_to\` are bare ${HASH_LEN}-char HASH anchors. Copy the ${HASH_LEN} chars before \`│\` in this file's served rows (lease (session, file, anchor)). One payload per item: \`text\` (\`\\n\` joins lines, \`""\` deletes) or \`text_ref\` \`{anchor_from, anchor_to, mode (required), file?}\`, the bytes of a served span (\`mode\` \`"copy"\` keeps it, \`"cut"\` removes it). \`file\` names another served file. \`at\`: "in-place" (default), "before", "after". A null optional field reads as absent. \`[MODEL] [E_*]\` is your retry instruction. \`[W_*]\` is informational.`;
+export const EDIT_DESCRIPTION = `Edit a range of lines in a text file via \`edit\`: \`{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }\` (one file per call, or one per item \`file\`). Use rows this session served for the file: \`read\`, a diff, or a bash view. \`anchor_from\`/\`anchor_to\` are bare ${HASH_LEN}-char HASH anchors. Copy the ${HASH_LEN} chars before \`│\` in this file's served rows (lease (session, file, anchor)). One payload per item: \`text\` (\`\\n\` joins lines, \`""\` deletes) or \`text_ref\` \`{anchor_from, anchor_to, mode (required), file?}\`, the bytes of a served span (\`mode\` \`"copy"\` keeps it, \`"cut"\` removes it). \`file\` names another served file. \`at\`: "in-place" (default), "before", "after". A null optional field reads as absent. \`[MODEL] [E_*]\` is your retry instruction. \`[W_*]\` is informational.`;
 export const EDIT_SNIPPET = `Edit a file range via \`edit\`: \`{"file":file,"edits":[{"anchor_from":a,"anchor_to":b,"text":text}]}\` — anchors are bare ${HASH_LEN}-char hashes copied from served \`HASH│content\` from rows this file served this session. One payload per item: \`text\` is bare content (\`""\` deletes) or \`text_ref\` writes a served span (\`"copy"\` keeps source, \`"cut"\` removes it from this file or \`file\`). \`at\`: "in-place" (default), "before", "after". Chain from diff anchors.`;
 export const EDIT_GUIDELINES: string[] = [
   `edit: an \`anchor\` is the bare ${HASH_LEN}-char hash (for example "wUpX"). A \`HASH│content\` line (for example \`wUpX│    pass\`) is a served row, and \`│\` separates the two. Copy only the ${HASH_LEN} chars before \`│\` into \`anchor_from\`/\`anchor_to\`.`,
@@ -283,12 +310,18 @@ function sanitizePath(value: unknown): string | null {
 // WHY: (ticket-04 §3) the finite key-set gate: an item is legal only when its key set is EXACTLY
 // WHY: one of S1 {anchor_from, anchor_to, text}, S2 = S1 + at, S3 {anchor_from, anchor_to,
 // WHY: text_ref}, S4 = S3 + at — set EQUALITY, never superset, so a legacy key, an `op` field,
-// WHY: both payloads or neither payload all refuse with the offending keys named.
+// WHY: both payloads or neither payload all refuse with the offending keys named. The multi-file
+// WHY: edit adds exactly one optional slot (`file`) to all four, and no fifth shape: the vocabulary
+// WHY: stays "two anchors, one payload, optional placement, optional target".
 const ITEM_KEY_SETS: readonly (readonly string[])[] = [
   ["anchor_from", "anchor_to", "text"],
   ["anchor_from", "anchor_to", "at", "text"],
   ["anchor_from", "anchor_to", "text_ref"],
   ["anchor_from", "anchor_to", "at", "text_ref"],
+  ["anchor_from", "anchor_to", "file", "text"],
+  ["anchor_from", "anchor_to", "at", "file", "text"],
+  ["anchor_from", "anchor_to", "file", "text_ref"],
+  ["anchor_from", "anchor_to", "at", "file", "text_ref"],
 ];
 
 function keySetEquals(keys: Set<string>, shape: readonly string[]): boolean {
@@ -320,7 +353,7 @@ function isAbsentValue(value: unknown): value is null | undefined {
 // WHY: shape `analyzeRequest` stores and nothing downstream can see an absent value as present.
 function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown> {
   const folded: Record<string, unknown> = { ...item };
-  for (const key of ["text", "text_ref", "at"] as const) {
+  for (const key of ["text", "text_ref", "at", "file"] as const) {
     if (isAbsentValue(folded[key])) delete folded[key];
   }
   if (isRec(folded.text_ref)) {
@@ -350,7 +383,7 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     }
     // WHY: (§9.3) an illegal key set is often also MISSING a required key; the unsupported-field
     // WHY: list alone renders blank there, so the refusal must name the missing keys too.
-    const payloadKeys = new Set(["anchor_from", "anchor_to", "at", "text", "text_ref"]);
+    const payloadKeys = new Set(["anchor_from", "anchor_to", "at", "text", "text_ref", "file"]);
     const offending = [...keys].filter((key) => !payloadKeys.has(key));
     const missing = ["anchor_from", "anchor_to"].filter((key) => !keys.has(key));
     const clauses: string[] = [];
@@ -365,7 +398,7 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     }
     return `edit[${index}] has ${clauses.join(";")} (${ITEM_SHAPE}).`;
   }
-  const { anchor_from, anchor_to, at, text, text_ref } = value;
+  const { anchor_from, anchor_to, at, text, text_ref, file } = value;
   if (typeof anchor_from !== "string" || typeof anchor_to !== "string") {
     return `edit[${index}] "anchor_from"/"anchor_to" must be bare ${HASH_LEN}-char hash anchor strings copied from served output (before │): both anchors are required, so null is not a value here.`;
   }
@@ -375,6 +408,16 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     }
     if (typeof at !== "string" || !(AT_SPELLINGS as readonly string[]).includes(at)) {
       return `edit[${index}] "at" must be "in-place", "before" or "after" when present.`;
+    }
+  }
+  // WHY: mirrors `text_ref.file` rather than `sanitizePath`: the item's file is a path the engine
+  // WHY: resolves (toCwd + realpath), and one spelling rule for both nested file slots beats two.
+  if (file !== undefined) {
+    if (typeof file !== "string") {
+      return `edit[${index}] "file" must be a string naming the file this item edits — omit "file" to edit the call's top-level "file".`;
+    }
+    if (file === "") {
+      return `edit[${index}] "file" must name a file — an empty string is not a path (omit "file" to edit the call's top-level "file").`;
     }
   }
   if (hasText) {
@@ -440,7 +483,7 @@ function analyzeRequest(input: unknown): Admission {
       ok: false,
       message:
         `Edit request has unsupported field(s) ${quoted(rootOffending)}; it is exactly ` +
-        `{ file, edits: [{ anchor_from, anchor_to, text | text_ref[, at] }, ...], mode?: "general" | "literal" }. ` +
+        `{ file, edits: [{ anchor_from, anchor_to, text | text_ref[, at][, file] }, ...], mode?: "general" | "literal" }. ` +
         describeReceived(input),
     };
   }
@@ -514,6 +557,7 @@ function normalizedItemFrom(item: EditItem): NormalizedEditItem {
     target: { anchor_from: item.anchor_from, anchor_to: item.anchor_to },
     at,
     payload,
+    ...(item.file !== undefined ? { file: item.file } : {}),
   };
 }
 
@@ -560,6 +604,7 @@ function isPlacementValue(value: string): value is Placement {
 
 function isNormalizedEditItem(value: unknown): value is NormalizedEditItem {
   if (!isRec(value)) return false;
+  if (value.file !== undefined && typeof value.file !== "string") return false;
   const { target, at, payload } = value;
   if (!isRec(target)) return false;
   if (typeof target.anchor_from !== "string" || typeof target.anchor_to !== "string") return false;

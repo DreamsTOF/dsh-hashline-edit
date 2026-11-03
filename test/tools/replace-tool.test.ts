@@ -30,6 +30,7 @@ describe("editToolSchema", () => {
       "anchor_from",
       "anchor_to",
       "at",
+      "file",
       "text",
       "text_ref",
     ]);

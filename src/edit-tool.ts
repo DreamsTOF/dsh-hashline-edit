@@ -97,7 +97,9 @@ export function createEditTool(): EditTool {
           return { error: result.message };
         }
         const file = result.raw;
-        if (file.originalNormalized === file.result) {
+        // WHY: the call's own classification, not the primary file's bytes: a multi-file edit may
+        // WHY: change another file while the primary stands still, and that IS a change to preview.
+        if (result.metrics.classification === "noop") {
           return {
             error: `No changes made to ${file.path}. The edit produced identical content.`,
           };
