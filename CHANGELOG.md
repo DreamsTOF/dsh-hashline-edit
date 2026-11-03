@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Features
+
+* **dsh:** add the dsh host layer as a separate `dsh/` tree over the upstream `pi-better-edit` semantic source, with upstream-as-base history, a cursor-based sync recorded in `dsh/UPSTREAM.md`, and a Windows-only `pnpm test:win` gate. The layer registers `read`, `edit`, and `undo_last_edit` on each agent's own scope, shadows the preset's built-in read/edit for that agent, and keeps the built-in write integration in the host write hook. ([ADR-0009](docs/adr/0009-dsh-host-layer-separate-tree-over-upstream.md), [ADR-0010](docs/adr/0010-one-served-key-agent-id.md))
+* **dsh:** add one served key, `agent.id`, across read, edit, undo, and the shell hook, so anchors served by any surface remain resolvable by the next edit; a missing agent fails at the boundary instead of minting a key that would produce a misleading never-served rejection. ([ADR-0010](docs/adr/0010-one-served-key-agent-id.md))
+* **dsh:** intercept whitelisted `pwsh` file views in `tools/post-execute` and rewrite only the canonical value's stdout text into anchored `HASH│content` rows served through the read seam. `Get-Content`/`type`/`cat`, optional `Select-Object -First`/`-Last`/`-Skip`, `Select-String`, and single-file `rg` are covered; truncated, ambiguous, non-whitelisted, failed, or unreadable views pass through untouched. ([ADR-0011](docs/adr/0011-shell-view-pwsh-alignment-value-rewrite.md))
+* **dsh:** add host encoding governance for reads and saves: explicit reopen-with-encoding, BOM/UTF-8 detection, optional auto-guess with a Top-3 preview, recorded encoding/BOM/line-ending state, and re-encoding on save; missing or stale state suppresses the bridge instead of guessing.
+* **dsh:** add the read-only `CoreReadIo` bridge: an optional port threaded through detection, the loader, `prepareFile`, validation, and the byte-read helper; range reads keep detection streaming; local `node:fs` and `ctx.fs` adapters; and an identity-less backend skips ADR-0043 stat adoption and falls back to content hashing. Edit and undo remain local-only and fail closed with `E_NOT_FOUND` for targets the local IO cannot reach. ([ADR-0012](docs/adr/0012-read-only-core-read-io-bridge.md))
+* **dsh:** add optional JSONL tool-call metrics gated by `DSH_HASHLINE_METRICS`: one event per tool call with timing, result, path, code, line and character counts; no sink, timer, or allocation when the variable is unset, and a failed write disables the sink without failing the tool call. ([ADR-0013](docs/adr/0013-optional-jsonl-tool-call-metrics.md))
+
+### Known Limitations
+
+* The `CoreReadIo` bridge covers reads only. `writeAtomic`, the mutation engine, undo, and the `node:sqlite` hash/snapshot stores stay local; remote-only `edit`/`undo_last_edit` calls refuse with `E_NOT_FOUND`. Target-keyed store identity and versioned remote writes are M6 work.
+* Encoding-governed decode and normalized-text materialization still use bounded whole-file reads; the read-expansion grammar cache remains host-local even though its `readTextFile` seam is bridge-backed.
+* The shell view is a whitelist of provably pure, single-file views; arbitrary shell output, display transforms, truncation, and ambiguous duplicate alignment pass through raw.
+* Windows is the only supported target; the upstream cursor and the Windows adaptation patch table are maintained in `dsh/UPSTREAM.md`.
+
 ## [2.16.0] - 2026-11-01
 
 ### Features
