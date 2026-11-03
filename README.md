@@ -1,105 +1,49 @@
-<p align="center">
-  <img src="assets/banner.svg" alt="pi-better-edit banner" width="640">
-</p>
+# dsh-hashline-edit
 
-<h1 align="center">pi-better-edit</h1>
-<p align="center">
-  <strong>Production-grade, hash-anchored file editing for &pi;.<br>
-  Powered by (File, Content)-Addressed Line-Identity MVCC &mdash; no line numbers, no re-typing old code, no heuristic guessing, and zero silent miswrites.</strong>
-</p>
+Hash-anchored file editing for [DeepSeek Harness](https://github.com/deepseek-ai) (dsh) on Windows.
 
-<p align="center">
-  <a href="#system-architecture"><img src="https://img.shields.io/badge/architecture-MVCC_v2-blue?style=flat" alt="MVCC v2"></a>
-  <a href="#quick-start"><img src="https://img.shields.io/badge/quick_start-30s-brightgreen?style=flat" alt="quick start 30s"></a>
-  <a href="https://www.npmjs.com/package/pi-better-edit"><img src="https://img.shields.io/npm/v/pi-better-edit?color=crimson" alt="npm version"></a>
-  <a href="https://www.npmjs.com/package/pi-better-edit"><img src="https://img.shields.io/npm/dm/pi-better-edit?color=blue" alt="npm downloads"></a>
-  <a href="docs/reference/benchmarks.md"><img src="https://img.shields.io/endpoint?url=https://huggingface.co/datasets/alexshpunt/explicit-edit-benchmark/resolve/main/badges/pi-better-edit.json&style=flat" alt="Explicit Edit Benchmark (98.6%)"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
-</p>
+`dsh-hashline-edit` is a dsh bundle that shadows the host's built-in `read` and `edit` tools with hashline equivalents and adds `undo_last_edit`. Every line a served read shows carries a stable 4-character base62 anchor (`A–Z`, `a–z`, `0–9`) derived from the file's canonical path and the line's content. An edit names two anchors and new text; it never re-types existing code. Anchors for unchanged lines stay stable across edits, and every successful edit returns fresh anchors for the changed lines, so chained edits need no re-read.
 
-<p align="center">
-  <a href="#core-philosophy">Core Philosophy</a> •
-  <a href="#empirical-evidence-token-savings--attention">arXiv & Attention Evidence</a> •
-  <a href="#quick-start">Quick Start</a> •
-  <a href="#configuration--settings">Config</a> •
-  <a href="#tools">Tools</a> •
-  <a href="#features">Features</a> •
-  <a href="#multi-session-support-mvcc">Multi-Session (MVCC)</a> •
-  <a href="#system-architecture">Architecture</a> •
-  <a href="#error-and-warning-contract">Errors & Warnings</a> •
-  <a href="#comparison">Comparison</a>
-</p>
+The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-edit) v2.16.0 hashline engine (MIT). The `dsh/` tree is this repository's DeepSeek Harness host layer: tool registration, filesystem bridge, encoding governance, prompt guidance, shell integration, write integration and telemetry. See [`dsh/README.md`](dsh/README.md) for the host-layer map.
 
----
+## Requirements
 
-## Core Philosophy
+| Requirement | Version |
+| --- | --- |
+| OS | Windows — this branch targets Windows only (see [`dsh/UPSTREAM.md`](dsh/UPSTREAM.md)) |
+| Node.js | ≥ 24.0.0 |
+| pnpm | 12.x |
+| DeepSeek Harness | plugin-capable build; the repository is developed against `@deepseek-ai/dsh-*@0.2.1-rc.2` |
 
-### The Most Precious Resource is Context Space
+## Install
 
-In autonomous coding agent design, **the model's context window and attention budget are the single most scarce and expensive resource**. Conversely, **host runtime compute (hashing, diffing, snapshotting, and alignment) is effectively free**.
+Build the plugin first: the dsh loader reads the package through `exports`/`main`, and `lib/` is gitignored.
 
-Traditional agent editing tools violate this fundamental economic reality:
-1. **`str_replace` burns context**: Forcing the model to echo 30–50 lines of unchanged code ($O(S+R)$) burns expensive generation tokens and crowds out subsequent task reasoning.
-2. **Context bloat degrades attention**: Long contexts trigger attention dispersion ("Lost in the Middle", Liu et al. 2023). Regurgitating boilerplate code pollutes the context with repetitive tokens that distract the model from subtle invariants.
-3. **Line-number coordinates rot immediately**: Inserting one line shifts all subsequent lines down. Agents hallucinate coordinates, suffer off-by-one errors, or waste context on defensive full-file re-reads.
-
-`pi-better-edit` shifts the entire burden of verification, coordinate tracking, snapshotting, and alignment to the host runtime:
-- **$O(R)$ Edit Payloads**: The model emits only two 4-character hashes (`anchor_from`, `anchor_to`) plus the replacement text. It never regurgitates existing code.
-- **Zero-Token Auto-Rebase**: Harmless exterior file shifts (format-on-save passes like Prettier or Black, git checkouts, concurrent edits) rebase seamlessly locally using $O(m \log m)$ Patience LIS alignment with a bounded DP fallback — **0 tokens burned, 0 retries**.
-- **Fail-Closed Reject-and-Serve**: For same-file edits, contested spans fail closed without file corruption and immediately return current on-disk rows with fresh, valid leases in the error payload (`[E_STALE_RANGE]`, `[E_UNVERIFIED_RANGE]`), recovering in **exactly 1 turn** with no extra `read` call (`test/e2e/tool-battery.test.ts`).
-
----
-
-## Empirical Evidence: Token Savings & Attention
-
-The design of `pi-better-edit` is grounded directly in published empirical research on LLM context dynamics and tokenization:
-
-### 1. Token Economics: 22%–58% Generated Token Savings
-In published paired experiments on AI code editing, line-anchored feedback demonstrated a **22% (Claude Opus) and 58% (Claude Sonnet) reduction in generated tokens**, reaching **24%–80% savings on files of 100 lines or more** while improving overall patch correctness ([Lamberti 2026 preprint, arXiv:2607.12713](https://arxiv.org/abs/2607.12713)).
-- Traditional search-and-replace tools require outputting $O(S + R)$ tokens.
-- `pi-better-edit` requires only $O(R)$ output tokens.
-- Self-serving diffs return updated anchors in the edit result, eliminating follow-up `read` calls when chaining edits.
-
-### 2. Attention Preservation & Cognitive Headroom
-Repeating massive blocks of existing code dilutes attention weights across the prompt. Research on transformer attention mechanisms demonstrates that:
-- Extraneous context tokens increase needle-retrieval failure rates and degrade multi-step reasoning accuracy ("Lost in the Middle", Liu et al. 2023).
-- Anchored editing keeps model output focused strictly on the intended change, preserving context space for reasoning traces, test outputs, and project architecture.
-
-### 3. Tokenizer Drift Immunity
-Subword tokenizers (BPE, WordPiece, Unigram) drift across model versions and architectures. As demonstrated by [TokDrift (Li, Deng, Nie 2025, arXiv:2510.14972)](https://arxiv.org/abs/2510.14972), semantically identical code snippets tokenize differently depending on superficial factors like whitespace, line coordinates, and formatting, causing significant behavioral shifts across LLMs.
-- Traditional coordinate lines (`12:34|`, `@@ -1,5 +1,5 @@`) fragment into volatile multi-token sequences that trigger off-by-one errors.
-- `pi-better-edit` addresses this by projecting line digests into **4-character base62 strings** (`[A-Za-z0-9]`) separated by `│` (U+2502) ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). These anchors tokenize as a small fixed count (~3 tokens in ≥99% of measured samples) where width-3 anchors fragment unpredictably, ensuring stable copy-target references across model families.
-
----
-
-## Quick Start
-
-### Installation
-
-Install as an extension into [`pi`](https://github.com/can1357/oh-my-pi):
-
-```bash
-# From npm (recommended)
-pi install npm:pi-better-edit
-
-# From GitHub
-pi install git:github.com/Rianico/pi-better-edit
-
-# From local directory (for development)
-pi install ./local-package
+```sh
+pnpm install
+pnpm run build
+dsh plugin add <path-to-repo-or-tgz>
 ```
 
-Zero configuration required. `pi` automatically detects and activates `pi-better-edit` on startup.
+To keep the install isolated, use a throwaway profile:
 
-| Requirement | Supported Version |
-| :--- | :--- |
-| **Node.js** | &ge; 24.0.0 (`.nvmrc` 26) |
-| **pi-coding-agent** | &ge; 0.75.0 (peer dependency) |
+```sh
+dsh plugin --profile scratch-hashline add <path-to-repo>
+dsh --profile scratch-hashline --dump-config   # the bundle row is composed
+```
 
-### 30-Second Workflow
+For a tarball, pack first and add the archive:
 
-#### 1. Read the file
-`read` returns lines prefixed by stable 4-character hash anchors:
+```sh
+pnpm pack
+dsh plugin add ./dsh-hashline-edit-0.1.0.tgz
+```
+
+The bundle ships `lib/index.js` plus `lib/types/**`; `prompts/` must sit next to `lib/` in the installed package (it is in `files`). Guidance override files are materialized under `<DSH_HOME>/plugins/dsh-hashline-edit/guidance/` and are shared between profiles.
+
+## The anchored model
+
+A served read looks like this (`│` is U+2502, the separator):
 
 ```text
 ve7x│function calculateTotal(items: CartItem[]): number {
@@ -111,287 +55,158 @@ p9rX│  return total;
 a1bX│}
 ```
 
-#### 2. Apply an edit
-`edit` targets inclusive anchor bounds using the flat named-object payload:
-
-```json
-{
-  "file": "src/cart.ts",
-  "edits": [
-    {
-      "anchor_from": "szJx",
-      "anchor_to": "m2zX",
-      "text": "  let total = items.reduce((sum, item) => sum + item.price, 0);\n"
-    }
-  ]
-}
-```
-
-#### 3. Receive self-serving diff with fresh anchors
-The response returns a unified diff with newly allocated anchors for modified lines, allowing immediate follow-up edits without a re-read:
+Copy only the 4 characters before `│` into `anchor_from` / `anchor_to`. An edit targets an inclusive range and returns a diff whose modified and context rows carry fresh anchors:
 
 ```text
-- szJx│   let total = 0;
-- kQmx│   for (const item of items) {
-- m2zX│     total += item.price;
-+ w4kQ│   let total = items.reduce((sum, item) => sum + item.price, 0);
-  d2xX│   }
+- szJx│  let total = 0;
+- kQmx│  for (const item of items) {
+- m2zX│    total += item.price;
++w4kQ│  let total = items.reduce((sum, item) => sum + item.price, 0);
+  d2xX│  }
 ```
 
----
-
-## Configuration & Settings
-
-Settings are partitioned into two distinct roots ([ADR-0005](docs/adr/0005-store-janitor-two-root-lifecycle.md)):
-1. **Settings Root** (human configuration): `${PI_CODING_AGENT_DIR:-~/.pi/agent}/extensions/pi-better-edit/settings.json` (global) or `.pi/agents/pi-better-edit/settings.json` (project-local).
-2. **State Root** (internal MVCC CAS database): `${XDG_STATE_HOME:-~/.local/state}/pi-better-edit/` (relative `$XDG_STATE_HOME` counts as unset per [ADR-0005](docs/adr/0005-store-janitor-two-root-lifecycle.md); stores `hash-store.sqlite`, legacy `hash-store.json`, `diagnostics.log`, and `read-expansion.log`).
-
-Override the layout globally via `PI_BETTER_EDIT_CONFIG_DIR=/path/to/dir` (places settings at `<dir>/settings.json` and state at `<dir>/state/` without suffix). Environment variables (`PI_BETTER_EDIT_BASH_VIEW`, `PI_BETTER_EDIT_READ_EXPANSION`, `PI_BETTER_EDIT_LENS_BRIDGE`, `PI_BETTER_EDIT_STORE_JANITOR*`) override file settings.
-
-### Interactive Settings & Slash Commands
-
-Run the interactive settings overlay inside `pi`:
-```text
-/pi-better-edit settings
-```
-- `/pi-better-edit` (alias `/pi-better-edit settings`): Interactive overlay inspecting active effective settings across env, project, and global rungs. Headless hosts receive structured status text.
-- `/pi-better-edit bash-view [on|off|status] [project|global]` (alias `/pi-better-edit bash ...`): Configures Bash View interception. Subcommand `multi-file [status | max-files N | max-rows N]` tunes multi-file limits.
-- `/pi-better-edit read-expansion [on|off|status] [project|global]` (alias `/pi-better-edit read ...`): Configures Read Expansion.
-- `/pi-better-edit lens [auto|on|off|status] [project|global]`: Configures pi-lens bridge. `/pi-better-edit lens status` reports resolved store and bridge states.
-
----
+Served anchors are leased per session and per file. A stale, unknown, retired or foreign anchor is refused with a `[MODEL] [E_*]` message; range refusals return the current rows as a fresh read (`Current range (fresh read):`) so the model can retry from the rejection alone. An ordinary refusal writes nothing; a foreign-source cut is ordered and repair-backed rather than filesystem-atomic across a crash.
 
 ## Tools
 
-`pi-better-edit` registers three core tools that replace pi's default file manipulators:
+### `read`
 
-### 1. `read`
-Returns file content formatted as `HASH│content` with active session leases.
-
-```typescript
+```ts
 read({
-  file: "src/index.ts",
-  windows?: [          // Disjoint window slices (up to 16 ranges)
-    { offset: 1, limit: 50 },            // Line offset slice (default limit: 50)
-    { around_anchor: "kQmx", radius: 5 } // Anchor-centered neighborhood slice
-  ],
-  mode?: "served"      // "served" (default, grants leases) | "verbatim" (raw text, no hashes)
+  path: string,                 // relative or absolute; the dsh tool takes `path`, not `file`
+  offset?: number,              // 1-indexed start; a bare offset reads a window (default limit 50)
+  limit?: number,
+  windows?: Array<                // up to 16 disjoint windows in one call
+    | { offset: number; limit: number }
+    | { around_anchor: string; radius?: number }   // radius defaults to 10
+  >,
+  mode?: "served" | "verbatim", // default "served"
+  encoding?: string,            // reopen a non-UTF-8 file, e.g. "gbk", "big5", "shift_jis", "utf16le"
 })
 ```
-- **Whole-File vs Windowed Reads**: Omitting `windows` reads the entire file from line 1. Supplying `windows` scopes the output to up to 16 disjoint slices (either `{ offset, limit }` or `{ around_anchor, radius }`).
-- **Disjoint Multi-Window Leases**: In the default `served` mode, every row across all returned windows receives an active lease, enabling batched edits across distant parts of the file in the subsequent turn.
-- **Large-Line Protection**: Individual lines exceeding pi's `DEFAULT_MAX_BYTES` (50 KB) are replaced with a concise unservable placeholder marker to prevent context explosion.
 
-### 2. `edit`
-Applies atomic single or batched modifications.
+- **Served mode** returns one `HASH│content` row per line and records every shown row as a lease for this session. A windowed read also includes a `[Lines A-B of N total]` page header. Every row shown is usable by one subsequent edit, even when the windows are far apart.
+- **Verbatim mode** returns the same page as plain text with no anchors and serves nothing; an edit cannot target those lines.
+- A small requested window may widen to its enclosing function, method, class, section or paragraph; a `[widened …]` note names the block that was served. Expansion applies in both modes.
+- `offset`/`limit` and `windows` are page requests, not anchors: only `served` output grants edit leases.
 
-```typescript
+### `edit`
+
+```ts
 edit({
-  file: "src/index.ts",
-  edits: [
-    {
-      anchor_from: "szJx",
-      anchor_to: "szJx",
-      text: "  const maxRetries = 5;\n",
-      at?: "in-place"   // "in-place" (default) | "before" | "after"
-    }
-  ],
-  mode?: "general"      // "general" (default) | "literal" (declares served-row bytes as intended content)
+  file: string,                 // one text file per call
+  edits: [{
+    anchor_from: string,        // bare 4-char anchor of the first range line (inclusive)
+    anchor_to: string,          // bare 4-char anchor of the last range line (inclusive)
+    text?: string,              // by-value content; "" deletes an in-place range
+    text_ref?: {                // by-reference content from a served span
+      anchor_from: string,
+      anchor_to: string,
+      file?: string,            // another served file (foreign-source copy/cut)
+      mode: "copy" | "cut",     // required: copy keeps the source, cut retires the span
+    },
+    at?: "in-place" | "before" | "after",  // default "in-place"
+  }],
+  mode?: "general" | "literal", // "general" refuses served-row echoes; "literal" declares them intended
 })
 ```
 
-#### Edit Payload Contract
-An edit item carries **flat, discriminator-free semantics**: exactly one payload per item (supply `text` or `text_ref`, both or neither refused naming the offending keys).
+Each item carries exactly one of `text` or `text_ref`; supplying both or neither is refused. `before`/`after` insert at the range boundary and require a single-line resolved target. A foreign-source `cut` writes both files as one correlated transaction; `undo_last_edit` reverts both members. An edit never silently rewrites submitted text — a refused edit writes nothing.
 
-| Item key | Values | Meaning |
-| :--- | :--- | :--- |
-| `anchor_from` / `anchor_to` | bare 4-char hash anchors | Inclusive target range — both boundary lines are touched. |
-| `at` (optional) | `"in-place"` \| `"before"` \| `"after"` | Placement relative to the resolved range. **Omitted means `"in-place"`.** `"before"`/`"after"` insert at the range boundary and require a single-line resolved target; the underscore spelling `"in_place"` is refused — the canonical spelling is `"in-place"`. |
-| `text` | string | By-value payload — bare file content (`\n` joins lines). **`""` deletes the range when placed in-place** (no `at`). With `"before"`/`"after"` an empty `text` does NOT delete: it writes nothing and the call narrates `[W_NOOP_INSERT]` as a no-op. |
-| `text_ref` | `{ anchor_from, anchor_to, file?, mode }` | By-reference payload — the bytes of a `served span` bounded by two anchors of the file it names. `mode` is **required** (never inferred): `"copy"` re-inserts the span and keeps the source; `"cut"` additionally retires it. `file` may name another served file — a **foreign-source copy** (never called "cross-file" here; that word named a dropped multi-file batching idea). Both modes apply to a foreign file, and a foreign `cut` commits insert and retirement as one correlated transaction. |
+The result is the core's unified diff with fresh anchors for the changed lines, so the next edit can chain from them without a `read`. The host's built-in `write` is not replaced: the plugin guards it against served-row echoes and appends an anchored auto-read so following edits can use its output.
 
-##### Example Items
-- **In-place replacement**: `{ anchor_from: "a1bX", anchor_to: "c3dX", text: "new code\n" }`
-- **In-place deletion**: `{ anchor_from: "a1bX", anchor_to: "c3dX", text: "" }`
-- **Before / After insertion**: `{ anchor_from: "kQmx", anchor_to: "kQmx", at: "after", text: "// note\n" }`
-- **By-reference copy**: `{ anchor_from: "m2zX", anchor_to: "m2zX", text_ref: { anchor_from: "d2xX", anchor_to: "d2xX", mode: "copy" } }`
-- **By-reference cut**: `{ anchor_from: "m2zX", anchor_to: "m2zX", text_ref: { anchor_from: "d2xX", anchor_to: "e5vX", mode: "cut" } }`
-- **Foreign-source cut**: `{ anchor_from: "m2zX", anchor_to: "m2zX", text_ref: { anchor_from: "g7tX", anchor_to: "h3sX", file: "src/helper.ts", mode: "cut" } }`
+### `undo_last_edit`
 
-### 3. `undo_last_edit`
-Restores the exact previous file content, BOM, line endings, and original anchors.
-```typescript
-undo_last_edit({ path: "src/index.ts" })
-```
-- Backed by snapshot-pinned undo records in the CAS store; survives agent restarts.
-- Refuses with `[E_UNDO_STALE]` if the file was modified externally after the last edit.
-
----
-
-## Features
-
-### Read Expansion
-`read` automatically widens small requested windows to their enclosing structural block ([ADR-0008](docs/adr/0008-read-expansion-requested-window-and-bounds.md)):
-- **Trigger & Bounds**: A requested window of 24 lines or fewer widens to its enclosing block (function, method, class, module, Markdown section, or blank-line paragraph). Overlapping or adjacent requested windows fold into one span before this test. Caps are 80 lines of code, 80 lines of Markdown, and 40 lines of plain text.
-- **Chrome & Notes**: A widened read begins with a chrome line `[widened <requested> -> <served>, <label>]`; more than three requested windows collapse to `[widened N windows: <ranges>]`. Construct labels use LSP `SymbolKind` names plus `arrow`, `impl`, `trait`, `typeAlias`, `section`, and `paragraph`.
-- **Refusals & Markdown clamping**: Code and plain-text blocks above their caps refuse and serve the requested window with no note. Markdown sections above the cap clamp to a cap-sized window and report `(section <extent>)`.
-- **Mode Independence**: Expansion applies in `served` mode (anchored and leased) and in `mode: "verbatim"` (raw text without anchors).
-- **Configuration & Audit**: Toggle via `read.expansion` (`"on"` | `"off"`, default `"on"`) in settings files or `PI_BETTER_EDIT_READ_EXPANSION` environment variable. Expansions and refusals append to `read-expansion.log` in the extension state root.
-
-### Interoperability with `pi-lens`
-`pi-better-edit` deeply integrates with [`pi-lens`](https://github.com/apmantza/pi-lens) language intelligence:
-- **Formatter & Autofix Immunity**: Whitespace rewrites by formatters during deferred passes are absorbed by the 28-code-point whitespace class ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). Note that zero-width characters (U+200B ZWSP) are deliberately excluded; formatters rewriting ZWSP to a space rotate the anchor and fail closed safely.
-- **v2 I/O Bridge Compatibility**: Every served line and mutation (reads, bash views, diffs, reject-and-serve rows, `write` tool calls) is reported to the `pi-lens:io-bridge`, satisfying the read-before-edit guard with zero redundant `read` calls.
-
-### Bash View Interception
-Pure views and searches (`cat`, `cat -n`, `nl -ba`, `head`, `tail`, `sed -n`, `grep`, `rg`, `rg --files`) are intercepted: raw stdout is swapped for the same lines as `HASH│content` rows under a `[Bash view: <file> (<N> lines total | lines A-B of <N> total)]` header, and the rows carry working leases, so the next `edit` needs no re-read ([ADR-0006](docs/adr/0006-ast-guarded-bash-view-interception.md)).
-- **Display transforms & context**: Also served are display tails (`cat -A`, `cat -vet`, `od -c`, `xxd`, `hexdump -C`), context windows (`grep -A/-B/-C`, `rg -C`), and verified compound chains with an inert count tail ([ADR-0006](docs/adr/0006-ast-guarded-bash-view-interception.md)).
-- **Standalone multi-file views**: Multi-file views (`cat FILE…`, `sed -n RANGE FILE…`) are served, capped at 10 files and 2,000 rows ([ADR-0006](docs/adr/0006-ast-guarded-bash-view-interception.md)).
-- **Passed through byte-identical**: Pipelines with transforms, unverified compounds, errors, truncation, and any command writing to stderr pass through unmodified.
-
----
-
-## Multi-Session Support (MVCC)
-
-`pi-better-edit` v2 introduces first-class multi-session support for single workspaces through MVCC:
-
-### How MVCC Isolates Sessions
-- **Session-Keyed Leases**: Leases are keyed to `(session_id, file_path, anchor)` in `served_leases`. Session identity is retrieved from `ctx.sessionManager.getSessionId()`.
-- **Zero Cross-Session Authority**: Anchors served to Session A authorize nothing in Session B. Session B calling an edit with A's anchors is rejected with `[E_UNKNOWN_ANCHOR]` (or `[E_FOREIGN_ANCHOR]` if served for another file).
-- **Concurrent Edits as External Changes**: If Session A mutates lines 1–5 while Session B holds leases for lines 20–30, Session B's edit **auto-rebases cleanly** without error.
-- **Fail-Closed Contention**: If Session A modifies lines that Session B targets, Session B's edit fails closed with `[E_STALE_RANGE]` and returns fresh rows.
-- **Persistent Continuation**: In the pi agent runtime, resuming a session preserves the session ID (e.g. via `pi -c`), ensuring previously served anchors remain valid across restarts.
-
-> [!WARNING] Concurrency Recommendation
-> While MVCC makes multi-session operation inside a single workspace safe against data corruption, **running concurrent coding agents against the exact same workspace files is not recommended**. Agents can race on intermediate states or suffer merge churn.
-> 
-> **Recommended Pattern:** Use **isolated git worktrees** (`git worktree`) per agent role (e.g. Task Manager, Implementer, Reviewer), as practiced in multi-agent environments using isolated worktrees.
-
----
-
-## System Architecture
-
-```text
-┌──────────────────────────────────────────────────────────────────────────────────┐
-│                                STORAGE TIER                                      │
-│  src/hash-store.ts & src/snapshot-store/ (Principal Tables)                      │
-│  - file_snapshots: CAS snapshots (snapshot_id, path, snapshot_hash, line_count)  │
-│  - line_lineage: Coordinate authority (snapshot_id, line_number) -> (line_id)    │
-│  - line_id_counters: Monotonic integer block allocator per path                  │
-│  - served_leases: Session-keyed leases (session_id, file_path, anchor)           │
-│  - file_undo: Snapshot-pinned undo record per path, surviving restarts           │
-│  - cut_intent: Transaction recovery for correlated cross-file cuts              │
-└────────────────────────────────────────┬─────────────────────────────────────────┘
-                                         │
-┌────────────────────────────────────────▼─────────────────────────────────────────┐
-│                                SESSION TIER                                      │
-│  src/served-session/session.ts                                                   │
-│  - Leases: Granted on all serve paths (read, diff, write auto-read, bash view)   │
-│  - Immutability: Leases are strictly READ-ONLY during edit resolution            │
-│  - Re-Serve Upsert: Atomic upsert updates leases when presentation changes       │
-└────────────────────────────────────────┬─────────────────────────────────────────┘
-                                         │
-┌────────────────────────────────────────▼─────────────────────────────────────────┐
-│                       RESOLUTION & REBASE TIER                                   │
-│  src/hashline/lease-resolve.ts & src/served-session/serve-render.ts             │
-│  - On-Demand CAS Materialization: Materializes current disk state                │
-│  - Patience LIS Pin Backbone: O(m log m) alignment with bounded DP fallback      │
-│  - Minimal Displacement Tie-Breaking: Deterministic unique pairing               │
-│  - Span Contiguity Gate: Asserts interior span is not torn                       │
-└────────────────────────────────────────┬─────────────────────────────────────────┘
-                                         │
-┌────────────────────────────────────────▼─────────────────────────────────────────┐
-│                                MUTATION TIER                                     │
-│  src/mutation-engine/pipeline.ts & src/hashline/apply.ts                         │
-│  - Working Buffer: Preceding delta rebase for multi-item batches                 │
-│  - WAL Lineage Commit: Atomically commits final snapshot and updates leases      │
-│  - Fail-Closed Intercepts: Rejections emit fresh read ranges                     │
-└──────────────────────────────────────────────────────────────────────────────────┘
+```ts
+undo_last_edit({ path: string })
 ```
 
-### 1. Anchor Generation Pipeline
-1. **Frozen Whitespace Canonicalization**: Strips a frozen 28-code-point class ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)) before hashing. Formatter passes (`prettier`, `black`, `gofmt`) leave anchors intact.
-2. **xxHash32 & Base62 Space**: Canonical lines are hashed using xxHash32 seeded with the file's canonical path and projected into 4-character base62 strings (`A-Za-z0-9`), yielding $62^4 - 10^4 = 14,766,336$ allocatable anchors per file (all-digit spellings reserved to prevent confusion with line numbers).
-3. **Coprime Collision Probing**: Duplicate lines probe with a stride coprime to the hash space ($62^2 + 62 + 1 = 3,907$). Every line in a file receives a guaranteed unique anchor.
+Restores the previous file content, BOM, line endings and original anchors from a snapshot-pinned undo record. The record survives agent restarts. A file changed externally after the edit is refused with `[E_UNDO_STALE]`. A correlated cut's undo restores every member of the transaction, not only the named path.
 
-### 2. Multi-Version Snapshot Lineage
-Every file modification commits a new CAS snapshot to `file_snapshots`. The `line_lineage` table tracks the monotonic `line_id` for every line coordinate, maintaining coordinate-independent identity across arbitrary external shifts.
+## Shell view
 
----
+The plugin installs a `tools/post-execute` listener for the host's `pwsh` and `bash` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `edit` can use them with no re-read.
 
-## Error and Warning Contract
+| Command shape | Served as |
+| --- | --- |
+| `Get-Content <file>`, `type <file>`, `cat <file>` | the file's lines |
+| `Get-Content <file> \| Select-Object -First/-Last/-Skip <N>` | the bounded slice |
+| `Select-String <pattern> <file>` | the matched lines, with their line numbers |
+| `rg <pattern> <file>` (explicit single file, no switches) | the matched lines, with their line numbers |
 
-`pi-better-edit` enforces a strict diagnostic contract ([ADR-0004](docs/adr/0004-model-tool-boundary-and-error-protocol.md)). Rejections report machine-actionable `details.cause` values (`retirement`, `never-served`, `served-range staleness`). Detailed cause classifications and refusal-scoped options are documented in **[Error and Warning Contract Reference](docs/reference/error-and-warning-contract.md)**.
+Alignment is strict: stdout lines are mapped to 1-based disk line numbers with a monotonic, unique match (search output's own line numbers are used as hints). Anything the view cannot prove — an unknown pipeline, a wildcard path, formatted output, a truncated capture, a failed command — passes through byte-for-byte. The hook never guesses and never serves the wrong occurrence of a duplicated line.
 
-### Domain Rejections (`[E_*]`)
+## Encoding governance
 
-| Error Code | Description | Served Options |
-| :--- | :--- | :--- |
-| `[E_BAD_PAYLOAD]` | Payload fails schema validation (missing fields, wrong types). | — |
-| `[E_MALFORMED_ANCHOR]` | Anchor is not valid — not a bare 4-char base62 token. | — |
-| `[E_STALE_ANCHOR]` | Anchor no longer resolves to its leased identity in the file snapshot. | — (the served rows are the state) |
-| `[E_UNKNOWN_ANCHOR]` | The path has not served the anchor in this session. | — |
-| `[E_FOREIGN_ANCHOR]` | Anchor was served for a different file, not the targeted one. | — |
-| `[E_STALE_RANGE]` | A line in the edit range changed on disk, or a boundary line was never served ([ADR-0004](docs/adr/0004-model-tool-boundary-and-error-protocol.md)). | — (the fresh read is the state) |
-| `[E_UNVERIFIED_RANGE]` | One boundary lease retired while surviving bound is live and unshifted ([ADR-0004](docs/adr/0004-model-tool-boundary-and-error-protocol.md)). | — (the fresh read is the state) |
-| `[E_TARGET_LOST]` | Target line identity deleted or reordered without stable anchor bounds. | — |
-| `[E_SUSPICIOUS_TEXT]` | Replacement line starts with a served `HASH│` anchor prefix. | Omit anchor prefixes or set `mode: "literal"`. |
-| `[E_BATCH_ABORT]` | Two or more items in the batch target overlapping spans. | Merge overlapping spans or split calls. |
-| `[E_NOOP_LOOP]` | Identical edit submitted 3 consecutive times without change; range already has this text. | — |
-| `[E_EMPTY_RANGE]` | Edit would result in an invalid empty state on a non-empty file target. | — |
-| `[E_NOT_FOUND]` | Target file does not exist on disk. | — |
-| `[E_ACCESS]` | Target file is unreadable, unwritable, or in a circular symlink loop. | — |
-| `[E_UNSUPPORTED_FILE]` | Target path is a directory, binary file, image, or UTF-16/32 text. | — |
-| `[E_LOSSY_TEXT]` | File bytes do not round-trip clean UTF-8 decode without data loss. | — |
-| `[E_UNDO_STALE]` | Cannot undo: file was modified or deleted externally after the last edit. | — |
-| `[E_UNDO_UNAVAILABLE]` | Cannot persist undo snapshot to CAS store. Disk left unchanged. | Retry edit or use write. |
-| `[E_UNDO_REVERT_FAILED]`| Correlated cross-file cut transaction was interrupted mid-revert. | — |
-| `[E_LARGE_FILE]` | Exceeds admission budget (200,000 lines `SERVED_MAX_LINES`) or anchor address space. | Fact-only (per [ADR-0004](docs/adr/0004-model-tool-boundary-and-error-protocol.md)). |
-| `[E_INTERNAL_INVARIANT]`| Internal MVCC or CAS store invariant failed. | — |
-| `[E_UNKNOWN]` | Unexpected filesystem or runtime exception. | — |
+The dsh host reintroduces a VS Code-style encoding model on top of the UTF-8 core. Read admission is deterministic:
 
-### Applied Warnings (`[W_*]`)
+1. explicit `read({ encoding })` hint;
+2. BOM sniff (UTF-8, UTF-16LE/BE and UTF-32LE/BE BOMs);
+3. strict UTF-8 decode;
+4. the `autoGuessEncoding` gate (off by default);
+5. Top-3 candidate preview on refusal, e.g. `not readable UTF-8 text — top guesses: gbk("你好"); try read({encoding: "<encoding>"}) or enable autoGuessEncoding to decode automatically`.
 
-| Warning Code | Audience | Description |
-| :--- | :--- | :--- |
-| `[W_NEVER_SERVED_SHAPE]` | `[MODEL]` | Replacement line starts with an anchor-shaped token never served in this session. Applied verbatim. |
-| `[W_SERVED_PREFIX_MISMATCH]` | `[MODEL]` | Replacement line starts with a served anchor but content differs. Applied verbatim. |
-| `[W_REVERSED_ANCHORS]` | `[USER]` | Anchors were reversed (`anchor_from` after `anchor_to`). Swapped and applied cleanly. |
-| `[W_UNICODE_LITERAL]` | `[USER]` | Replacement text contains literal `\uDDDD` sequence. Applied verbatim. |
-| `[W_LITERAL_BYPASS]` | `[USER]` | Served-echo check bypassed by literal declaration. |
-| `[W_NOOP]` | `[USER]` | Identical edit submitted a 2nd consecutive time without changing range text. Resend triggers `[E_NOOP_LOOP]`. |
-| `[W_NOOP_INSERT]` | `[MODEL]` | Empty insertion with `before`/`after` writes zero bytes. |
+Text encodings offered to the model are `gbk`, `big5`, `shift_jis`, `euc-kr`, `windows-1251` and `utf16le` (case-insensitive), in addition to UTF-8 and BOM-detected Unicode.
 
----
+A governed read records the file's encoding state (encoding, BOM, line ending, file version). Both the `edit` lane and the built-in `write` lane invert that state on save through a single codec:
 
-## Comparison
+- a GBK file edited through `read` → `edit` stays GBK on disk (byte comparison, not text equality);
+- a UTF-16LE file with a BOM keeps its BOM and its byte order;
+- a UTF-8 BOM file round-trips byte-for-byte.
 
-### Capability Matrix
+When a legacy code page cannot represent the new text, the save degrades to UTF-8 and appends a model-facing warning instead of writing lossy bytes:
 
-| Feature | **pi-better-edit v2** | @oh-my-pi/hashline | Traditional `str_replace` |
-| :--- | :--- | :--- | :--- |
-| **Addressing Model** | 4-char (file, content)-addressed anchors | File tag + line numbers | Verbatim code strings |
-| **Line Identity** | Immutable MVCC `line_id` | Coordinate line numbers | None (text matching) |
-| **Exterior Shift Tolerance** | **Auto-rebases** (0 tokens, 0 retries) | Model must recalculate line numbers | Fails if surrounding context shifts |
-| **Duplicate Line Safety** | **Collision-resolved** unique anchors | Ambiguous position-based indexing | Prone to matching wrong instance |
-| **Concurrent Disk Drift** | **Fail-closed reject-and-serve** | Tag mismatch refusal | Silent overwrite or text-mismatch error |
-| **Batch Support** | **Atomic** up to 32 items with delta shifts | Patch preflight | Single replacement per call |
-| **Undo Persistence** | **Survives restarts** (CAS snapshot pinned) | In-memory / per-process | In-memory / per-process |
-| **Session Isolation** | Session-keyed leases (`served_leases`) | Process-global / unkeyed | Process-global / unkeyed |
-| **Deterministic Battery** | 27 deterministic scenarios in CI (`test/e2e/tool-battery.test.ts`) | — | — |
+> Warning: the file was written as UTF-8 because the recorded gbk encoding cannot represent the edited text. Re-read the file before the next edit.
 
-Detailed edge-case test matrices, recovery behaviors, and benchmark datasets are documented in **[Benchmarks & Comparison Reference](docs/reference/benchmarks.md)**.
+Undo also inverts the recorded state for every member of a correlated cut — but only when a governed read recorded that file's encoding state in the same plugin process. Without a recorded state, undo keeps the core's UTF-8 behavior; on a legacy file that can surface as `[E_UNDO_STALE]` rather than a guessed re-encode.
 
-Read-expansion acceptance measurement is documented in **[Read Expansion Replay](docs/agents/read-expansion-replay.md)**: `pnpm run replay:read-expansion --baseline <dir> --candidate <dir> --json` reports per-language same-file re-read share and served-line waste, then applies the 20% / 200-read gate.
+## Sandbox behavior
 
----
+`edit` and `undo_last_edit` carry the host's optional escalation fields `sandbox_permissions` and `justification` only when a confining filesystem backend is mounted. `dsh/sandbox.ts` mirrors the built-in `@deepseek-ai/dsh-tool-fs` controller: it validates the field pairing, repeats the standing mode without approval, and resolves a strictly wider mode through the host's approval channel before touching the filesystem. A provider `FS_SANDBOX_DENIED` error is mapped to the standard model-facing denial marker plus escalation hint; other errors pass through unchanged.
+
+### Host-side `0xC0000142` workspace-write finding
+
+On this Windows host, the default `workspace-write` pwsh sandbox cannot start `pwsh`: `dsh-pwsh-sandbox` launches it through the Windows ACL restricted-token runner, and the child dies at process start with exit code `3221225794` (`0xC0000142`, `STATUS_DLL_INIT_FAILED`). It reproduces in a headless profile with **no hashline plugin installed**, so the failure belongs to `dsh-tool-pwsh` + `dsh-sandbox-windows-acl`, not to this plugin.
+
+The M3/M4 smoke runs therefore used `DSH_PERMISSION_MODE=danger-full-access`; this is an environment setup requirement, not a plugin behavior. Evidence: `dsh/baseline/m4-behaviour.json` (`sandboxFinding`) and `dsh/baseline/m3.json`.
+
+## Build and verify
+
+| Command | What it does |
+| --- | --- |
+| `pnpm install` | install dependencies |
+| `pnpm run build` | `node scripts/build-dsh.mjs`: bundle `lib/index.js` and emit `lib/types/**` from `tsconfig.dsh.json` |
+| `pnpm run typecheck` | `tsc --noEmit` (full upstream program) and `tsc --noEmit -p tsconfig.dsh.json` (dsh build program) |
+| `pnpm run test:win` | the Windows test suite (`vitest.config.windows.ts`); the primary gate for this branch |
+| `pnpm test` | the default vitest suite |
+| `pnpm run format` | `oxfmt --check .` (use `pnpm run format:fix` to write) |
+| `pnpm run lint` | `oxlint .` + `knip --max-issues 0` |
+| `pnpm run verify` | lint + format + typecheck + Windows coverage |
+
+The build enforces its own packaging contract: host packages stay external, the pi utility package is aliased to `dsh/host-compat.ts` (the bundle must not reference pi), and no bare import outside the allowlist can slip in. See [`dsh/README.md`](dsh/README.md#build-and-packaging).
+
+## Current limitations
+
+- **`ctx.fs` is read-only.** The read path can consume a mounted `ctx.fs` through the `CoreReadIo` port, but the mutation seams — `writeAtomic`, the edit engine and undo — remain local-only. `edit` and `undo_last_edit` fail closed with `E_NOT_FOUND` when the target is reachable only through `ctx.fs`.
+- **`edit`, `undo_last_edit` and `writeAtomic` are local-only.** A remote or sandboxed backend needs target-keyed store state and versioned writes; that is deferred to M6 (see [`dsh/README.md`](dsh/README.md#ctxfs-bridge-m5-read-only)).
+- **Undo preserves a legacy encoding only with recorded state.** The encoding memo lives in the plugin process and is version-gated; a fresh process or a file never governed-read in that process has no state to invert, so undo keeps the core's UTF-8 behavior.
+- **Windows-only.** The branch targets Windows; POSIX-only suites are excluded in `vitest.config.windows.ts`, and that exclusion list must shrink, never grow (see [`dsh/UPSTREAM.md`](dsh/UPSTREAM.md)).
+
+## Repository layout
+
+| Path | Role |
+| --- | --- |
+| `src/` | upstream pi-better-edit core (semantic source; synced from upstream) |
+| `dsh/` | DeepSeek Harness host layer — the only code that differs from upstream; map in [`dsh/README.md`](dsh/README.md) |
+| `dsh/UPSTREAM.md` | upstream sync cursor, policy and Windows adaptation patches |
+| `dsh/baseline/` | milestone measurement baselines (M0–M5) |
+| `scripts/build-dsh.mjs` | dsh bundle builder and packaging guards |
+| `tsconfig.dsh.json` | dsh build typecheck/declaration program |
+
+## Upstream attribution
+
+The hashline engine is [**pi-better-edit**](https://github.com/Rianico/pi-better-edit) by [Rianico](https://github.com/Rianico), used under the MIT license and synced at upstream `673964c` (`v2.16.0`; see [`dsh/UPSTREAM.md`](dsh/UPSTREAM.md)). This repository keeps the upstream history and tree; the `dsh/` adapter is ours, is never merged upstream, and contains only host wiring.
 
 ## License
 
 [MIT](LICENSE)
-
-## Acknowledgments
-
-- [**Can Bölük**](https://stencil.so/blog/the-harness-problem) for seminal insights on *The Harness Problem*.
-- [**@oh-my-pi**](https://github.com/can1357/oh-my-pi) by can1357 for pioneering the hashline patch concept.
-- [**pi-hashline-edit-pro**](https://github.com/YuGiMob/pi-hashline-edit-pro) by YuGiMob for foundational agent extension designs.
