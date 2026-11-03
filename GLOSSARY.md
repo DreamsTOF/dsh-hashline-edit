@@ -1,6 +1,6 @@
 # Hashline Edit
 
-A hash-anchored file-editing extension for the pi-coding-agent: every line of a file carries a stable 4-char hash derived from (canonical path, line content), and replace operations anchor on hashes, failing closed rather than relocating silently.
+A hash-anchored file-editing extension for the pi-coding-agent and DeepSeek Harness (dsh): every line of a file carries a stable 4-char hash derived from (canonical path, line content), and replace operations anchor on hashes, failing closed rather than relocating silently.
 
 ## Language
 
@@ -300,3 +300,27 @@ _Avoid_: store worker, background daemon
 **stdout byte gate**:
 The fail-closed verification barrier in Bash view interception ensuring raw captured command stdout byte-matches the re-read disk slice before replacing tool output with anchored rows ([ADR-0006](docs/adr/0006-ast-guarded-bash-view-interception.md)).
 _Avoid_: parser trust, unverified preview
+
+**served key**:
+The `(sessionKey, file, anchor)` identity a served lease is keyed by. In the dsh host the `sessionKey` is the agent's `exec.agent.id` (a string), so served state is per agent, never per process or per working directory ([`dsh/tools/context.ts`](dsh/tools/context.ts)); the live working directory travels alongside it from the committed `workingDirectory` service, with the session header as the pre-0.2.1 fallback.
+_Avoid_: session id (the raw host id before it becomes the served key), user id
+
+**host layer**:
+The `dsh/**` adapter over the upstream hashline core: tool registration, filesystem and `CoreReadIo` bridging, sandbox escalation, encoding governance, prompt guidance, shell and write integration, and telemetry. It exists only because dsh has different services from pi; `src/**` semantics stay upstream, and an upstream merge never edits `dsh/**` ([`dsh/README.md`](dsh/README.md)).
+_Avoid_: wrapper (it is the host adaptation, not a pass-through), plugin core
+
+**shell view**:
+The dsh pwsh/bash post-execute rewrite that replaces a whitelisted read-only file command's captured stdout with the viewed file's aligned `HASH│content` rows and serves them as leases, so a following edit can use them without a read. Anything the view cannot prove passes through byte-for-byte ([`dsh/shell-view.ts`](dsh/shell-view.ts), [`dsh/shell-hook.ts`](dsh/shell-hook.ts)).
+_Avoid_: bash view (the pi name), terminal preview
+
+**output-to-disk alignment**:
+The `align()` step in `dsh/shell-view.ts` that maps each captured stdout line to a 1-based disk line with a strictly increasing match, using a search tool's own line numbers as hints when present. The view is served only when every output line has exactly one feasible disk position — its earliest and latest feasible positions agree — so a duplicated line can never be leased at the wrong occurrence.
+_Avoid_: fuzzy matching, content diffing
+
+**CoreReadIo**:
+The read-only host IO port in `src/io-port.ts`: `resolve`, `stat`, `readRange`, `readFile` and `access`. The dsh read path consumes it through an optional `coreIo` dependency; `dsh/fs.ts` builds either the local adapter (`createCoreReadIo`) over `FileIO` or the `ctx.fs` adapter (`createCtxFsCoreReadIo`). A backend without `ino`/`ctime` identity skips ADR-0043 stat adoption and falls back to content hashing; mutation seams stay on `node:fs`.
+_Avoid_: fs bridge (it is read-only), file API
+
+**cursor** (shell-view alignment cursor):
+The monotonic position `align()` advances through candidate disk positions while matching stdout lines. The forward pass records each line's earliest feasible position and the backward pass its latest; the view is accepted only when the earliest and latest arrays agree, proving the strictly increasing match is unique (`dsh/shell-view.ts`).
+_Avoid_: cursor position (UI), index
