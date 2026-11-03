@@ -1,0 +1,129 @@
+{
+  "milestone": "M5",
+  "capturedAt": "2026-11-03",
+  "platform": "win32 x64",
+  "node": "26.12.1",
+  "pnpm": "12.0.0",
+  "commit": "10e50a1bcd4bca3803cb92163ae2644fd5e98c0f",
+  "gates": {
+    "typecheck": { "command": "pnpm run typecheck", "status": "pass", "exitCode": 0 },
+    "test": {
+      "command": "pnpm test:win",
+      "status": "pass",
+      "exitCode": 0,
+      "files": { "total": 268, "passed": 264, "failed": 0, "skipped": 4 },
+      "tests": { "total": 2935, "passed": 2905, "failed": 0, "skipped": 30 },
+      "durationMs": 181080
+    },
+    "lint": {
+      "command": "pnpm run lint",
+      "status": "pass",
+      "exitCode": 0,
+      "files": 449,
+      "evidence": "oxlint 0 warnings / 0 errors (97 rules) + knip --max-issues 0"
+    },
+    "format": { "command": "pnpm run format", "status": "pass", "exitCode": 0, "files": 473 },
+    "build": {
+      "command": "pnpm run build",
+      "status": "pass",
+      "exitCode": 0,
+      "artifact": "lib/index.js",
+      "bytes": 515873,
+      "sha256": "2E105F8F22A3F78B1E695CDC806AD2EB808BDF1008080A1872F21552B2571F7E"
+    },
+    "dshLayer": {
+      "command": "pnpm exec vitest run --config vitest.config.windows.ts dsh/",
+      "status": "pass",
+      "files": 20,
+      "tests": 182
+    }
+  },
+  "smoke": {
+    "profile": "scratch-m5",
+    "tarball": {
+      "path": "D:\\dsh-pulgn\\.tmp\\hashline-m5\\pack\\dsh-hashline-edit-0.1.0.tgz",
+      "bytes": 623708,
+      "entries": 232,
+      "install": "dsh plugin --profile scratch-m5 add <tarball>",
+      "installedIsLink": false,
+      "installedLibSha256": "2E105F8F22A3F78B1E695CDC806AD2EB808BDF1008080A1872F21552B2571F7E",
+      "buildSha256": "2E105F8F22A3F78B1E695CDC806AD2EB808BDF1008080A1872F21552B2571F7E"
+    },
+    "environment": {
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "modelOverlay": "magpie / auto/glm-5.3-flash (throwaway --patch overlay; dispatcher rate-limited the previous model)"
+    },
+    "localAnchors": {
+      "file": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\metrics.txt",
+      "content": "alpha line / BETA2 line / gamma line / delta line / epsilon line",
+      "preT22": {
+        "anchors": ["j5xN", "uMiP", "a2IE", "clzh", "fxrj"],
+        "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-m4\\run4_shell_views.jsonl (M4 session, before t22 merged; Get-Content shell view served the same rows)"
+      },
+      "postT22": {
+        "anchors": ["j5xN", "uMiP", "a2IE", "clzh", "fxrj"],
+        "sessionId": "session-1083478d-49af-4290-9bb7-d2bb2dfbc146",
+        "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-m5\\runA_default_read.jsonl"
+      },
+      "match": true
+    },
+    "backendPath": {
+      "composition": "scratch-m5 with virtual-overlay: fs-sandbox disabled, throwaway dsh-fs-virtual-m5 inserted as ctx.fs via a patch insert row; virtual file exists only in the plugin module",
+      "virtualPath": "D:\\dsh-pulgn\\.tmp\\hashline-m5\\virtual\\fixture.txt",
+      "onDiskBefore": false,
+      "onDiskAfterRead": false,
+      "onDiskAfterEdit": false,
+      "read": {
+        "result": "D72b│virtual alpha\\nOMSK│virtual beta\\nZLYO│virtual gamma",
+        "sessionId": "session-a84d108f-e576-4311-b958-47f2cddf1329",
+        "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-m5\\runB_virtual_read_anchors.jsonl"
+      },
+      "servedThenEdit": {
+        "sessionId": "session-f9649396-952f-42a1-b01f-3b4fd49a21cb",
+        "readAnchors": ["D72b", "OMSK", "ZLYO"],
+        "edit": "anchor OMSK -> E_NOT_FOUND refusal",
+        "evidence": "D:\\dsh-pulgn\\.tmp\\hashline-m5\\runB_served_then_edit.jsonl"
+      }
+    },
+    "refusalPath": {
+      "file": "D:\\dsh-pulgn\\.tmp\\hashline-m5\\virtual\\fixture.txt",
+      "error": "Error: [MODEL] [E_NOT_FOUND] File not found: D:\\dsh-pulgn\\.tmp\\hashline-m5\\virtual\\fixture.txt.",
+      "typed": true,
+      "noSilentLocalWrite": true,
+      "evidence": [
+        "D:\\dsh-pulgn\\.tmp\\hashline-m5\\runB_virtual_edit_refusal.jsonl",
+        "D:\\dsh-pulgn\\.tmp\\hashline-m5\\runB_served_then_edit.jsonl"
+      ]
+    },
+    "fallbackParity": {
+      "file": "D:\\dsh-pulgn\\.tmp\\hashline-m5\\backend\\fixture.txt",
+      "ctxFsAnchors": ["MXTN", "p1Zf", "o3D2"],
+      "ctxFsSessionId": "session-848e1ca0-08c6-41cb-8cf6-c1a17dbb92aa",
+      "localFallbackAnchors": ["MXTN", "p1Zf", "o3D2"],
+      "localFallbackSessionId": "session-0abb493b-a38f-4504-bc87-f012c6a9c997",
+      "match": true,
+      "evidence": [
+        "D:\\dsh-pulgn\\.tmp\\hashline-m5\\runC1_backend_via_ctxfs.jsonl",
+        "D:\\dsh-pulgn\\.tmp\\hashline-m5\\runC2_local_fallback.jsonl"
+      ],
+      "localFallbackNote": "With fs-sandbox disabled the host reports 17 pending plugins (the fs service is required for working-directory/tool-fs); the plugin's read still executed through its node:fs fallback and returned the same anchors. The run's final summary step then hit a model quota (502 QUOTA from ZCode), not a tool or composition failure.",
+      "parityCommands": [
+        "dsh --profile scratch-m5 --patch model-overlay.yml --json \"read D:\\dsh-pulgn\\.tmp\\hashline-m5\\backend\\fixture.txt\"",
+        "dsh --profile scratch-m5 --patch local-overlay.yml --json \"read D:\\dsh-pulgn\\.tmp\\hashline-m5\\backend\\fixture.txt\""
+      ]
+    }
+  },
+  "compositionFacts": [
+    "dsh-base mounts @deepseek-ai/dsh-fs-sandbox as ctx.fs (packages/bundle/base/cordis.patch.yml, row id fs-sandbox, line 504); dsh-fs-local is a dependency of that backend, not a separately mounted row.",
+    "Every base-backed profile (headless included) therefore has ctx.fs mounted, so the plugin's read path selects createCtxFsCoreReadIo; the node:fs fallback is only reachable when the fs service is absent, which the shipped headless composition does not support cleanly (17 pending plugins without it).",
+    "No shipped preset mounts a non-local backend, so the backend-only file and its edit refusal were proven with a throwaway read-only virtual fs plugin (D:\\dsh-pulgn\\.tmp\\hashline-m5\\virtual-fs) inserted by a --patch overlay; it delegates every real path to LocalFileSystem and serves only the virtual target from memory.",
+    "The virtual target's absolute display path is absent from disk before and after the smoke, so the anchored read could only have been served by the mounted ctx.fs backend."
+  ],
+  "limits": [
+    "The read bridge covers resolve/stat/readByteRange/readBytes/processPath; file-content detection streams through readRange, but src/file-content/index and dsh read governance still perform bounded whole-file reads (no incremental/normalized streaming yet).",
+    "writeAtomic, edit and undo remain node:fs/local-only; a target only the backend can reach is refused with typed E_NOT_FOUND and is never written locally.",
+    "A ctx.fs target has no ino/ctime identity, so prepareFile has no statKey/statAdoption and content hashing is used; hash-store/snapshot identity remains local-target based (M6 target-keyed work).",
+    "Grammar/read-side caches remain host-local while readTextF is core-side.",
+    "The virtual fs plugin and overlays are throwaway smoke scaffolding under .tmp; they are not part of the package or the shipped composition."
+  ]
+}
