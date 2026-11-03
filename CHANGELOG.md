@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Features
+
+* **edit:** one call may edit several files — an item may name its own `file`, falling back to the call's top-level file. The whole call commits through the correlated transaction skeleton (pre-mirror, undo rows, ordered renames, full rollback, per-file store commits, one response), and `runCutTransaction` now uses the same skeleton. ([ADR-0017](docs/adr/0017-multi-file-edit-item-level-file.md))
+* **dsh:** serve built-in `grep` results as anchored rows: matches are grouped per file, byte-verified against disk, and served through the read seam so a following `edit` needs no `read`; a result over 250 matches or 12,500 inline tokens, or a failed/forged/non-ascending one, passes through untouched with zero leases. ([ADR-0016](docs/adr/0016-grep-view-served-anchored-rows.md))
+* **read:** raise the read-expansion trigger from 24 to 61 lines after the measured refused-read distribution (median 61), and add Java and Vue top-level block boundaries (pinned tree-sitter wasm, lazy fetch with SHA-256 verification); Bash keeps the existing `unbash` parser and malformed Vue SFCs never widen. SQL was evaluated and not adopted. ([ADR-0015](docs/adr/0015-read-expansion-trigger-61-lines.md))
+* **dsh:** read, edit and undo declare `presentCall`/`presentResult`/`output.presentationMeta` for host-local card consumers, and guidance overrides re-resolve through an `(mtime, size)` cache so an edit reaches the model without a restart.
+* **dsh:** a global `tools/execute` metrics observer records every host tool call (including built-in `write`, `pwsh` and `grep`) under its own name, and each event carries its 1-based retry-chain `attempt`; the pre-change baseline is `dsh/metrics/pre-w1-observed-baseline.json`.
+* **dsh:** read and write UTF-8 only — non-UTF-8 files are refused with their path and an ask-the-user instruction, and the multi-encoding governance (encoding bridge, `read({ encoding })`, auto-guess/Top-3 preview, save re-encode, `iconv-lite`) is removed. ([ADR-0014](docs/adr/0014-utf8-only-remove-multi-encoding-governance.md))
+
+### Bug Fixes
+
+* **dsh:** publish `fs/observed` after successful plugin reads, edits, undos, shell views and built-in writes, and dispatch `fs/write-intent` before plugin mutations, so the host's read-before-write guard lets a built-in `write` replace a file this plugin served; both paths are fail-open. ([ADR-0018](docs/adr/0018-host-fs-observed-publication.md))
+* **dsh:** render a range-family rejection's current-row evidence exactly once (headline plus one `Current range (fresh read):` block); a single-line anchor pair is listed once and the distinct-anchor lists de-duplicate.
+
+### Documentation
+
+* **dsh:** record ADR-0014 (UTF-8 only), ADR-0015 (61-line trigger), ADR-0016 (grep view), ADR-0017 (multi-file edit) and ADR-0018 (`fs/observed` publication), and sync `README.md`, `dsh/README.md`, `GLOSSARY.md`, ADR-0003/0008/0009/0012 and the error-and-warning contract with the code.
 ## [0.1.1] - 2026-11-03
 
 ### Fixes
