@@ -434,43 +434,94 @@ describe("dsh read tool — verbatim mode", () => {
   });
 });
 
-describe("dsh read tool — encoding governance", () => {
-  it("detects a UTF-16LE BOM and decodes it without an encoding hint", async () => {
+describe("dsh read tool — UTF-8 only", () => {
+  it("reads a UTF-8 file with and without a BOM, never serving the BOM as text", async () => {
     const dir = await tempDir();
-    await writeFile(join(dir, "utf16.txt"), Buffer.from("\uFEFFalpha\nbeta\n", "utf16le"));
+    await writeFile(join(dir, "plain.txt"), "alpha\nbeta\n", "utf-8");
+    await writeFile(join(dir, "bom.txt"), Buffer.from("\uFEFFalpha\nbeta\n", "utf-8"));
     const { exec } = makeExec(dir);
 
-    const decoded = (await tool.execute({ path: "utf16.txt" }, exec)) as { text: string };
-    expect(anchorRows(decoded.text).map((row) => row.content)).toEqual(["alpha", "beta"]);
+    const plain = (await tool.execute({ path: "plain.txt" }, exec)) as { text: string };
+    const bom = (await tool.execute({ path: "bom.txt" }, exec)) as { text: string };
+    expect(anchorRows(plain.text).map((row) => row.content)).toEqual(["alpha", "beta"]);
+    // WHY: the BOM is stripped at admission, so it is never part of a line's anchor text.
+    expect(anchorRows(bom.text).map((row) => row.content)).toEqual(["alpha", "beta"]);
+    for (const row of anchorRows(bom.text)) expect(row.content.startsWith("\uFEFF")).toBe(false);
   });
 
-  it("refuses a legacy code page without a hint and decodes it when named", async () => {
+  it("refuses GBK bytes with the path and the ask-the-user instruction", async () => {
     const dir = await tempDir();
-    // GBK bytes for "你好\n": not valid UTF-8, so governance refuses without a hint.
+    // GBK bytes for "你好\n": not valid UTF-8, so this host must refuse rather than guess.
     await writeFile(join(dir, "gbk.txt"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));
     const { exec } = makeExec(dir);
 
     await expect(tool.execute({ path: "gbk.txt" }, exec)).rejects.toSatisfy(
       (error: unknown) =>
         codeOf(error) === "E_UNSUPPORTED_FILE" &&
-        String((error as Error).message).includes("top guesses: gbk"),
+        String((error as Error).message).includes("gbk.txt") &&
+        String((error as Error).message).includes("ask the user how to handle this file"),
     );
-
-    const decoded = (await tool.execute({ path: "gbk.txt", encoding: "gbk" }, exec)) as {
-      text: string;
-    };
-    expect(anchorRows(decoded.text).map((row) => row.content)).toEqual(["你好"]);
   });
 
-  it("refuses an unknown encoding with the payload vocabulary", async () => {
+  it("refuses a UTF-16LE file whose bytes are not valid UTF-8", async () => {
     const dir = await tempDir();
-    await writeFile(join(dir, "plain.txt"), "alpha\n", "utf-8");
+    // "é\n" as BOM-less UTF-16LE: E9 00 0A 00 — 0xE9 starts a three-byte UTF-8
+    // sequence, so a strict UTF-8 decode of the file must fail.
+    const utf16 = Buffer.from("é\n", "utf16le");
+    expect(utf16.equals(Buffer.from([0xe9, 0x00, 0x0a, 0x00]))).toBe(true);
+    await writeFile(join(dir, "utf16.txt"), utf16);
     const { exec } = makeExec(dir);
 
-    await expect(tool.execute({ path: "plain.txt", encoding: "klingon" }, exec)).rejects.toSatisfy(
+    await expect(tool.execute({ path: "utf16.txt" }, exec)).rejects.toSatisfy(
       (error: unknown) =>
-        codeOf(error) === "E_BAD_PAYLOAD" &&
-        String((error as Error).message).includes("Unknown encoding: klingon"),
+        codeOf(error) === "E_UNSUPPORTED_FILE" &&
+        String((error as Error).message).includes("utf16.txt") &&
+        String((error as Error).message).includes("ask the user how to handle this file"),
+    );
+  });
+
+  it("refuses latin-1 bytes that are not valid UTF-8", async () => {
+    const dir = await tempDir();
+    // "café\n" as latin-1: the 0xE9 byte alone is an incomplete UTF-8 sequence.
+    await writeFile(join(dir, "latin1.txt"), Buffer.from("café\n", "latin1"));
+    const { exec } = makeExec(dir);
+
+    await expect(tool.execute({ path: "latin1.txt" }, exec)).rejects.toSatisfy(
+      (error: unknown) =>
+        codeOf(error) === "E_UNSUPPORTED_FILE" &&
+        String((error as Error).message).includes("latin1.txt"),
+    );
+  });
+
+  it("names a BOM-carrying UTF-16LE file by its encoding, not as an unknown binary", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "bom16.txt"), Buffer.from("\uFEFFalpha\nbeta\n", "utf16le"));
+    const { exec } = makeExec(dir);
+
+    await expect(tool.execute({ path: "bom16.txt" }, exec)).rejects.toSatisfy(
+      (error: unknown) =>
+        codeOf(error) === "E_UNSUPPORTED_FILE" &&
+        String((error as Error).message).includes("UTF-16LE encoded text"),
+    );
+  });
+
+  it("keeps a UTF-8 BOM byte-for-byte through read -> edit", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "bom.txt"), Buffer.from("\uFEFFalpha\nbeta\n", "utf-8"));
+    const { exec } = makeExec(dir);
+
+    const served = (await tool.execute({ path: "bom.txt" }, exec)) as { text: string };
+    const rows = anchorRows(served.text);
+    expect(rows.map((row) => row.content)).toEqual(["alpha", "beta"]);
+    await editTool.execute(
+      {
+        file: "bom.txt",
+        edits: [{ anchor_from: rows[1]!.hash, anchor_to: rows[1]!.hash, text: "BETA" }],
+      },
+      exec,
+    );
+    expect(await fsReadFile(join(dir, "bom.txt"))).toEqual(
+      Buffer.from("\uFEFFalpha\nBETA\n", "utf-8"),
     );
   });
 });

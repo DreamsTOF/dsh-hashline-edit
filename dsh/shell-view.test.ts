@@ -29,7 +29,7 @@ import { loadHashStore, shutdownHashStore } from "../src/hash-store.js";
 import { loadLeases } from "../src/served-session/index.js";
 import { resolveTarget } from "../src/fs-write.js";
 
-/** Hard-coded GBK bytes for `GBK_TEXT` (mirrors dsh/encoding.test.ts). */
+/** Hard-coded GBK bytes for `GBK_TEXT`, so the UTF-8-only passthrough needs no codec. */
 const GBK_TEXT = "你好，世界\n第二行\n";
 const GBK_BYTES = new Uint8Array([
   0xc4, 0xe3, 0xba, 0xc3, 0xa3, 0xac, 0xca, 0xc0, 0xbd, 0xe7, 0x0a, 0xb5, 0xda, 0xb6, 0xfe, 0xd0,
@@ -282,13 +282,15 @@ describe("dsh shell view — plan", () => {
     expect(rowTexts(result?.rows ?? [])).toEqual(["alpha", "beta"]);
   });
 
-  it("decodes a GBK file through autoGuess and aligns it", async () => {
+  it("passes a GBK file through: the disk read is UTF-8 only", async () => {
     const dir = await tempDir();
     await writeFile(join(dir, "gbk.txt"), GBK_BYTES);
 
-    const result = await runPlan("Get-Content gbk.txt", GBK_TEXT.trimEnd().split("\n"), dir);
-    expect(result?.lineNumbers).toEqual([1, 2]);
-    expect(rowTexts(result?.rows ?? [])).toEqual(["你好，世界", "第二行"]);
+    // WHY: the shell view decodes the file on disk to align line numbers; a
+    // WHY: non-UTF-8 file fails that read, so the raw shell output stands.
+    expect(
+      await runPlan("Get-Content gbk.txt", GBK_TEXT.trimEnd().split("\n"), dir),
+    ).toBeUndefined();
   });
 
   it("passes an unknown pipe or redirection through", async () => {

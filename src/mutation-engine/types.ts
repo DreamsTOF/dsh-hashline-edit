@@ -21,17 +21,19 @@ export interface PipelineOptions {
   noPersist?: boolean;
   sessionKey?: string;
   /**
-   * TEST-ONLY fault-injection seam (ticket-04b §3): invoked inside a foreign-source cut transaction
-   * AFTER the target insert is durably committed and BEFORE the source retirement rename. A
-   * throw here lands inside the two-rename window, which is exactly the half-applied state the
-   * intent record and next-run repair must resolve.
+   * TEST-ONLY fault-injection seam (ticket-04b §3): invoked inside a correlated write transaction
+   * AFTER the first file's rename is durably committed and BEFORE the next file's rename. A throw
+   * here lands inside the rename window — the cut path's target-then-sources order, or a multi-file
+   * edit's plan order — which is exactly the half-applied state the intent record and next-run
+   * repair must resolve.
    */
   onCutBetweenWrites?: (committedAbsolutePath: string) => void | Promise<void>;
   /**
-   * TEST-ONLY observation seam (ticket-04b remediation-2 R2): invoked inside a foreign-source cut
-   * transaction BEFORE the first rename, while no byte of the transaction has landed. The rule
-   * under test is write-AHEAD: the intent record must already be durable at the moment of the
-   * first mutation — an existence check taken inside the window cannot show that.
+   * TEST-ONLY observation seam (ticket-04b remediation-2 R2): invoked inside a correlated write
+   * transaction (a foreign-source cut, or a multi-file edit) BEFORE the first rename, while no byte
+   * of the transaction has landed. The rule under test is write-AHEAD: the intent record must
+   * already be durable at the moment of the first mutation — an existence check taken inside the
+   * window cannot show that.
    */
   onBeforeFirstCutWrite?: () => void | Promise<void>;
 }

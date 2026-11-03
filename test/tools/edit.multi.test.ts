@@ -2,9 +2,17 @@ import { describe, expect, it } from "vitest";
 import { Compile } from "typebox/compile";
 import { readFile, writeFile } from "fs/promises";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { join } from "path";
 import { editToolSchema } from "../../src/edit";
+import { createEditTool } from "../../src/edit-tool.js";
 import { prepareEditArguments } from "../../src/edit-normalize";
-import { withTempFile, setupIntegrationTest, getText, extractHash } from "../support/fixtures";
+import {
+  withTempDir,
+  withTempFile,
+  setupIntegrationTest,
+  getText,
+  extractHash,
+} from "../support/fixtures";
 
 /** The atomicity trailer every item rejection of a multi-item call must carry (spec §3.2.3). */
 const ATOMICITY_TRAILER =
@@ -222,6 +230,183 @@ describe("edit multi-item tool", () => {
     });
   });
 
+  it("edits two files in one call and reports one unified response", async () => {
+    await withTempDir("edit-multifile-", async (dir) => {
+      const first = join(dir, "a.txt");
+      const second = join(dir, "b.txt");
+      await writeFile(first, "alpha\nbeta\n", "utf-8");
+      await writeFile(second, "gamma\ndelta\n", "utf-8");
+      const { ctx, readTool, editTool } = setupIntegrationTest(dir);
+      const aHashes = await lineHashes("alpha\nbeta\n", first);
+      const bHashes = await lineHashes("gamma\ndelta\n", second);
+      await doRead(ctx, readTool, "a.txt");
+      await readTool.execute("r2", { file: "b.txt" }, undefined, undefined, ctx);
+
+      const result = await editTool.execute(
+        "e1",
+        {
+          file: "a.txt",
+          edits: [
+            { anchor_from: aHashes[1]!, anchor_to: aHashes[1]!, text: "BETA" },
+            { file: "b.txt", anchor_from: bHashes[0]!, anchor_to: bHashes[0]!, text: "GAMMA" },
+          ],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+
+      expect(getText(result)).toContain("Successfully edited 2 file(s)");
+      expect(getText(result)).toContain("2 of 2 edit(s) applied");
+      expect(await readFile(first, "utf-8")).toBe("alpha\nBETA\n");
+      expect(await readFile(second, "utf-8")).toBe("GAMMA\ndelta\n");
+      // ONE response whose sections cover BOTH files.
+      expect(result.details.diff).toContain("--- a.txt ---");
+      expect(result.details.diff).toContain("--- b.txt ---");
+      expect(result.details.servedByPath?.map((entry: { path: string }) => entry.path)).toEqual([
+        "a.txt",
+        "b.txt",
+      ]);
+    });
+  });
+
+  it("previews every file a multi-file call would rewrite", async () => {
+    await withTempDir("edit-multifile-preview-", async (dir) => {
+      const first = join(dir, "a.txt");
+      const second = join(dir, "b.txt");
+      await writeFile(first, "alpha\nbeta\n", "utf-8");
+      await writeFile(second, "gamma\ndelta\n", "utf-8");
+      const { ctx, readTool } = setupIntegrationTest(dir);
+      const aHashes = await lineHashes("alpha\nbeta\n", first);
+      const bHashes = await lineHashes("gamma\ndelta\n", second);
+      await doRead(ctx, readTool, "a.txt");
+      await readTool.execute("r2", { file: "b.txt" }, undefined, undefined, ctx);
+
+      const tool = createEditTool();
+      const preview = await tool.preview(
+        {
+          file: "b.txt",
+          edits: [
+            // WHY: the primary file's item is a noop and the OTHER file changes — the call is still a
+            // WHY: change, so the preview shows it instead of "no changes made".
+            { anchor_from: bHashes[1]!, anchor_to: bHashes[1]!, text: "delta" },
+            { file: "a.txt", anchor_from: aHashes[0]!, anchor_to: aHashes[0]!, text: "ALPHA" },
+          ],
+        },
+        dir,
+        ctx,
+      );
+      expect("diff" in preview).toBe(true);
+      if ("diff" in preview) {
+        expect(preview.diff).toContain("--- a.txt ---");
+        expect(preview.diff).toContain("ALPHA");
+      }
+      // A preview writes nothing.
+      expect(await readFile(first, "utf-8")).toBe("alpha\nbeta\n");
+      expect(await readFile(second, "utf-8")).toBe("gamma\ndelta\n");
+    });
+  });
+
+  it("writes NOTHING when one file's anchor no longer resolves", async () => {
+    await withTempDir("edit-multifile-stale-", async (dir) => {
+      const first = join(dir, "a.txt");
+      const second = join(dir, "b.txt");
+      await writeFile(first, "alpha\nbeta\n", "utf-8");
+      await writeFile(second, "gamma\ndelta\nepsilon\n", "utf-8");
+      const { ctx, readTool, editTool } = setupIntegrationTest(dir);
+      const aHashes = await lineHashes("alpha\nbeta\n", first);
+      const bHashes = await lineHashes("gamma\ndelta\nepsilon\n", second);
+      await doRead(ctx, readTool, "a.txt");
+      await readTool.execute("r2", { file: "b.txt" }, undefined, undefined, ctx);
+      // b.txt moves under the served anchors; a.txt stays valid.
+      await writeFile(second, "gamma\ndelta\nEPSILON\n", "utf-8");
+
+      const rejection = (await editTool
+        .execute(
+          "e1",
+          {
+            file: "a.txt",
+            edits: [
+              { anchor_from: aHashes[1]!, anchor_to: aHashes[1]!, text: "BETA" },
+              { file: "b.txt", anchor_from: bHashes[0]!, anchor_to: bHashes[0]!, text: "GAMMA" },
+              { file: "b.txt", anchor_from: bHashes[2]!, anchor_to: bHashes[2]!, text: "EPSILON" },
+            ],
+          },
+          undefined,
+          undefined,
+          ctx,
+        )
+        .catch((error: unknown) => error)) as Error;
+
+      expect(rejection.message).toContain("[E_TARGET_LOST]");
+      // WHY: the item number is the CALLER's (the third item), not the per-file plan's second.
+      expect(rejection.message).toContain("edit[2] (b.txt) failed");
+      expect(rejection.message).toContain(ATOMICITY_TRAILER);
+      expect(await readFile(first, "utf-8")).toBe("alpha\nbeta\n");
+      expect(await readFile(second, "utf-8")).toBe("gamma\ndelta\nEPSILON\n");
+    });
+  });
+
+  it("restores every file of a multi-file call through one undo", async () => {
+    await withTempDir("edit-multifile-undo-", async (dir) => {
+      const first = join(dir, "a.txt");
+      const second = join(dir, "b.txt");
+      await writeFile(first, "alpha\nbeta\n", "utf-8");
+      await writeFile(second, "gamma\ndelta\n", "utf-8");
+      const { ctx, readTool, editTool, getTool } = setupIntegrationTest(dir);
+      const undoTool = getTool("undo_last_edit");
+      const aHashes = await lineHashes("alpha\nbeta\n", first);
+      const bHashes = await lineHashes("gamma\ndelta\n", second);
+      await doRead(ctx, readTool, "a.txt");
+      await readTool.execute("r2", { file: "b.txt" }, undefined, undefined, ctx);
+
+      await editTool.execute(
+        "e1",
+        {
+          file: "a.txt",
+          edits: [
+            { anchor_from: aHashes[0]!, anchor_to: aHashes[0]!, text: "ALPHA" },
+            { file: "b.txt", anchor_from: bHashes[0]!, anchor_to: bHashes[0]!, text: "GAMMA" },
+          ],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(await readFile(first, "utf-8")).toBe("ALPHA\nbeta\n");
+      expect(await readFile(second, "utf-8")).toBe("GAMMA\ndelta\n");
+
+      // ONE undo reverts BOTH files: the undo rows carry the transaction's correlation.
+      const undone = await undoTool.execute("u1", { path: "a.txt" }, undefined, undefined, ctx);
+      expect(undone.isError).toBeFalsy();
+      expect(await readFile(first, "utf-8")).toBe("alpha\nbeta\n");
+      expect(await readFile(second, "utf-8")).toBe("gamma\ndelta\n");
+    });
+  });
+
+  it("treats an item file repeating the call's file as the single-file case", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\n", async ({ cwd, path }) => {
+      const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
+      const hashes = await lineHashes("aaa\nbbb\n", path);
+      await doRead(ctx, readTool, "sample.ts");
+
+      const result = await editTool.execute(
+        "e1",
+        {
+          file: "sample.ts",
+          edits: [
+            { file: "sample.ts", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+          ],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(getText(result)).toContain("Successfully edited 1 file(s)");
+      expect(await readFile(path, "utf-8")).toBe("AAA\nbbb\n");
+    });
+  });
+
   it("rejects malformed envelopes with [E_BAD_PAYLOAD] without touching files", async () => {
     await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd, path }) => {
       const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
@@ -246,7 +431,9 @@ describe("edit multi-item tool", () => {
           file: "sample.ts",
           edits: [
             {
-              file: "sample.ts",
+              // WHY: the illegal-key exemplar is `op` (the wire has no verbs, ADR-0007 line 26);
+              // WHY: `file` is a legal item slot now, so it cannot play that role any more.
+              op: "insert",
               anchor_from: hashes[0]!,
               anchor_to: hashes[0]!,
               text: "AAA",
@@ -262,7 +449,7 @@ describe("edit multi-item tool", () => {
             file: "sample.ts",
             edits: [
               {
-                file: "sample.ts",
+                op: "insert",
                 anchor_from: hashes[0]!,
                 anchor_to: hashes[0]!,
                 text: "AAA",
@@ -642,6 +829,43 @@ describe("prepareEditArguments normalization", () => {
       edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
     };
     expect(prepareEditArguments(args)).toEqual(args);
+  });
+
+  it("accepts an item-level file and still gates the item key set", () => {
+    const validator = Compile(editToolSchema);
+    const twoFiles = {
+      file: "a.ts",
+      edits: [{ file: "b.ts", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+    };
+    expect(validator.Check(twoFiles)).toBe(true);
+    expect(prepareEditArguments(twoFiles)).toEqual(twoFiles);
+
+    // An explicit null reads as absent (the ticket-67 folding rule), so the item falls back to the
+    // call's own `file` and the folded item carries no `file` key at all.
+    const explicitNull = {
+      file: "a.ts",
+      edits: [{ file: null, anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+    };
+    expect(validator.Check(explicitNull)).toBe(true);
+    expect(prepareEditArguments(explicitNull)).toEqual({
+      file: "a.ts",
+      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+    });
+
+    // The key-set gate is EQUALITY, not superset: `file` is a legal slot, an unknown key is not, and
+    // an empty item file is refused at its own field.
+    expect(() =>
+      prepareEditArguments({
+        file: "a.ts",
+        edits: [{ op: "x", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+      }),
+    ).toThrow(/\[E_BAD_PAYLOAD\]/);
+    expect(() =>
+      prepareEditArguments({
+        file: "a.ts",
+        edits: [{ file: "", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+      }),
+    ).toThrow(/\[E_BAD_PAYLOAD\]/);
   });
 
   it("rejects a null file fail-closed", () => {

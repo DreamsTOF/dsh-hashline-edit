@@ -15,7 +15,7 @@
  * @module dsh-hashline-edit/tools/edit
  */
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
+import type { FileDiff, ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { EDITS_MAX_ITEMS } from "../../src/constants.js";
 import { DomainError } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
@@ -35,14 +35,13 @@ import {
   warningsOf,
 } from "../metrics/instrument.js";
 import {
-  captureEncodingBridges,
-  finishEncodingBridges,
-  restoreEncodingBridges,
-  type EncodingBridge,
-} from "../encoding-bridge.js";
-import { resolveToolContext, upstreamContext } from "./context.js";
+  announcePluginWrites,
+  publishPluginWrites,
+  resolveToolContext,
+  upstreamContext,
+} from "./context.js";
 import { toDshToolError } from "./errors.js";
-import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
+import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `edit`. */
 export const EDIT_TOOL_NAME = "edit";
@@ -72,6 +71,16 @@ const EDIT_PARAMETERS = {
       type: "object",
       additionalProperties: true,
       properties: {
+        file: {
+          oneOf: [
+            {
+              type: "string",
+              description:
+                'File THIS item edits; omit it (or null) to edit the call\'s "file". A served file may be named so one call crosses files',
+            },
+            { type: "null" },
+          ],
+        },
         anchor_from: {
           type: "string",
           required: true,
@@ -157,32 +166,32 @@ const EDIT_PARAMETERS = {
 } as const;
 
 /**
- * The foreign-cut source files a correlated edit also writes. The admitted request
- * is the normalized form, so the reference lives under `payload`; the wire shape
- * is tolerated for callers that pass the payload through admission unchanged.
+ * Every file one edit call writes, in write order with the call's own `file` first. t14 lets an
+ * item name its own `file`, so one call may cross files; every such file is a write this call
+ * owns. The admitted request is the normalized form, so a reference lives under `payload`; the
+ * wire shape is tolerated for callers that pass the payload through admission unchanged.
+ * Duplicates collapse: an item naming the call's file, or a cut whose source is already a member,
+ * must not be announced or published twice.
  */
-function foreignCutMemberFiles(admitted: Record<string, unknown>): string[] {
-  const edits = admitted.edits;
-  if (!Array.isArray(edits)) return [];
+function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
   const files: string[] = [];
+  const add = (file: unknown): void => {
+    if (typeof file === "string" && file !== "" && !files.includes(file)) files.push(file);
+  };
+  add(admitted.file);
+  const edits = admitted.edits;
+  if (!Array.isArray(edits)) return files;
   for (const edit of edits) {
     const item = edit as {
+      file?: unknown;
       payload?: { kind?: unknown; mode?: unknown; span?: { file?: unknown } };
       text_ref?: { file?: unknown; mode?: unknown };
     };
+    add(item.file);
     const payload = item.payload;
-    if (
-      payload?.kind === "reference" &&
-      payload.mode === "cut" &&
-      typeof payload.span?.file === "string"
-    ) {
-      files.push(payload.span.file);
-      continue;
-    }
+    if (payload?.kind === "reference" && payload.mode === "cut") add(payload.span?.file);
     const ref = item.text_ref;
-    if (ref !== undefined && ref.mode === "cut" && typeof ref.file === "string") {
-      files.push(ref.file);
-    }
+    if (ref !== undefined && ref.mode === "cut") add(ref.file);
   }
   return files;
 }
@@ -200,42 +209,63 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
     name: EDIT_TOOL_NAME,
     description: EDIT_DESCRIPTION,
     parameters: { ...EDIT_PARAMETERS, ...sandboxFields },
-    output: TOOL_RESULT_OUTPUT,
+    output: HASHLINE_RESULT_OUTPUT,
+    // WHY: the pending card shows the call's INTENT, the only thing a call-time presenter can know:
+    // WHY: each literal item's replacement text, with `oldText: null` because an anchored span's
+    // WHY: prior content is not available until the engine resolves it — the same null the preset's
+    // WHY: own overwrite card declares, and for the same reason.
+    presentCall(args) {
+      const file = pathOf(args) ?? "";
+      const diffs = intendedDiffs(args, file);
+      if (diffs.length === 0) {
+        return {
+          card: "generic",
+          title: `Edit ${file}`,
+          kind: "edit",
+          locations: [{ path: file }],
+        };
+      }
+      return {
+        card: "diff",
+        title: `Edit ${file}`,
+        diffs,
+        locations: [...new Set(diffs.map((diff) => diff.path))].map((path) => ({ path })),
+      };
+    },
+    // WHY: a failed or no-op call keeps the generic path; an applied one becomes the card its
+    // WHY: persisted hunks describe, so the completed state never falls back to raw text.
+    presentResult(args, result) {
+      return diffResultView(`Edit ${pathOf(args) ?? ""}`, result);
+    },
     async execute(args, exec) {
       const metrics = deps.metrics;
       const elapsed = metrics === undefined ? undefined : stopwatch();
       let decision: SandboxDecision | undefined;
-      let bridges: EncodingBridge[] = [];
       try {
-        // WHY: resolve the per-call sandbox posture before touching the filesystem. M1 has no ctx.fs
-        // WHY: bridge, so the policy only gates escalation approval today (see dsh/README.md).
+        // WHY: resolve the per-call sandbox posture before touching the filesystem. The controller
+        // WHY: takes only the escalation arguments — no path list — and resolves the standing policy
+        // WHY: for the session, so one call has ONE posture; per-file guarding is the observation
+        // WHY: channel's job (announce/publish below), not a per-file sandbox decision.
         decision = await deps.sandbox.resolve(EDIT_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const admitted = admit(args);
         const toolCtx = resolveToolContext(exec);
-        // WHY: edit/undo stay local-only; a target the local io cannot reach must
-        // WHY: fail closed instead of falling through to a local path mismatch.
+        // WHY: one absolute path keys the local-only check, the observation
+        // WHY: channel and the core's own resolution, so it is derived once.
+        const absolutePath = toCwd(admitted.file as string, toolCtx.cwd);
         if (deps.coreIo !== undefined) {
-          const local = await deps.io.stat(
-            toCwd(admitted.file as string, toolCtx.cwd),
-            toolCtx.signal,
-          );
+          const local = await deps.io.stat(absolutePath, toolCtx.signal);
           if (local === undefined) {
             throw new DomainError("E_NOT_FOUND", { path: admitted.file as string });
           }
         }
-        // WHY: a foreign cut writes its source member too, so every member with a
-        // WHY: recorded legacy/UTF-16 state must be staged before the core reads it.
-        bridges = await captureEncodingBridges(
-          deps.io,
-          [admitted.file as string, ...foreignCutMemberFiles(admitted)],
-          toolCtx.cwd,
-          toolCtx.signal,
-          "edit",
-        );
+        // WHY: the same member list feeds the intent announcement and the post-write
+        // WHY: observation, so it is built once.
+        const members = writtenMemberFiles(admitted);
+        await announcePluginWrites(deps, members, toolCtx, exec);
         const result = await tool.execute(admitted, toolCtx.signal, upstreamContext(toolCtx));
         const canonical = toCanonicalValue(result);
-        const warnings = await finishEncodingBridges(deps.io, bridges, "edit");
-        for (const warning of warnings) canonical.content.push({ type: "text", text: warning });
+        // WHY: the published version must be the one the core's write left behind.
+        await publishPluginWrites(deps, members, toolCtx, exec);
         metrics?.record({
           tool: "edit",
           ok: true,
@@ -251,7 +281,6 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         });
         return canonical;
       } catch (error) {
-        await restoreEncodingBridges(deps.io, bridges, "edit");
         // WHY: the pi registration re-attributes a routed E_BAD_PAYLOAD to this tool at its own
         // WHY: boundary; dsh mirrors that so an engine-emitted payload refusal names the call the
         // WHY: model must repair instead of the neutral clause. Other codes pass through unchanged.
@@ -273,6 +302,30 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
       }
     },
   });
+}
+
+/**
+ * The literal replacements one call intends, as call-time diff hunks: one per item that carries
+ * `text`, stamped with the file that item edits. Items without a literal — a `text_ref` copy or a
+ * deletion — carry no before/after text at this seam and are left out rather than guessed.
+ * @param args - the call's validated arguments.
+ * @param file - the call's own file, the fallback target for an item that names none.
+ * @returns the intended hunks, in item order; empty when no item carries literal text.
+ */
+function intendedDiffs(args: unknown, file: string): FileDiff[] {
+  const edits = (args as { edits?: unknown } | undefined)?.edits;
+  if (!Array.isArray(edits)) return [];
+  const diffs: FileDiff[] = [];
+  for (const item of edits) {
+    const record = item as { text?: unknown; file?: unknown } | undefined;
+    if (typeof record?.text !== "string") continue;
+    diffs.push({
+      path: typeof record.file === "string" ? record.file : file,
+      oldText: null,
+      newText: record.text,
+    });
+  }
+  return diffs;
 }
 
 /**

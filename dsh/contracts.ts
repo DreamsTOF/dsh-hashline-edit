@@ -55,10 +55,11 @@ export interface FileStat {
  *
  * Paths crossing this interface are absolute and already validated by
  * `dsh/fs.ts`: implementations may assume no null byte and no relative path.
- * Reads return raw bytes so the platform lane owns BOM sniffing and encoding
- * governance without a second decode step; callers that want text decode the
- * bytes through `src/file-content/loader.ts`'s `decodeNormText` (which is
- * node:fs-bound today and therefore takes a path, not this interface).
+ * Reads return raw bytes so a byte-level refusal stays possible without a second
+ * decode step; callers that want text decode the bytes through
+ * `src/file-content/detection.ts`'s `decodeUtf8Strict` (the host's one admission:
+ * strict UTF-8, BOM stripped) or, for the anchor pipeline, through `decodeNormText`
+ * (which is node:fs-bound today and therefore takes a path, not this interface).
  */
 export interface FileIO {
   /** Read a whole regular file as raw bytes. */
@@ -122,6 +123,56 @@ export interface SandboxController {
   mapError(error: unknown, decision: SandboxDecision): unknown;
 }
 
+/**
+ * The host observation channel one agent install publishes through.
+ *
+ * The host's observation policy fills its per-session state exclusively from
+ * `fs/observed`, and that state is what lets a built-in `write` replace an
+ * existing file. Shadowed `read`/`edit` calls never touch the provider's own
+ * write path, so without this channel a file this plugin served stays
+ * "unobserved" and the built-in overwrite is refused forever.
+ *
+ * A mounted `ctx.fs` supplies the channel. Without one (`dsh/fs.ts`'s local
+ * `node:fs` fallback, and every test double that drives the tools directly)
+ * there is no channel at all: `FsTarget` and `FsVersion` are provider-owned
+ * values a consumer must never manufacture, so a local-only composition
+ * publishes nothing instead of publishing a fabricated identity.
+ */
+export interface FsObservationChannel {
+  /**
+   * Publish what a successful call observed or produced for one file.
+   *
+   * Reuses the version an in-flight `stat` already reported unless
+   * {@link FsObserveOptions.fresh} is set, which re-stats; a write must pass
+   * `fresh` because the pre-write version is stale by then. A target the
+   * provider confirms missing is published as `{ kind: "absent" }`.
+   *
+   * Never throws and never fails the tool call: a provider round-trip or
+   * listener failure is reported through the channel's diagnostic sink.
+   * At most one observation per call and file is published.
+   */
+  publish(absolutePath: string, exec?: object, options?: FsObserveOptions): Promise<void>;
+  /**
+   * Dispatch `fs/write-intent` for a file this plugin is about to write, so
+   * host listeners still see the change this plugin is making.
+   *
+   * The returned intent is deliberately not enforced: this plugin's mutations
+   * go straight to `node:fs`, so the provider's guarded-write semantics (which
+   * is where an intent is applied) do not run for them. A listener failure is
+   * reported and the write proceeds — this dispatch is bookkeeping, not a
+   * guard this plugin owns.
+   */
+  announceWrite(absolutePath: string, exec?: object, signal?: AbortSignal): Promise<void>;
+}
+
+/** Knobs for one {@link FsObservationChannel.publish} call. */
+export interface FsObserveOptions {
+  /** Re-stat through the provider instead of reusing the version this call already saw. */
+  readonly fresh?: boolean | undefined;
+  /** Caller cancellation, forwarded into the provider round-trip. */
+  readonly signal?: AbortSignal | undefined;
+}
+
 /** Host services one tool factory receives at agent-install time. */
 export interface ToolDependencies {
   /** Local filesystem seam; M1 is `dsh/fs.ts`'s node:fs implementation. */
@@ -130,6 +181,11 @@ export interface ToolDependencies {
   readonly sandbox: SandboxController;
   /** Read-only IO bridge; absent keeps the legacy node:fs read path. */
   readonly coreIo?: CoreReadIo;
+  /**
+   * Host observation channel; absent without a mounted `ctx.fs`, where a
+   * provider-owned target and version cannot be manufactured.
+   */
+  readonly observations?: FsObservationChannel;
   /** Optional telemetry recorder; undefined keeps the tool path emission-free. */
   readonly metrics?: ToolMetrics;
 }

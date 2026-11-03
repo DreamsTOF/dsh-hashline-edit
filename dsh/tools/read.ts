@@ -17,11 +17,14 @@
  * - `around_anchor` windows are admitted and resolved against this session's
  *   active lineage, for both modes (spec §4.3 carries no mode qualifier); only
  *   a served read leases the rows it renders.
- * - Read expansion mirrors `src/read.ts`: the host entry injects the composed
- *   provider (`createDefaultReadSpanProvider`), the `read.expansion` mode and
- *   every attempt's audit record come from the core seams, and a missing
- *   provider or unavailable grammar degrades to the exact requested window —
- *   expansion never fails a read.
+ * - Read expansion mirrors `src/read.ts` — every attempt's audit record comes from
+ *   the core seams, and a missing provider or unavailable grammar degrades to the
+ *   exact requested window: expansion never fails a read.
+ * - `encoding` — the word, and the parameter itself, is gone. This host reads and
+ *   writes UTF-8 only: a target whose bytes are not valid UTF-8 is refused with
+ *   `E_UNSUPPORTED_FILE` naming the path and telling the model to ask the user how
+ *   to handle the file. The bytes still round-trip verbatim — only admission is
+ *   narrowed.
  * - ADR-0043 stat-identity adoption mirrors the core: on the default decode path
  *   the loader's stat identity (ino/size/mtime/ctime) is passed through, so an
  *   unchanged file adopts its committed snapshot and reuses its anchors; a moved
@@ -42,16 +45,8 @@ import {
   warningCodeOf,
 } from "../metrics/instrument.js";
 import {
-  DEFAULT_ENCODING_CONFIG,
-  decodeForOpen,
-  recordEncodingState,
-  stateFromDecode,
-  versionOfStat,
-  type DecodeResult,
-  type EncodingConfig,
-} from "../encoding.js";
-import {
   decodeNormText,
+  decodeUtf8Strict,
   fileSnap,
   loadFileKindAndText,
   prepareFile,
@@ -117,20 +112,32 @@ const READ_DESCRIPTION =
   "anchor before each line is the line identity an `edit` call must use, and every row shown is " +
   "recorded as served for this session. `verbatim` mode returns the same page as plain text with " +
   "no anchors, so nothing is served. Supports a single offset/limit page, several line windows " +
-  "(offset/limit or around_anchor ± radius), and an explicit text encoding for files that are not " +
-  "UTF-8. A small requested window may widen to its enclosing function, method or section; a " +
-  "`[widened …]` note names the block that was served.";
-
-/** The non-UTF-8 names the model-facing schema advertises. */
-const ADVERTISED_ENCODINGS = "gbk, big5, shift_jis, euc-kr, windows-1251, utf16le";
-
+  "(offset/limit or around_anchor ± radius). UTF-8 only: a file whose bytes are not valid UTF-8 " +
+  "is refused instead of decoded. A small requested window may widen to its enclosing function, " +
+  "method or section; a `[widened …]` note names the block that was served.";
 /** The render modes admission accepts; `served` is the default. */
 const RENDER_MODES = ["served", "verbatim"] as const;
 
-/** The `{ text, warning? }` value the tool returns; `warning` is a separate second block. */
+/**
+ * The structured read projection a UI card renders: the exact lines of the page, each with its own
+ * file line number, plus the file's total so the card can show "showing N of M".
+ *
+ * WHY the tool carries it in its value: a card that re-derived line numbers from the served page
+ * would have to guess them across omitted ranges, and the built-in `read` has the same data in its
+ * own canonical value for the same reason. `text` stays the model-facing page, unchanged.
+ */
+type ReadPresentation = {
+  readonly path: string;
+  readonly offset: number;
+  readonly lines: Array<{ readonly number: number; readonly text: string }>;
+  readonly totalLines: number;
+};
+
+/** The `{ text, warning?, presentation? }` value the tool returns; `warning` is a separate second block. */
 interface ReadResult {
   text: string;
   warning?: string;
+  presentation?: ReadPresentation;
 }
 
 /** Optional host wiring for the read tool, mirroring `regRead`'s provider option. */
@@ -164,116 +171,54 @@ export function createDefaultReadSpanProvider(io?: CoreReadIo): SpanProvider {
 }
 
 /**
- * Decode the file's raw bytes through the host encoding governance (explicit hint
- * → BOM sniff → strict UTF-8 → autoGuess gate → Top-3). WHY through `deps.io`:
- * byte-level encoding is a host concern and the `FileIO` seam is where a dsh
- * deployment's bytes live; the decoded text is handed back to the core as a
- * preloaded file so admission and anchor derivation still run on the core's
- * normalized text.
- */
-function decodeGoverned(
-  bytes: Uint8Array,
-  displayPath: string,
-  encodingHint: string | undefined,
-  config: EncodingConfig = DEFAULT_ENCODING_CONFIG,
-): DecodeResult {
-  return decodeForOpen(bytes, config, {
-    displayPath,
-    ...(encodingHint === undefined ? {} : { encodingHint }),
-  });
-}
-
-/** Read raw bytes through the bridge when present; local FileIO otherwise. */
-async function readTargetBytes(
-  deps: ToolDependencies,
-  absolutePath: string,
-  signal: AbortSignal | undefined,
-): Promise<Uint8Array> {
-  const io = deps.coreIo;
-  if (io === undefined) return deps.io.read(absolutePath, signal);
-  return io.readFile(await io.resolve(absolutePath), signal);
-}
-
-/** Version token for the encoding memo; undefined for identity-less backends. */
-async function versionOfTarget(
-  deps: ToolDependencies,
-  absolutePath: string,
-  signal: AbortSignal | undefined,
-  stats?: { readonly size: number; readonly mtimeMs: number },
-): Promise<string | undefined> {
-  if (stats !== undefined) return versionOfStat(stats);
-  const io = deps.coreIo;
-  if (io === undefined) return versionOfStat(await deps.io.stat(absolutePath, signal));
-  const info = await io.stat(await io.resolve(absolutePath));
-  return info.size !== undefined && info.identity !== undefined
-    ? versionOfStat({ size: info.size, mtimeMs: info.identity.mtimeMs })
-    : undefined;
-}
-
-/**
- * Load the target and decode it through governance. WHY the loader still runs
- * first on the no-hint path: it classifies a directory or an image and enforces
- * the byte/sniff guard, which a decode refusal alone cannot name; a target the
- * loader calls `binary` is still decode-first, because a BOM (UTF-16 is not
- * UTF-8) is exactly the case governance resolves that the loader rejects.
+ * Load the target as text through the one admission this host has: strict UTF-8.
+ * WHY the loader still runs: it classifies a directory, an image or a BOM-carrying
+ * UTF-16/UTF-32 file (which strict UTF-8 must refuse by name), and its stat identity
+ * is what ADR-0043 adoption below needs. The bytes then pass one fatal decode, so a
+ * non-UTF-8 target is refused instead of handed over as U+FFFD text.
  */
 async function loadGovernedText(
   deps: ToolDependencies,
   absolutePath: string,
   displayPath: string,
-  encoding: string | undefined,
   signal: AbortSignal | undefined,
-  config: EncodingConfig = DEFAULT_ENCODING_CONFIG,
-): Promise<{ preloaded: LFile; decoded: DecodeResult }> {
-  if (encoding !== undefined) {
-    // WHY: an explicit encoding reinterprets the bytes, so the committed snapshot's
-    // WHY: normalized text cannot be assumed to match this read; withhold the stat
-    // WHY: identity and let the content hash decide.
-    const decoded = decodeGoverned(
-      await readTargetBytes(deps, absolutePath, signal),
-      displayPath,
-      encoding,
-      config,
-    );
-    return { preloaded: { kind: "text", text: decoded.text }, decoded };
-  }
+): Promise<{ preloaded: LFile; decoded: string }> {
   const loaded = await loadFileKindAndText(absolutePath, {
     displayPath,
     ...(deps.coreIo === undefined ? {} : { io: deps.coreIo }),
     ...(signal === undefined ? {} : { signal }),
   });
-  if (loaded.kind === "directory") throw unsupportedLoaded(displayPath, loaded);
-  try {
-    const decoded = decodeGoverned(
-      await readTargetBytes(deps, absolutePath, signal),
-      displayPath,
-      undefined,
-      config,
-    );
-    // WHY: the loader's stat identity is what ADR-0043 adoption needs; it is
-    // WHY: offered only on this default decode path, where a committed snapshot
-    // WHY: was authored by the same decode.
-    const stats = loaded.kind === "text" ? loaded.stats : undefined;
-    return {
-      preloaded: {
-        kind: "text",
-        text: decoded.text,
-        ...(stats !== undefined ? { stats } : {}),
-      },
-      decoded,
-    };
-  } catch (error) {
-    // WHY: the loader names the richer kind (an image is not a mis-encoded text
-    // WHY: file); a text-classified target keeps the governance refusal with its Top-3.
-    if (loaded.kind !== "text") throw unsupportedLoaded(displayPath, loaded);
-    throw error;
-  }
+  if (loaded.kind !== "text") throw unsupportedLoaded(displayPath, loaded);
+  const decoded = decodeUtf8Strict(
+    deps.coreIo === undefined
+      ? await deps.io.read(absolutePath, signal)
+      : await deps.coreIo.readFile(await deps.coreIo.resolve(absolutePath), signal),
+    displayPath,
+  );
+  // WHY: the loader's stat identity is what ADR-0043 adoption needs; it is
+  // WHY: offered only on this default decode path, where a committed snapshot
+  // WHY: was authored by the same decode.
+  const stats = loaded.stats;
+  return {
+    preloaded: {
+      kind: "text",
+      text: decoded,
+      ...(stats !== undefined ? { stats } : {}),
+    },
+    decoded,
+  };
+}
+
+/** True for a missing-file error, whichever layer reported it. */
+function isMissingFileError(error: unknown): boolean {
+  const code = (error as { readonly code?: unknown } | null)?.code;
+  return code === "ENOENT" || code === "E_NOT_FOUND";
 }
 
 /**
  * The `E_UNSUPPORTED_FILE` one loader-classified non-text target owes, shaped
  * exactly like the core's. WHY not reuse `unsupportedFile`: that helper takes a
- * `PrepareResult`, and the governance path refuses before `prepareFile` runs.
+ * `PrepareResult`, and this path refuses before `prepareFile` runs.
  */
 function unsupportedLoaded(path: string, file: LFile): DomainError {
   if (file.kind === "directory") {
@@ -580,33 +525,17 @@ export interface ServedFileLine {
   readonly text: string;
 }
 
-/** The facts one line-set serve needs; `autoGuess` admits a probabilistic decode. */
+/** The facts one line-set serve needs. */
 export interface ServeFileLinesOptions {
   readonly path: string;
   readonly cwd: string;
   readonly signal: AbortSignal | undefined;
-  /**
-   * Admit a probabilistic decode. WHY off for the read tool: only a caller with
-   * independent evidence of the text (a shell view's own stdout, aligned line by
-   * line) may accept a guessed code page.
-   */
-  readonly autoGuess?: boolean;
 }
-
 /** A line-set serve: the file plus the lines to materialize and lease. */
 export interface ServeFileLinesRequest extends ServeFileLinesOptions {
   readonly sessionKey: string;
   /** 1-based line numbers; duplicates collapse and the result is ascending. */
   readonly lineNumbers: readonly number[];
-}
-
-/** The governance config one host serve uses; the read tool keeps the strict default. */
-function decodeConfigFor(autoGuess: boolean | undefined): EncodingConfig {
-  if (autoGuess !== true) return DEFAULT_ENCODING_CONFIG;
-  return {
-    autoGuessEncoding: true,
-    supportedEncodings: DEFAULT_ENCODING_CONFIG.supportedEncodings,
-  };
 }
 
 /**
@@ -621,14 +550,7 @@ export async function decodeFileLines(
   const absolutePath = toCwd(request.path, request.cwd);
   request.signal?.throwIfAborted();
   await valAccess(absolutePath, request.path, undefined, deps.coreIo);
-  const { preloaded } = await loadGovernedText(
-    deps,
-    absolutePath,
-    request.path,
-    undefined,
-    request.signal,
-    decodeConfigFor(request.autoGuess),
-  );
+  const { preloaded } = await loadGovernedText(deps, absolutePath, request.path, request.signal);
   if (preloaded.kind !== "text") throw unsupportedLoaded(request.path, preloaded);
   const resolved = await decodeNormText(request.path, request.cwd, {
     ...(request.signal !== undefined ? { signal: request.signal } : {}),
@@ -670,14 +592,7 @@ export async function serveFileLines(
   const absolutePath = toCwd(request.path, request.cwd);
   request.signal?.throwIfAborted();
   await valAccess(absolutePath, request.path, undefined, deps.coreIo);
-  const { preloaded, decoded } = await loadGovernedText(
-    deps,
-    absolutePath,
-    request.path,
-    undefined,
-    request.signal,
-    decodeConfigFor(request.autoGuess),
-  );
+  const { preloaded } = await loadGovernedText(deps, absolutePath, request.path, request.signal);
   if (preloaded.kind !== "text") throw unsupportedLoaded(request.path, preloaded);
   const store = await loadHashStore();
   const windows = lineWindows(lineNumbers);
@@ -703,12 +618,6 @@ export async function serveFileLines(
       if (text !== undefined) rows.push({ line: served.position + 1, hash: served.hash, text });
     }
   }
-  // WHY: the following edit must invert the encoding this serve decoded, exactly
-  // WHY: as a read records it; the shell view is a read that arrived through stdout.
-  recordEncodingState(
-    absolutePath,
-    stateFromDecode(decoded, await versionOfTarget(deps, absolutePath, request.signal)),
-  );
   return rows.sort((left, right) => left.line - right.line);
 }
 
@@ -721,30 +630,23 @@ async function readAndServe(
 ): Promise<ReadResult> {
   const ctx = resolveToolContext(exec);
   const raw = rawArgs as RawReadParams;
-  const requestedEncoding = raw.encoding;
-  if (requestedEncoding !== undefined && typeof requestedEncoding !== "string") {
-    throw new DomainError("E_BAD_PAYLOAD", {
-      message: 'Read request field "encoding" must be a string.',
-    });
-  }
-  const encoding =
-    typeof requestedEncoding === "string" && requestedEncoding !== ""
-      ? requestedEncoding
-      : undefined;
-
   const request = admitReadRequest(raw);
   const mode = request.mode;
   const absolutePath = toCwd(request.file, ctx.cwd);
   ctx.signal?.throwIfAborted();
-  await valAccess(absolutePath, request.file, undefined, deps.coreIo);
+  try {
+    await valAccess(absolutePath, request.file, undefined, deps.coreIo);
+  } catch (error) {
+    // WHY: emit absent before rethrowing: the host's policy distinguishes "this
+    // WHY: session confirmed the target missing" from "never seen", and that
+    // WHY: evidence authorizes a later guarded create.
+    if (isMissingFileError(error)) {
+      await deps.observations?.publish(absolutePath, exec, { signal: ctx.signal });
+    }
+    throw error;
+  }
 
-  const { preloaded, decoded } = await loadGovernedText(
-    deps,
-    absolutePath,
-    request.file,
-    encoding,
-    ctx.signal,
-  );
+  const { preloaded } = await loadGovernedText(deps, absolutePath, request.file, ctx.signal);
 
   // WHY: one lazy decode shared by anchor resolution and expansion — a window's
   // WHY: line number is not known until its anchor resolves, and the widening
@@ -819,23 +721,120 @@ async function readAndServe(
   ].join("\n\n");
   // WHY: a verbatim read is a reference read — it must not write served state
   // WHY: (no lease, snapshot, mirror, epoch, drift clear, or span notification).
-  if (mode === "verbatim") return { text };
+  if (mode === "verbatim") {
+    // WHY: a verbatim read still observes the file: the host's guard asks whether
+    // WHY: this session has seen the target, and it has — only the served lease is
+    // WHY: withheld, because a reference read writes no served state.
+    await deps.observations?.publish(prepared.absolutePath, exec, { signal: ctx.signal });
+    const presentation = readPresentationFor(prepared, request);
+    return { text, ...(presentation === undefined ? {} : { presentation }) };
+  }
   const warning = await recordServed(
     prepared,
     effectivePlan,
     upstreamContext(ctx).sessionManager.getSessionId(),
   );
-  // WHY: the write lanes invert this state on save, so record it only once the
-  // WHY: served rows (the anchor evidence an edit needs) exist, bounded to the
-  // WHY: version this read observed so a stale entry cannot steer a later write.
-  recordEncodingState(
-    prepared.absolutePath,
-    stateFromDecode(
-      decoded,
-      await versionOfTarget(deps, prepared.absolutePath, ctx.signal, prepared.stats),
-    ),
-  );
-  return { text, ...(warning !== undefined ? { warning } : {}) };
+  // WHY: here: the host's observation policy fills its state only from
+  // WHY: fs/observed, so a file this session served must count as read — otherwise
+  // WHY: the built-in write that follows is refused as "file has not been read"
+  // WHY: and re-reading can never clear it.
+  await deps.observations?.publish(prepared.absolutePath, exec, { signal: ctx.signal });
+  const presentation = readPresentationFor(prepared, request);
+  return {
+    text,
+    ...(warning !== undefined ? { warning } : {}),
+    ...(presentation === undefined ? {} : { presentation }),
+  };
+}
+
+/**
+ * WHY these caps: a card is a reading aid, not the payload — the metadata is persisted in the
+ * session log beside every read, so it stays within the same order as the preset's own read meta
+ * (which carries the lines its byte cap already bounded). The first lines are the ones the window
+ * starts at, so truncating the tail keeps `offset` and every number in it exact.
+ */
+const MAX_PRESENTATION_LINES = 400;
+const MAX_PRESENTATION_LINE_CHARS = 2_048;
+
+/** Cut one line at the character budget, naming the cut so the card never reads as the whole line. */
+function capPresentationLine(text: string): string {
+  return text.length <= MAX_PRESENTATION_LINE_CHARS
+    ? text
+    : `${text.slice(0, MAX_PRESENTATION_LINE_CHARS)}…`;
+}
+
+/**
+ * Project the page the read just rendered into the structured card payload: every shown line with
+ * its own file line number, then the file's exact total.
+ *
+ * WHY `served` is the source: it is the list the read itself rendered and leased, so a number here
+ * can never disagree with the row the model saw. A verbatim read leases nothing, so its lines come
+ * from the page's own `shownRange` instead.
+ *
+ * @param prepared - the prepared text page this call rendered.
+ * @param request - the admitted read request, whose path the card labels.
+ * @returns the card payload, or `undefined` when the call rendered no file content.
+ */
+function readPresentationFor(
+  prepared: PrepareResult,
+  request: AdmittedRequest,
+): ReadPresentation | undefined {
+  if (prepared.kind !== "text") return undefined;
+  const lines = splitLines(prepared.normalized);
+  let shown = prepared.served
+    .map((row) => ({
+      number: row.position + 1,
+      text: capPresentationLine(lines[row.position] ?? ""),
+    }))
+    .sort((left, right) => left.number - right.number);
+  if (shown.length === 0 && prepared.shownRange !== undefined) {
+    shown = [];
+    for (
+      let number = prepared.shownRange.startLine;
+      number <= prepared.shownRange.endLine;
+      number++
+    ) {
+      const text = lines[number - 1];
+      if (text === undefined) break;
+      shown.push({ number, text: capPresentationLine(text) });
+    }
+  }
+  if (shown.length === 0) return undefined;
+  const capped = shown.slice(0, MAX_PRESENTATION_LINES);
+  return {
+    path: request.file,
+    offset: capped[0]!.number,
+    lines: capped,
+    totalLines: prepared.lineTotals.split,
+  };
+}
+
+/**
+ * Narrow persisted metadata back to the card payload, applying the same shape gate the built-in
+ * Web Client applies: a malformed payload is absent, never half-rendered.
+ * @param meta - the durable metadata projected by the read output declaration.
+ * @returns the card payload, or `undefined` when it is not usable.
+ */
+function readPresentationOf(meta: unknown): ReadPresentation | undefined {
+  if (typeof meta !== "object" || meta === null || Array.isArray(meta)) return undefined;
+  const { path, offset, lines, totalLines } = meta as Record<string, unknown>;
+  if (typeof path !== "string" || path === "") return undefined;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 1) return undefined;
+  if (typeof totalLines !== "number" || !Number.isInteger(totalLines) || totalLines < 0)
+    return undefined;
+  if (!Array.isArray(lines)) return undefined;
+  const narrowed: Array<{ number: number; text: string }> = [];
+  let previous = offset - 1;
+  for (const line of lines) {
+    if (typeof line !== "object" || line === null || Array.isArray(line)) return undefined;
+    const { number, text } = line as Record<string, unknown>;
+    if (typeof number !== "number" || !Number.isInteger(number) || number <= previous)
+      return undefined;
+    if (number > totalLines || typeof text !== "string") return undefined;
+    previous = number;
+    narrowed.push({ number, text });
+  }
+  return { path, offset, lines: narrowed, totalLines };
 }
 
 /**
@@ -918,12 +917,6 @@ export function buildReadTool(
           'and records every shown row as served; "verbatim" returns the same lines as plain text ' +
           "with no anchors and serves nothing, so an edit cannot target those lines.",
       },
-      encoding: {
-        type: "string",
-        description:
-          `Text encoding to reopen the file with (e.g. ${ADVERTISED_ENCODINGS}). ` +
-          "Case-insensitive.",
-      },
     },
     output: {
       schema: {
@@ -931,6 +924,7 @@ export function buildReadTool(
         properties: {
           text: { type: "string", required: true },
           warning: { type: "string" },
+          presentation: { type: "json" },
         },
         additionalProperties: false,
       },
@@ -939,7 +933,58 @@ export function buildReadTool(
         if (value.warning !== undefined) blocks.push({ type: "text", text: value.warning });
         return blocks;
       },
+      // WHY: the card's own payload is projected here, not inside `render`: the model-facing page
+      // WHY: stays byte-identical while a UI gets the structured lines it cannot re-derive.
+      // SAFETY: the payload is strings, numbers and arrays only, so it is lossless JSON by
+      // SAFETY: construction; the registry re-snapshots it before it is persisted.
+      presentationMeta: ((_args: unknown, value: ReadResult) =>
+        value.presentation ?? {}) as unknown as NonNullable<
+        ToolDefinition["output"]["presentationMeta"]
+      >,
     },
+    // WHY: the pending card stays generic: a read call carries no content until `execute`
+    // WHY: returns, which is exactly the comment the preset's own `read` carries.
+    presentCall(args) {
+      const path = typeof args.path === "string" ? args.path : "";
+      const offset =
+        typeof args.offset === "number" && Number.isInteger(args.offset) && args.offset >= 1
+          ? args.offset
+          : undefined;
+      const limit =
+        typeof args.limit === "number" && Number.isInteger(args.limit) && args.limit > 0
+          ? args.limit
+          : undefined;
+      const from = offset ?? 1;
+      const window =
+        limit !== undefined
+          ? ` (${from} - ${from + limit - 1})`
+          : offset !== undefined
+            ? ` (from line ${offset})`
+            : "";
+      return {
+        card: "generic",
+        title: `Read ${path}${window}`,
+        kind: "read",
+        locations: [{ path, line: from }],
+      };
+    },
+    // WHY: a failed or unsupported read keeps the generic card; a served one becomes the
+    // WHY: line-numbered file card, rebuilt from the metadata projected below.
+    presentResult(_args, result) {
+      if (result.isError) return undefined;
+      const presentation = readPresentationOf(result.meta);
+      if (presentation === undefined) return undefined;
+      return {
+        card: "read",
+        title: `Read ${presentation.path}`,
+        path: presentation.path,
+        offset: presentation.offset,
+        lines: presentation.lines,
+        totalLines: presentation.totalLines,
+        content: result.content,
+      };
+    },
+
     async execute(args, exec) {
       const metrics = deps.metrics;
       if (metrics === undefined) {

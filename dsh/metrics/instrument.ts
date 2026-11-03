@@ -12,9 +12,21 @@
  * never fail or delay the call it measures.
  * @module dsh-hashline-edit/metrics/instrument
  */
-import type { ToolExecution } from "@deepseek-ai/dsh-tools";
 import { domainCodeOf } from "../tools/errors.js";
 import type { MetricSink, ToolMetric } from "./events.js";
+
+/**
+ * The execution facts one measured call carries.
+ *
+ * Structural on purpose: a tool boundary hands over a `ToolRunContext` while the
+ * global observer sees the `tools/execute` view of the same call, and both expose
+ * the caller agent. Only the agent's id is read (the session key the event
+ * names), so neither caller has to manufacture a full `ToolExecution`.
+ */
+interface MetricExecution {
+  /** The agent on whose behalf the call ran. */
+  readonly agent?: { readonly id?: unknown } | undefined;
+}
 
 /** One event's facts, as the tool boundary knows them. */
 interface MetricRecord {
@@ -25,7 +37,7 @@ interface MetricRecord {
   /** Wall time of the tool call (or of the shell hook's rewrite). */
   readonly durationMs: number;
   /** The dsh execution; supplies the session id. */
-  readonly exec: ToolExecution;
+  readonly exec: MetricExecution;
   /** The accepted tool arguments, used for the exact request-payload character count. */
   readonly args?: unknown;
   /** Explicit request character count; when omitted, `JSON.stringify(args).length`. */
@@ -34,6 +46,11 @@ interface MetricRecord {
   readonly charsOut: number;
   /** The request path, when the call names one. */
   readonly path?: string | undefined;
+  /**
+   * Retry-chain discriminator for a call that names no path: a shell call's
+   * command, so re-running the same command is one chain.
+   */
+  readonly chain?: string | undefined;
   /** First `E_*`/`W_*` code on a refusal or a warning. */
   readonly code?: string | undefined;
   /** Final file line count, when the tool already computed it. */
@@ -46,6 +63,13 @@ interface MetricRecord {
 
 /** The `W_*` code embedded in a registry warning (`[MODEL] [W_NOOP] …`). */
 const WARNING_CODE = /\b(W_[A-Z0-9_]+)\b/u;
+
+/**
+ * A code embedded in a settled result's content (`[MODEL] [E_STALE_RANGE] …`).
+ * WHY wider than {@link WARNING_CODE}: a host tool surfaces its refusal as an
+ * `E_*` code in the text, not as a registry warning.
+ */
+const RESULT_CODE = /\b([EW]_[A-Z0-9_]+)\b/u;
 
 /** A hash-anchored served row (`HASH│content`). */
 const HASH_ROW = /^[A-Za-z0-9]{4}│/u;
@@ -73,6 +97,24 @@ export function warningCodeOf(values: readonly (string | undefined)[]): string |
   for (const value of values) {
     if (value === undefined) continue;
     const code = WARNING_CODE.exec(value)?.[1];
+    if (code !== undefined) return code;
+  }
+  return undefined;
+}
+
+/** The first `E_*`/`W_*` code carried by a settled result's content blocks. */
+export function resultCodeOf(result: unknown): string | undefined {
+  if (typeof result !== "object" || result === null) return undefined;
+  const blocks = (result as { content?: unknown }).content;
+  if (!Array.isArray(blocks)) return undefined;
+  const texts: string[] = [];
+  for (const block of blocks) {
+    if (typeof block !== "object" || block === null) continue;
+    const text = (block as { text?: unknown }).text;
+    if (typeof text === "string") texts.push(text);
+  }
+  for (const text of texts) {
+    const code = RESULT_CODE.exec(text)?.[1];
     if (code !== undefined) return code;
   }
   return undefined;
@@ -169,15 +211,62 @@ export interface ToolMetrics {
   record(init: MetricRecord): void;
 }
 
+/**
+ * Consecutive-failure counter behind a metric event's `attempt`.
+ *
+ * One chain is consecutive calls of the same tool on the same target in the same
+ * session. The first call of a chain reports nothing (`attempt` absent means
+ * attempt 1); a call that follows failures reports its position, and so does the
+ * successful call that ends the retry round. A success resets the chain, so the
+ * next call starts over. The summarizer's retry count is exactly the number of
+ * events carrying `attempt > 1`.
+ */
+interface AttemptTracker {
+  /**
+   * Record one outcome.
+   * @param key - the chain identity: session, tool and target.
+   * @param ok - whether this call succeeded.
+   * @returns the 1-based attempt when the call continues a chain, else `undefined`.
+   */
+  next(key: string, ok: boolean): number | undefined;
+}
+
+/** Bound on tracked failing chains; a long session must not retain every path it retried. */
+const MAX_TRACKED_CHAINS = 128;
+
+/** Create the tracker one recorder owns — one recorder means one plugin install. */
+function createAttemptTracker(): AttemptTracker {
+  // WHY: only failing chains are stored: a success deletes its key, so the map
+  // WHY: holds exactly the targets currently being retried.
+  const failures = new Map<string, number>();
+  return {
+    next(key, ok) {
+      const failed = failures.get(key);
+      failures.delete(key);
+      if (ok) return failed === undefined ? undefined : failed + 1;
+      const attempt = (failed ?? 0) + 1;
+      failures.set(key, attempt);
+      while (failures.size > MAX_TRACKED_CHAINS) {
+        const oldest = failures.keys().next().value;
+        if (oldest === undefined) break;
+        failures.delete(oldest);
+      }
+      return attempt > 1 ? attempt : undefined;
+    },
+  };
+}
+
 /** Build one event from the boundary facts. */
-function buildEvent(init: MetricRecord): ToolMetric {
+function buildEvent(init: MetricRecord, attempts: AttemptTracker): ToolMetric {
   const sessionId = init.exec.agent?.id;
+  const attempt = attempts.next(chainKey(init), init.ok);
   return {
     ts: new Date().toISOString(),
     tool: init.tool,
     ok: init.ok,
     durationMs: init.durationMs,
     ...(sessionId === undefined ? {} : { session: String(sessionId) }),
+    ...(attempt === undefined ? {} : { attempt }),
     ...(init.path === undefined ? {} : { path: init.path }),
     ...(init.code === undefined ? {} : { code: init.code }),
     ...(init.fileLines === undefined ? {} : { fileLines: init.fileLines }),
@@ -188,6 +277,13 @@ function buildEvent(init: MetricRecord): ToolMetric {
   };
 }
 
+/** Retry chains are per session, tool and target; a target is the path, else the request's own discriminator. */
+function chainKey(init: MetricRecord): string {
+  const session = init.exec.agent?.id;
+  const target = init.path ?? init.chain ?? "";
+  return `${session === undefined ? "" : String(session)}\u0000${init.tool}\u0000${target}`;
+}
+
 /**
  * Wrap one sink into the tool-facing recorder. `undefined` in means `undefined`
  * out, so a call site can use `metrics?.record({...})`: optional chaining does
@@ -196,10 +292,13 @@ function buildEvent(init: MetricRecord): ToolMetric {
  */
 export function createToolMetrics(sink: MetricSink | undefined): ToolMetrics | undefined {
   if (sink === undefined) return undefined;
+  // WHY: inside this branch: no sink means no tracker and no per-call state, which
+  // WHY: is what keeps the unmeasured tool path allocation-free.
+  const attempts = createAttemptTracker();
   return {
     record(init) {
       try {
-        sink.record(buildEvent(init));
+        sink.record(buildEvent(init, attempts));
       } catch {
         // WHY: telemetry is observability only; a throwing sink must never surface to the model.
       }

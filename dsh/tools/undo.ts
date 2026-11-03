@@ -40,14 +40,13 @@ import {
   warningsOf,
 } from "../metrics/instrument.js";
 import {
-  captureEncodingBridges,
-  finishEncodingBridges,
-  restoreEncodingBridges,
-  type EncodingBridge,
-} from "../encoding-bridge.js";
-import { resolveToolContext, upstreamContext } from "./context.js";
+  announcePluginWrites,
+  publishPluginWrites,
+  resolveToolContext,
+  upstreamContext,
+} from "./context.js";
 import { DshToolError, domainCodeOf, toDshToolError } from "./errors.js";
-import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
+import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
 
 /** dsh tool name; `undo_last_edit` is plugin-owned (no preset shadow). */
 export const UNDO_TOOL_NAME = "undo_last_edit";
@@ -82,39 +81,49 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
       path: { type: "string", required: true, description: "Path to the file to undo" },
       ...sandboxFields,
     },
-    output: TOOL_RESULT_OUTPUT,
+    output: HASHLINE_RESULT_OUTPUT,
+    // WHY: an undo call names only its path, so the pending card is a located generic row: there is
+    // WHY: no intended change to preview before the reverted content is known.
+    presentCall(args) {
+      const path = pathOf(args) ?? "";
+      return {
+        card: "generic",
+        title: `Undo ${path}`,
+        kind: "edit",
+        locations: [{ path }],
+      };
+    },
+    // WHY: the reverted change is the diff card's content, so a successful undo renders exactly like
+    // WHY: the edit it reverted; a refusal keeps the generic path.
+    presentResult(args, result) {
+      return diffResultView(`Undo ${pathOf(args) ?? ""}`, result);
+    },
     async execute(args, exec) {
       const metrics = deps.metrics;
       const elapsed = metrics === undefined ? undefined : stopwatch();
       let decision: SandboxDecision | undefined;
-      let bridges: EncodingBridge[] = [];
       try {
         decision = await deps.sandbox.resolve(UNDO_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const path = admit(args as unknown as Record<string, unknown>, deps);
         const toolCtx = resolveToolContext(exec);
         // WHY: undo is local-only; a target the local io cannot reach must fail
         // WHY: closed instead of reverting some unrelated local path.
+        // WHY: one absolute path keys the local-only check and the observation
+        // WHY: channel, so it is derived once.
+        const absolutePath = toCwd(path, toolCtx.cwd);
         if (deps.coreIo !== undefined) {
-          const local = await deps.io.stat(toCwd(path, toolCtx.cwd), toolCtx.signal);
+          const local = await deps.io.stat(absolutePath, toolCtx.signal);
           if (local === undefined) throw new DomainError("E_NOT_FOUND", { path });
         }
-        // WHY: a correlated undo reverts every member of the cut transaction, so every
-        // WHY: member with a recorded legacy/UTF-16 state must be staged as UTF-8 before
-        // WHY: the core reads it; otherwise only the requested path survives as UTF-8.
-        bridges = await captureEncodingBridges(
-          deps.io,
-          await undoMemberFiles(path, toolCtx.cwd),
-          toolCtx.cwd,
-          toolCtx.signal,
-          "undo",
-        );
+        const members = await undoMemberFiles(path, toolCtx.cwd);
+        await announcePluginWrites(deps, members, toolCtx, exec);
         const result = await executeUndoLastEdit({ path }, upstreamContext(toolCtx), {
           withFileMutationQueue: EXCLUSIVE_MUTATION_QUEUE,
         });
         if (result.isError === true) throw refusal(result);
         const canonical = toCanonicalValue(result);
-        const warnings = await finishEncodingBridges(deps.io, bridges, "undo");
-        for (const warning of warnings) canonical.content.push({ type: "text", text: warning });
+        // WHY: the published version must be the one the core's write left behind.
+        await publishPluginWrites(deps, members, toolCtx, exec);
         metrics?.record({
           tool: "undo_last_edit",
           ok: true,
@@ -130,7 +139,6 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
         });
         return canonical;
       } catch (error) {
-        await restoreEncodingBridges(deps.io, bridges, "undo");
         const mapped = decision === undefined ? error : deps.sandbox.mapError(error, decision);
         const surfaced = toDshToolError(mapped);
         metrics?.record({

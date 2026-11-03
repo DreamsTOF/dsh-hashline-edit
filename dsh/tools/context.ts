@@ -14,7 +14,8 @@
  * @module dsh-hashline-edit/tools/context
  */
 import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
-import type { ToolContext } from "../contracts.js";
+import type { ToolContext, ToolDependencies } from "../contracts.js";
+import { toCwd } from "../../src/paths.js";
 
 /** Structural view of `@deepseek-ai/dsh-working-directory`'s committed read. */
 interface WorkingDirectoryLike {
@@ -63,4 +64,46 @@ function workingDirectoryOf(agent: NonNullable<ToolRunContext["agent"]>): string
   const service = agent.ctx.get("workingDirectory") as WorkingDirectoryLike | undefined;
   const live = service?.get(agent.session);
   return live ?? agent.session.header.cwd ?? process.cwd();
+}
+
+/**
+ * Announce, before the core writes them, every request path one mutating call
+ * owns.
+ *
+ * WHY announce and not enforce: these mutations go to `node:fs` and bypass the
+ * provider whose guarded write is where an intent would be applied, so the
+ * dispatch exists for host bookkeeping. The channel is present only when
+ * `ctx.fs` is mounted; without one there is nothing to announce.
+ */
+export async function announcePluginWrites(
+  deps: ToolDependencies,
+  requestPaths: readonly string[],
+  ctx: ToolContext,
+  exec: object,
+): Promise<void> {
+  const channel = deps.observations;
+  if (channel === undefined) return;
+  for (const requestPath of requestPaths) {
+    await channel.announceWrite(toCwd(requestPath, ctx.cwd), exec, ctx.signal);
+  }
+}
+
+/**
+ * Publish what a successful write left on disk for each path it touched.
+ *
+ * WHY `fresh`: the version this call saw before writing is stale once the bytes
+ * changed, so the channel must re-stat for the version the host's guard is later
+ * compared against.
+ */
+export async function publishPluginWrites(
+  deps: ToolDependencies,
+  requestPaths: readonly string[],
+  ctx: ToolContext,
+  exec: object,
+): Promise<void> {
+  const channel = deps.observations;
+  if (channel === undefined) return;
+  for (const requestPath of requestPaths) {
+    await channel.publish(toCwd(requestPath, ctx.cwd), exec, { fresh: true, signal: ctx.signal });
+  }
 }

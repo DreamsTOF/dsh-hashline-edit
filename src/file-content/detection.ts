@@ -289,6 +289,40 @@ async function loadFileKindAndTextViaIo(
 }
 
 /**
+ * Decode a whole file image as strict UTF-8, stripping a UTF-8 BOM.
+ *
+ * WHY this helper exists after the multi-encoding governance was removed: the host
+ * layer reads files as UTF-8 only, but it still has to name a non-UTF-8 target as
+ * such instead of handing the model replacement characters. A fatal decode is the
+ * admission test — the bytes are either UTF-8 or they are refused here, and the
+ * UTF-8 BOM is the one BOM the text keeps meaning for, stripped so it never
+ * reaches a line anchor.
+ *
+ * The refusal is a model-facing fact plus the next action (the user decides how to
+ * convert the file): the message names the path and tells the model to ask.
+ * @param path - the model-supplied path, used verbatim in the refusal.
+ * @returns the decoded text without a BOM character.
+ * @throws DomainError `E_UNSUPPORTED_FILE` when the bytes are not valid UTF-8.
+ */
+export function decodeUtf8Strict(bytes: Uint8Array, path: string): string {
+  // WHY: the leading-BOM skip below and `TextDecoder`'s own BOM rule agree, so a
+  // WHY: UTF-8 BOM can never reach the first line's anchor text.
+  const payload =
+    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+      ? bytes.subarray(3)
+      : bytes;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(payload);
+  } catch {
+    throw new DomainError("E_UNSUPPORTED_FILE", {
+      path,
+      kind: "binary",
+      description:
+        "not UTF-8 text; this build reads and writes UTF-8 only — ask the user how to handle this file",
+    });
+  }
+}
+/**
  * The non-printable control characters of the I2 byte-view notice (spec §6): C0 except the three
  * text whitespaces (\t, \n, \r) that render as layout, plus DEL and the C1 block. These are the
  * code points that reach the model invisibly, so a verbatim read names them instead of escaping

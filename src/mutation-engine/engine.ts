@@ -10,10 +10,15 @@
  * trust inside. Errors fail loud with typed `MutationFailure`.
  */
 
-import { apply as pipelineApply, previewEdits as pipelinePreview } from "./pipeline.js";
+import {
+  apply as pipelineApply,
+  planEditTargets as pipelinePlanTargets,
+  previewEdits as pipelinePreview,
+} from "./pipeline.js";
 import { genDiff } from "../edit-diff.js";
 import { DIFF_PREVIEW_CONTEXT } from "../constants.js";
 import type { PipelineOptions } from "./types.js";
+import type { ProcessedEditFile } from "./types.js";
 import type { MutationResult } from "./types.js";
 import type { NormalizedEditRequest } from "../payload-contract.js";
 import { DomainError, badPayloadMessageOf, type DomainErrorCode } from "../domain-errors.js";
@@ -125,6 +130,11 @@ export async function preview(
   try {
     // WHY: pipelinePreview does not persist and does not write undo — but still
     // WHY: runs the full mutate→finalize→drift path.
+    // WHY: a call whose items name their own files plans EVERY target here; only a single-target
+    // WHY: call falls through to `pipelinePreview`, so the pinned single-file projection stays
+    // WHY: byte-identical to before multi-file edit existed.
+    const plans = await pipelinePlanTargets(request, cwd, options);
+    if (plans !== undefined) return previewPlans(plans);
     const file = await pipelinePreview(request, cwd, options);
     // WHY: #174 single-projection contract — the preview diff IS the `genDiff` projection,
     // WHY: produced here at the same seam that returns execute's projected `diff`, with the
@@ -167,6 +177,62 @@ export async function preview(
   } catch (error) {
     return toFailure(error);
   }
+}
+
+/**
+ * Project a multi-file preview: one `genDiff` per changed file under the preview pane's own context,
+ * one `--- path ---` section header per file (the commit path's shape), and the call's metrics over
+ * every plan. The primary file leads, exactly as the committed response does.
+ *
+ * @param plans - every target file's plan, primary first.
+ * @returns the preview result, or a noop classification when nothing applied.
+ */
+function previewPlans(plans: ProcessedEditFile[]): MutationResult {
+  const primary = plans[0]!;
+  const applied = plans.filter((plan) => plan.appliedCount > 0);
+  const parts: string[] = [];
+  for (const plan of applied) {
+    const projected = genDiff(
+      plan.originalNormalized,
+      plan.result,
+      DIFF_PREVIEW_CONTEXT,
+      plan.resultHashes,
+      plan.originalHashes,
+    ).diff;
+    parts.push(`--- ${plan.path} ---\n${projected}`);
+  }
+  const diff = parts.join("\n\n");
+  const warnings = plans.flatMap((plan) => plan.warnings);
+  const drift = plans
+    .map((plan) => plan.driftNotice)
+    .filter((notice): notice is string => notice !== undefined)
+    .join("\n\n");
+  const literalDeclarations = plans.reduce((total, plan) => total + plan.literalDeclarations, 0);
+  const metrics: import("../edit-response.js").RMetrics = {
+    classification: (applied.length > 0 ? "applied" : "noop") as "applied" | "noop",
+    edits_attempted: plans.reduce((total, plan) => total + plan.appliedCount + plan.noopCount, 0),
+    edits_noop: plans.reduce((total, plan) => total + plan.noopCount, 0),
+    warnings: warnings.length,
+    added_lines: plans.reduce((total, plan) => total + plan.totalAddedLines, 0),
+    removed_lines: plans.reduce((total, plan) => total + plan.totalRemovedLines, 0),
+    ...(literalDeclarations > 0 ? { literalDeclarations } : {}),
+  };
+  const details: import("../edit-response.js").EditDetails = {
+    diff,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(drift !== "" ? { driftNotice: drift } : {}),
+    metrics,
+    servedRows: [],
+  };
+  return {
+    ok: true,
+    result: primary.result,
+    diff,
+    drift: drift === "" ? undefined : drift,
+    metrics,
+    raw: primary,
+    toolResult: { content: [{ type: "text", text: diff }], details },
+  };
 }
 
 // WHY: Re-export for callers that need the throw-based legacy path.

@@ -101,6 +101,12 @@ export interface BaselineSpanContext {
   sessionKey: string;
   absolutePath: string;
   isPreview: boolean;
+  /**
+   * WHY: the CALLER's own item numbers, parallel to `edits` — a per-file plan keeps its items'
+   * WHY: global positions, so an aggregated refusal names the item the model sent instead of this
+   * WHY: plan's local index. Absent means `edits` IS the whole call, so local index = caller number.
+   */
+  itemNumbers?: readonly number[];
   path: string;
   originalHashes: string[];
   originalNormalized: string;
@@ -224,14 +230,21 @@ export async function assertBatchSpansDisjoint(
       failures.push({ error, index });
     }
   }
+  const numberOf = (local: number): number => ctx.itemNumbers?.[local] ?? local;
   // WHY: anchor failures mask overlap reporting — without valid anchors there are no coordinates
   // WHY: to compare, so validation rejections throw before the overlap scan below.
   if (failures.length === 1) {
     const only = failures[0]!;
-    throw batchAbortFor({ error: only.error, index: only.index, path: ctx.path });
+    throw batchAbortFor({ error: only.error, index: numberOf(only.index), path: ctx.path });
   }
   if (failures.length > 1) {
-    throw batchAbortForMany({ failures, path: ctx.path });
+    throw batchAbortForMany({
+      failures: failures.map((failure) => ({
+        error: failure.error,
+        index: numberOf(failure.index),
+      })),
+      path: ctx.path,
+    });
   }
   for (let i = 0; i < spans.length; i++) {
     for (let j = i + 1; j < spans.length; j++) {
@@ -250,8 +263,8 @@ export async function assertBatchSpansDisjoint(
         const originalLines = splitLines(ctx.originalNormalized);
         const rows = serveRowsForEdit(edits[b.index]!, ctx.originalHashes);
         throw new DomainError("E_BATCH_ABORT", {
-          earlierIndex: a.index,
-          laterIndex: b.index,
+          earlierIndex: numberOf(a.index),
+          laterIndex: numberOf(b.index),
           earlierStart: a.startLine,
           earlierEnd: a.endLine,
           laterStart: b.startLine,

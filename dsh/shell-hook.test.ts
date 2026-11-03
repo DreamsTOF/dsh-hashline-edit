@@ -71,6 +71,38 @@ function hookDeps(deps: ToolDependencies = dependencies()): ShellHookDeps {
   return defaultShellHookDeps(deps, () => {});
 }
 
+/**
+ * Capture the host observation dialog an edit call opens: the write intents it announces before
+ * touching disk and the observations it publishes once the bytes landed, in call order.
+ */
+function observingDependencies(): { deps: ToolDependencies; events: string[] } {
+  const events: string[] = [];
+  const observations = {
+    announceWrite: async (absolutePath: string): Promise<void> => {
+      events.push(`intent ${absolutePath}`);
+    },
+    publish: async (absolutePath: string): Promise<void> => {
+      events.push(`observed ${absolutePath}`);
+    },
+  } as unknown as NonNullable<ToolDependencies["observations"]>;
+  return { deps: { io: createLocalFileIO(), sandbox, observations }, events };
+}
+
+/** Serve one file's rows through the shell hook, returning its bare anchors in file order. */
+async function serveThroughHook(
+  dir: string,
+  file: string,
+  deps: ToolDependencies,
+): Promise<string[]> {
+  const text = (await readFile(join(dir, file), "utf-8")).replace(/\n/gu, "\r\n");
+  const { decision } = await runHook(
+    makeExec({ cwd: dir, command: `Get-Content ${file}` }),
+    { foreground: { stdout: { text, truncated: false }, stderr: { text: "", truncated: false } } },
+    hookDeps(deps),
+  );
+  return rowsOf(decision).map((row) => row.replace(HASH_ROW, "$1"));
+}
+
 interface ExecOptions {
   /** The live working directory handed to the tool (`workingDirectory` service). */
   cwd: string;
@@ -324,5 +356,57 @@ describe("dsh shell hook", () => {
 
     dispose();
     expect(handlers.size).toBe(0);
+  });
+
+  it("announces and publishes every file a multi-file edit writes, the call's file first", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "a.ts"), "aaa\nbbb\n", "utf-8");
+    await writeFile(join(dir, "b.ts"), "ccc\nddd\n", "utf-8");
+    const { deps, events } = observingDependencies();
+    // WHY: serving publishes an observation of its own, so the serve uses a plain dependency set —
+    // WHY: only the edit call's dialog belongs in `events`.
+    const a = await serveThroughHook(dir, "a.ts", dependencies());
+    const b = await serveThroughHook(dir, "b.ts", dependencies());
+
+    await buildEditTool(deps).execute(
+      {
+        file: "a.ts",
+        edits: [
+          { anchor_from: a[0], anchor_to: a[0], text: "AAA" },
+          { file: "b.ts", anchor_from: b[0], anchor_to: b[0], text: "CCC" },
+        ],
+      },
+      makeExec({ cwd: dir, name: "edit" }),
+    );
+
+    expect(await readFile(join(dir, "a.ts"), "utf-8")).toBe("AAA\nbbb\n");
+    expect(await readFile(join(dir, "b.ts"), "utf-8")).toBe("CCC\nddd\n");
+    // WHY: every written file must reach the host's per-file state, or a built-in write over the
+    // WHY: non-main file stays refused forever — one intent before, one observation after, per file.
+    expect(events).toEqual([
+      `intent ${join(dir, "a.ts")}`,
+      `intent ${join(dir, "b.ts")}`,
+      `observed ${join(dir, "a.ts")}`,
+      `observed ${join(dir, "b.ts")}`,
+    ]);
+  });
+
+  it("keeps a single-file edit to one intent and one observation even when an item names the file", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "a.ts"), "aaa\nbbb\n", "utf-8");
+    const { deps, events } = observingDependencies();
+    const rows = await serveThroughHook(dir, "a.ts", dependencies());
+
+    const result = (await buildEditTool(deps).execute(
+      {
+        file: "a.ts",
+        edits: [{ file: "a.ts", anchor_from: rows[0], anchor_to: rows[0], text: "AAA" }],
+      },
+      makeExec({ cwd: dir, name: "edit" }),
+    )) as { content: Array<{ type: string; text: string }> };
+
+    expect(result.content[0]?.text).toContain("Successfully edited");
+    expect(await readFile(join(dir, "a.ts"), "utf-8")).toBe("AAA\nbbb\n");
+    expect(events).toEqual([`intent ${join(dir, "a.ts")}`, `observed ${join(dir, "a.ts")}`]);
   });
 });

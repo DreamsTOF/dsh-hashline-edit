@@ -19,7 +19,7 @@
  */
 import type { Context } from "@deepseek-ai/cordis";
 import type { PostToolDecision, ToolExecution, ToolExecutionResult } from "@deepseek-ai/dsh-tools";
-import type { ToolDependencies } from "./contracts.js";
+import type { FsObservationChannel, ToolDependencies } from "./contracts.js";
 import { stopwatch } from "./metrics/events.js";
 import type { ToolMetrics } from "./metrics/instrument.js";
 import {
@@ -32,6 +32,7 @@ import {
   type ShellViewPlan,
   type ShellViewRequest,
 } from "./shell-view.js";
+import { toCwd } from "../src/paths.js";
 
 /** The shell tools whose value carries a foreground stdout channel. */
 const SHELL_TOOL_NAMES: readonly string[] = ["pwsh", "bash"];
@@ -77,6 +78,11 @@ export interface ShellHookDeps {
   plan(request: ShellViewRequest): Promise<ShellViewPlan | undefined>;
   /** Plan anchored rows for a built-in `grep` result; `undefined` means pass through. */
   planGrep(request: GrepViewRequest): Promise<GrepViewPlan | undefined>;
+  /**
+   * Optional host observation channel: a granted view is a read of that file, so
+   * the host's read-before-write guard must see it.
+   */
+  readonly observations?: FsObservationChannel;
   /** Host diagnostic sink; the hook must never throw through this. */
   warn(message: string): void;
   /** Optional telemetry recorder; emits `shell_view` only when a result is rewritten. */
@@ -238,6 +244,14 @@ async function grepPostExecute(
   }
   if (planned === undefined) return decision;
 
+  // WHY: same contract as the shell view — every served grep hit is a read of that file, so
+  // WHY: the host's observation policy must record each target; otherwise a built-in write or
+  // WHY: edit over a file only grep has shown is refused as unobserved. The channel dedupes
+  // WHY: per call and path, so overlapping matches cannot publish twice.
+  for (const matchedPath of planned.paths) {
+    await deps.observations?.publish(toCwd(matchedPath, cwd), exec, { signal: exec.signal });
+  }
+
   deps.metrics?.record({
     tool: "shell_view",
     ok: true,
@@ -306,6 +320,10 @@ export function createShellHooks(deps: ShellHookDeps): ShellHooks {
         return decision;
       }
       if (planned === undefined || planned.rows.length === 0) return decision;
+      // WHY: here: the view served anchors for this session, which is exactly the
+      // WHY: read the host's observation policy must record — otherwise a built-in
+      // WHY: write over the viewed file is refused as unobserved.
+      await deps.observations?.publish(toCwd(planned.path, cwd), exec, { signal: exec.signal });
 
       // WHY: the anchored block replaces stdout only; stderr, exit facts and
       // WHY: every other field ride the copied value unchanged, and the tool's
@@ -349,6 +367,7 @@ export function defaultShellHookDeps(
     plan: (request) => plan(deps, request),
     planGrep: (request) => planGrepView(deps, request),
     warn,
+    ...(deps.observations === undefined ? {} : { observations: deps.observations }),
     ...(deps.metrics === undefined ? {} : { metrics: deps.metrics }),
   };
 }
