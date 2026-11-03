@@ -37,3 +37,13 @@ We will intercept `pwsh` file views in a `tools/post-execute` listener and repla
 - The whitelist is intentionally small and Windows/pwsh-shaped; new command forms need parser and alignment tests rather than a broader fallback.
 - The value-rewrite contract is tied to the shell tool's declared value/render pair; a host that changes that pair must update the hook and its tests.
 - Background and the exact parser/alignment rules are in [`dsh/shell-view.ts`](../../dsh/shell-view.ts) and the hook in [`dsh/shell-hook.ts`](../../dsh/shell-hook.ts).
+
+## Amendment (0.1.1): paged windows and the page header
+
+A live session paged a Markdown file with `Get-Content <file> | Select-Object -Skip 84 -First 16` and got raw stdout back. The whitelist admitted exactly one `Select-Object` bound, so the natural "show me lines 85-100" shape was unmodelled, and served views dropped the line positions the raw output had named.
+
+Three changes, same boundary:
+
+1. **`-Skip N -First M` is an exact window.** Either flag order parses to `{ kind: "window", skip, count }`; the view is admitted only when stdout has exactly `min(count, total - skip)` lines and the first aligned disk line is `skip + 1`. `-Last` refuses pairing — skip-then-last names no window that can be proved, so it passes through.
+2. **Served views print the shared page header.** `plan` prefixes the header built by `src/file-content/served-header.ts`: `[Bash view: <file> (lines a-b of N total)]`, or `(<N> lines total)` for a whole-file view. The grammar is the upstream one, not a new dialect, so the shell view and the read tool now name a range the same way and the positions the raw output used to carry stay visible.
+3. **`$var` paths refuse at parse.** A token beginning with `$` is not a path this seam can resolve; refusing it in `usablePath` moves the decision to parse time instead of letting a doomed file read fail later.

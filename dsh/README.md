@@ -147,20 +147,21 @@ around it with two `tools` listeners:
 
 `dsh/shell-view.ts` turns a whitelisted `pwsh`/`bash` file view into anchored
 rows for the same file on disk. It admits only commands whose output is the
-file's own lines (`Get-Content`/`type`/`cat`, an optional
-`Select-Object -First/-Last/-Skip` bound, `Select-String`, and `rg` with an
-explicit single file). `align` maps stdout lines to 1-based disk line numbers
-with a strictly increasing, unique match; search output's own `LINE:TEXT` /
+file's own lines (`Get-Content`/`type`/`cat`, a `Select-Object -First|-Last|-Skip`
+bound, the `-Skip N -First M` window in either order, `Select-String`, and `rg`
+with an explicit single file). `align` maps stdout lines to 1-based disk line
+numbers with a strictly increasing, unique match; search output's own `LINE:TEXT` /
 `PATH:LINE:TEXT` hints are used when present. `plan` then serves the aligned
 lines through the read tool's seam (governed decode, stat adoption, snapshots,
-leases) and returns `HASH│content` rows.
+leases), prefixes the shared `[Bash view: …]` page header built by
+`src/file-content/served-header.ts`, and returns `HASH│content` rows.
 
 `dsh/shell-hook.ts` installs this as a `tools/post-execute` listener for the
 `pwsh` and `bash` tools. Only a successful, untruncated foreground stdout whose
 view aligns uniquely is rewritten (only `stdout.text` changes; every other
-value field is copied); a failed call, truncated capture, unmodelled command,
-or ambiguous alignment passes the raw output through untouched. The hook never
-guesses.
+value field is copied); a failed call, truncated capture, unmodelled command —
+including a `;` statement or a `$var` path — or ambiguous alignment passes the
+raw output through untouched. The hook never guesses.
 
 ## Metrics
 

@@ -4,13 +4,14 @@
  *
  * Three steps, each fail-closed:
  * - {@link parse} admits only commands whose output is the file's own lines
- *   (`Get-Content`/`type`/`cat`, an optional `Select-Object -First/-Last/-Skip`
- *   bound, `Select-String`, and `rg` with an explicit single file);
+ *   (`Get-Content`/`type`/`cat`, a `Select-Object -First|-Last|-Skip` bound or
+ *   the `-Skip N -First M` window, `Select-String`, and `rg` with one explicit file);
  * - {@link align} maps the stdout lines back to disk lines with a monotonic
  *   match that must be unique — duplicate content without a unique position is
  *   ambiguous and refuses;
  * - {@link plan} serves the aligned lines through the read tool's seam (governed
- *   decode, stat adoption, snapshot materialization, leases) and returns
+ *   decode, stat adoption, snapshot materialization, leases), prints the shared
+ *   `[Bash view: …]` page header naming the served range, and returns
  *   `HASH│content` rows.
  *
  * Anything unmodelled — an unknown pipe, redirection, a wildcard path, formatted
@@ -19,7 +20,9 @@
  * @module dsh-hashline-edit/shell-view
  */
 
+import { BASH_VIEW_LABEL } from "../src/bash-view-banner.js";
 import { reportDiagnostic } from "../src/diagnostics.js";
+import { formatPageHeader } from "../src/file-content/served-header.js";
 import { HASH_SEP } from "../src/hashline/hash-identity.js";
 import type { ToolDependencies } from "./contracts.js";
 import { decodeFileLines, serveFileLines } from "./tools/read.js";
@@ -28,9 +31,17 @@ import { decodeFileLines, serveFileLines } from "./tools/read.js";
 export type ParsedShellCommand =
   | { readonly kind: "full"; readonly path: string }
   | {
+      /** One `Select-Object` bound. */
       readonly kind: "first" | "last" | "skip";
       readonly path: string;
       /** The `-First`/`-Last`/`-Skip` argument. */
+      readonly count: number;
+    }
+  | {
+      /** `Select-Object -Skip N -First M`: disk lines N+1 through N+M. */
+      readonly kind: "window";
+      readonly path: string;
+      readonly skip: number;
       readonly count: number;
     }
   | { readonly kind: "search"; readonly path: string };
@@ -53,6 +64,8 @@ export interface ShellViewPlan {
   readonly cwd: string;
   /** 1-based disk line numbers, ascending. */
   readonly lineNumbers: number[];
+  /** The shared `[Bash view: …]` page header naming the served range. */
+  readonly header: string;
   /** `HASH│content` rows for those lines, in line order. */
   readonly rows: string[];
 }
@@ -77,6 +90,9 @@ function usablePath(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   const path = value.trim();
   if (path.length === 0 || path.startsWith("-")) return undefined;
+  // WHY: a variable is not a path this seam can resolve; refusing it at parse time keeps the
+  // WHY: pass-through decision here instead of a doomed file read that fails later.
+  if (path.startsWith("$")) return undefined;
   if (/[*?[\]]/u.test(path)) return undefined;
   return path;
 }
@@ -149,29 +165,52 @@ function aliasPath(stage: readonly string[]): string | undefined {
   return usablePath(stage[1]);
 }
 
-/** `Select-Object -First|-Last|-Skip <n>`: exactly one bound, nothing else. */
-function selectObjectBound(
-  stage: readonly string[],
-): { kind: "first" | "last" | "skip"; count: number } | undefined {
+/** `Select-Object` bounds admitted by the whitelist. */
+interface SelectObjectBounds {
+  readonly skip?: number;
+  readonly first?: number;
+  readonly last?: number;
+}
+
+/**
+ * `Select-Object -First|-Last|-Skip <n>`: exactly one bound, or `-Skip N` paired with
+ * `-First M` in either order. Nothing else is admitted.
+ *
+ * WHY the pair is allowed: `-Skip N -First M` names an exact window (disk lines N+1
+ * through N+M), so stdout length and the first aligned line both stay checkable.
+ * WHY `-Last` refuses pairing: skip-then-last does not name a window this seam can prove.
+ */
+function selectObjectBounds(stage: readonly string[]): SelectObjectBounds | undefined {
   if (stage[0] === undefined || !eq(stage[0], "select-object")) return undefined;
-  let bound: { kind: "first" | "last" | "skip"; count: number } | undefined;
+  const seen: { skip?: number; first?: number; last?: number } = {};
   for (let index = 1; index < stage.length; index += 1) {
     const token = stage[index];
-    if (token === undefined || bound !== undefined) return undefined;
+    if (token === undefined) return undefined;
     const lower = token.toLowerCase();
-    let kind: "first" | "last" | "skip";
-    if (lower === "-first") kind = "first";
-    else if (lower === "-last") kind = "last";
-    else if (lower === "-skip") kind = "skip";
+    let key: "first" | "last" | "skip";
+    if (lower === "-first") key = "first";
+    else if (lower === "-last") key = "last";
+    else if (lower === "-skip") key = "skip";
     else return undefined;
     const raw = stage[index + 1];
     index += 1;
     if (raw === undefined || !/^\d+$/u.test(raw)) return undefined;
+    if (seen[key] !== undefined) return undefined;
     const count = Number(raw);
     if (!Number.isSafeInteger(count)) return undefined;
-    bound = { kind, count };
+    seen[key] = count;
   }
-  return bound;
+  const skip = seen.skip;
+  const firstBound = seen.first;
+  const lastBound = seen.last;
+  if (lastBound !== undefined && (skip !== undefined || firstBound !== undefined)) {
+    return undefined;
+  }
+  if (skip !== undefined && firstBound !== undefined) return { skip, first: firstBound };
+  if (skip !== undefined) return { skip };
+  if (firstBound !== undefined) return { first: firstBound };
+  if (lastBound !== undefined) return { last: lastBound };
+  return undefined;
 }
 
 /**
@@ -282,9 +321,23 @@ export function parse(command: string): ParsedShellCommand | undefined {
   const second = stages[1];
   if (stages.length !== 2 || second === undefined || !eq(head, "get-content")) return undefined;
   const path = getContentPath(first);
-  const bound = selectObjectBound(second);
-  if (path === undefined || bound === undefined) return undefined;
-  return { kind: bound.kind, path, count: bound.count };
+  const bounds = selectObjectBounds(second);
+  if (path === undefined || bounds === undefined) return undefined;
+  const firstBound = bounds.first;
+  const lastBound = bounds.last;
+  if (bounds.skip !== undefined && firstBound !== undefined) {
+    return { kind: "window", path, skip: bounds.skip, count: firstBound };
+  }
+  if (bounds.skip !== undefined && firstBound === undefined && lastBound === undefined) {
+    return { kind: "skip", path, count: bounds.skip };
+  }
+  if (firstBound !== undefined && bounds.skip === undefined && lastBound === undefined) {
+    return { kind: "first", path, count: firstBound };
+  }
+  if (lastBound !== undefined && bounds.skip === undefined && firstBound === undefined) {
+    return { kind: "last", path, count: lastBound };
+  }
+  return undefined;
 }
 
 /** First index in `sorted` strictly greater than `after`, or undefined. */
@@ -459,6 +512,11 @@ function alignTransform(
     return stdoutLines.length === total ? aligned : undefined;
   }
   if (command.kind === "search") return aligned;
+  if (command.kind === "window") {
+    const window = Math.min(command.count, Math.max(0, total - command.skip));
+    if (stdoutLines.length !== window) return undefined;
+    return aligned[0] === command.skip + 1 ? aligned : undefined;
+  }
   const expected =
     command.kind === "skip" ? Math.max(0, total - command.count) : Math.min(command.count, total);
   if (stdoutLines.length !== expected) return undefined;
@@ -517,7 +575,16 @@ export async function plan(
       if (row === undefined) return undefined;
       rows.push(`${row.hash}${HASH_SEP}${row.text}`);
     }
-    return { path: command.path, cwd: request.cwd, lineNumbers, rows };
+    const startLine = lineNumbers[0];
+    const endLine = lineNumbers[lineNumbers.length - 1];
+    if (startLine === undefined || endLine === undefined) return undefined;
+    const header = formatPageHeader({
+      label: BASH_VIEW_LABEL,
+      file: command.path,
+      totalLines: fileLines.length,
+      shownRange: { startLine, endLine },
+    });
+    return { path: command.path, cwd: request.cwd, lineNumbers, header, rows };
   } catch (error) {
     // WHY: a shell view is an optional convenience; an unreadable, oversized or
     // WHY: otherwise unservable target must leave the raw shell output intact.

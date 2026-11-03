@@ -130,11 +130,12 @@ The plugin installs a `tools/post-execute` listener for the host's `pwsh` and `b
 | Command shape | Served as |
 | --- | --- |
 | `Get-Content <file>`, `type <file>`, `cat <file>` | the file's lines |
-| `Get-Content <file> \| Select-Object -First/-Last/-Skip <N>` | the bounded slice |
+| `Get-Content <file> \| Select-Object -First\|-Last\|-Skip <N>` | the bounded slice |
+| `Get-Content <file> \| Select-Object -Skip N -First M` (either order) | disk lines N+1 through N+M |
 | `Select-String <pattern> <file>` | the matched lines, with their line numbers |
 | `rg <pattern> <file>` (explicit single file, no switches) | the matched lines, with their line numbers |
 
-Alignment is strict: stdout lines are mapped to 1-based disk line numbers with a monotonic, unique match (search output's own line numbers are used as hints). Anything the view cannot prove — an unknown pipeline, a wildcard path, formatted output, a truncated capture, a failed command — passes through byte-for-byte. The hook never guesses and never serves the wrong occurrence of a duplicated line.
+Alignment is strict: stdout lines are mapped to 1-based disk line numbers with a monotonic, unique match (search output's own line numbers are used as hints). Every served view is prefixed with the shared `[Bash view: <file> (lines a-b of N total)]` page header, so the positions the raw output used to name are not lost. Anything the view cannot prove — an unknown pipeline, a statement separator (`;`), a variable path (`$f`), a wildcard, formatted output, a truncated capture, a failed command — passes through byte-for-byte. The hook never guesses and never serves the wrong occurrence of a duplicated line.
 
 ## Encoding governance
 

@@ -129,6 +129,18 @@ describe("dsh shell view — parse", () => {
       path: "sample.txt",
       count: 2,
     });
+    expect(parse("Get-Content sample.txt | Select-Object -Skip 84 -First 16")).toEqual({
+      kind: "window",
+      path: "sample.txt",
+      skip: 84,
+      count: 16,
+    });
+    expect(parse("Get-Content sample.txt | Select-Object -First 16 -Skip 84")).toEqual({
+      kind: "window",
+      path: "sample.txt",
+      skip: 84,
+      count: 16,
+    });
     expect(parse("Select-String -Pattern beta -Path sample.txt")).toEqual({
       kind: "search",
       path: "sample.txt",
@@ -149,6 +161,10 @@ describe("dsh shell view — parse", () => {
     expect(parse("Select-String beta")).toBeUndefined();
     expect(parse("rg beta")).toBeUndefined();
     expect(parse("rg beta a.txt b.txt")).toBeUndefined();
+    expect(parse("$f='sample.txt'; Get-Content $f")).toBeUndefined();
+    expect(parse("Get-Content $f")).toBeUndefined();
+    expect(parse("Get-Content sample.txt | Select-Object -Skip 2 -Last 3")).toBeUndefined();
+    expect(parse("Get-Content sample.txt | Select-Object -First 2 -First 3")).toBeUndefined();
   });
 });
 
@@ -245,6 +261,7 @@ describe("dsh shell view — plan", () => {
       dir,
     );
     expect(skip?.lineNumbers).toEqual([3, 4, 5]);
+    expect(skip?.header).toBe("[Bash view: numbers.txt (lines 3-5 of 5 total)]");
   });
 
   it("passes through duplicate lines without a unique monotonic position", async () => {
@@ -287,5 +304,48 @@ describe("dsh shell view — plan", () => {
     expect(
       await runPlan("Get-Content sample.txt | Select-Object -First 1", ["alpha", "beta"], dir),
     ).toBeUndefined();
+  });
+
+  it("serves a -Skip N -First M window and names the range", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "paged.txt"), "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n", "utf-8");
+
+    const result = await runPlan(
+      "Get-Content paged.txt | Select-Object -Skip 2 -First 3",
+      ["l3", "l4", "l5"],
+      dir,
+    );
+
+    expect(result?.lineNumbers).toEqual([3, 4, 5]);
+    expect(result?.header).toBe("[Bash view: paged.txt (lines 3-5 of 8 total)]");
+    expect(rowTexts(result?.rows ?? [])).toEqual(["l3", "l4", "l5"]);
+  });
+
+  it("clamps a window that runs past EOF instead of guessing a shorter one", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "short.txt"), "l1\nl2\nl3\n", "utf-8");
+
+    const result = await runPlan(
+      "Get-Content short.txt | Select-Object -Skip 1 -First 10",
+      ["l2", "l3"],
+      dir,
+    );
+
+    expect(result?.lineNumbers).toEqual([2, 3]);
+    expect(result?.header).toBe("[Bash view: short.txt (lines 2-3 of 3 total)]");
+
+    const wrongLength = await runPlan(
+      "Get-Content short.txt | Select-Object -Skip 1 -First 10",
+      ["l2", "l3", "l4"],
+      dir,
+    );
+    expect(wrongLength).toBeUndefined();
+  });
+
+  it("passes a variable path through without touching the store", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "sample.txt"), "alpha\nbeta\n", "utf-8");
+
+    expect(await runPlan("Get-Content $f", ["alpha", "beta"], dir)).toBeUndefined();
   });
 });

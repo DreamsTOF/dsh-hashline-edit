@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-03
+
+### Fixes
+
+* **dsh:** extend the shell view to the `Select-Object -Skip N -First M` window (either flag order, clamped at EOF) and prefix every served view with the shared `[Bash view: …]` page header, so paged file views become editable and keep the line positions the raw output used to name; `$var` paths now refuse at parse instead of after a doomed file read, and `-Last` refuses pairing. ([ADR-0011](docs/adr/0011-shell-view-pwsh-alignment-value-rewrite.md))
+
+## [0.1.0] - 2026-11-03
+
 ### Features
 
 * **dsh:** add the dsh host layer as a separate `dsh/` tree over the upstream `pi-better-edit` semantic source, with upstream-as-base history, a cursor-based sync recorded in `dsh/UPSTREAM.md`, and a Windows-only `pnpm test:win` gate. The layer registers `read`, `edit`, and `undo_last_edit` on each agent's own scope, shadows the preset's built-in read/edit for that agent, and keeps the built-in write integration in the host write hook. ([ADR-0009](docs/adr/0009-dsh-host-layer-separate-tree-over-upstream.md), [ADR-0010](docs/adr/0010-one-served-key-agent-id.md))

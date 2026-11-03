@@ -58,7 +58,9 @@ beforeAll(() => {
 describe("dsh entry is installable from the local package", () => {
   it("names the dsh package", () => {
     expect(pkg.name).toBe("dsh-hashline-edit");
-    expect(pkg.version).toBe("0.1.0");
+    // WHY: this test owns the package identity, not the number; an exact version here fails every
+    // WHY: release. The shape is pinned instead — `npm publish` and the git tag carry the version.
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u);
   });
 
   it("declares the dsh bundle patch and a single entry", () => {

@@ -217,7 +217,9 @@ export function createShellHooks(deps: ShellHookDeps): ShellHooks {
       // WHY: the anchored block replaces stdout only; stderr, exit facts and
       // WHY: every other field ride the copied value unchanged, and the tool's
       // WHY: own render projection turns the rows into the model-facing text.
-      const anchoredText = `${planned.rows.join("\n")}\n`;
+      // WHY: the header names the served range, so the model keeps the positions the raw output
+      // WHY: used to carry. The upstream `[Bash view: …]` grammar is the single shape for it.
+      const anchoredText = `${planned.header}\n${planned.rows.join("\n")}\n`;
       deps.metrics?.record({
         tool: "shell_view",
         ok: true,

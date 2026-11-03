@@ -152,7 +152,11 @@ function stdoutText(decision: PostToolDecision): string {
 
 /** The `HASH│content` rows of a decision value, without the trailing newline. */
 function rowsOf(decision: PostToolDecision): string[] {
-  return stdoutText(decision).replace(/\n$/u, "").split("\n");
+  // WHY: the `[Bash view: …]` header is page chrome, asserted on its own; these helpers name rows.
+  return stdoutText(decision)
+    .replace(/\n$/u, "")
+    .split("\n")
+    .filter((line) => !line.startsWith("[Bash view: "));
 }
 
 describe("dsh shell hook", () => {
@@ -175,6 +179,7 @@ describe("dsh shell hook", () => {
     );
 
     const rows = rowsOf(decision);
+    expect(stdoutText(decision).split("\n")[0]).toBe("[Bash view: sample.ts (3 lines total)]");
     expect(rows).toHaveLength(3);
     expect(rows.map((row) => row.replace(HASH_ROW, "$2"))).toEqual(["aaa", "bbb", "ccc"]);
 
@@ -258,7 +263,9 @@ describe("dsh shell hook", () => {
     );
 
     const replaced = decision as unknown as { value: typeof value };
-    expect(replaced.value.stdout.text.replace(/\n$/u, "").split("\n")).toHaveLength(2);
+    const lines = replaced.value.stdout.text.replace(/\n$/u, "").split("\n");
+    expect(lines[0]).toBe("[Bash view: numbers.txt (2 lines total)]");
+    expect(lines.slice(1)).toHaveLength(2);
     expect(replaced.value.stderr).toEqual(value.stderr);
     expect(replaced.value.exitCode).toBe(0);
     expect(replaced.value.timeoutMs).toBe(120000);
