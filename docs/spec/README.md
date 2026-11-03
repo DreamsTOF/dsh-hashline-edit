@@ -24,6 +24,7 @@ This directory houses the formal engineering specifications for `pi-better-edit`
 | **[`boundary-duplication-removal.md`](boundary-duplication-removal.md)** | **ACTIVE** | Sole rationale and invariants for skipping boundary line pairing and retiring boundary duplication heuristics (no separate ADR). |
 | **[`stale-identity-reject-and-serve.md`](stale-identity-reject-and-serve.md)** | **ANALYSIS RECORD** | Detailed analysis and rationale for the Revision 25 stale identity rejection and recovery payload (normative text lives in `content-addressed-line-identity-mvcc.md` §9). Linked by [ADR-0018](../.archive_adrs/0018-region-scoped-rejection-serves.md) and [ADR-0020](../.archive_adrs/0020-unverified-range-replaces-unserved-range-boundary-rule-for-retired-identities.md). |
 | **[`mvcc-session-failure-handoff.md`](mvcc-session-failure-handoff.md)** | **TRIAGE RECORD** | Triage findings and failure handoff analysis for the Revision 25 patch (non-normative). Linked by [ADR-0018](../.archive_adrs/0018-region-scoped-rejection-serves.md). |
+| **[`sql-vue-feasibility-gate.md`](sql-vue-feasibility-gate.md)** | **EXPERIMENT RECORD** | SQL rejected after candidate wasm/real-corpus measurement; Vue SFC block tier and `section` kind mapping verified for read expansion. |
 
 ---
 
