@@ -15,7 +15,7 @@
  * @module dsh-hashline-edit/tools/edit
  */
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
+import type { FileDiff, ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { EDITS_MAX_ITEMS } from "../../src/constants.js";
 import { DomainError } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
@@ -41,7 +41,7 @@ import {
   upstreamContext,
 } from "./context.js";
 import { toDshToolError } from "./errors.js";
-import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
+import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `edit`. */
 export const EDIT_TOOL_NAME = "edit";
@@ -199,7 +199,34 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
     name: EDIT_TOOL_NAME,
     description: EDIT_DESCRIPTION,
     parameters: { ...EDIT_PARAMETERS, ...sandboxFields },
-    output: TOOL_RESULT_OUTPUT,
+    output: HASHLINE_RESULT_OUTPUT,
+    // WHY: the pending card shows the call's INTENT, the only thing a call-time presenter can know:
+    // WHY: each literal item's replacement text, with `oldText: null` because an anchored span's
+    // WHY: prior content is not available until the engine resolves it — the same null the preset's
+    // WHY: own overwrite card declares, and for the same reason.
+    presentCall(args) {
+      const file = pathOf(args) ?? "";
+      const diffs = intendedDiffs(args, file);
+      if (diffs.length === 0) {
+        return {
+          card: "generic",
+          title: `Edit ${file}`,
+          kind: "edit",
+          locations: [{ path: file }],
+        };
+      }
+      return {
+        card: "diff",
+        title: `Edit ${file}`,
+        diffs,
+        locations: [...new Set(diffs.map((diff) => diff.path))].map((path) => ({ path })),
+      };
+    },
+    // WHY: a failed or no-op call keeps the generic path; an applied one becomes the card its
+    // WHY: persisted hunks describe, so the completed state never falls back to raw text.
+    presentResult(args, result) {
+      return diffResultView(`Edit ${pathOf(args) ?? ""}`, result);
+    },
     async execute(args, exec) {
       const metrics = deps.metrics;
       const elapsed = metrics === undefined ? undefined : stopwatch();
@@ -263,6 +290,30 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
       }
     },
   });
+}
+
+/**
+ * The literal replacements one call intends, as call-time diff hunks: one per item that carries
+ * `text`, stamped with the file that item edits. Items without a literal — a `text_ref` copy or a
+ * deletion — carry no before/after text at this seam and are left out rather than guessed.
+ * @param args - the call's validated arguments.
+ * @param file - the call's own file, the fallback target for an item that names none.
+ * @returns the intended hunks, in item order; empty when no item carries literal text.
+ */
+function intendedDiffs(args: unknown, file: string): FileDiff[] {
+  const edits = (args as { edits?: unknown } | undefined)?.edits;
+  if (!Array.isArray(edits)) return [];
+  const diffs: FileDiff[] = [];
+  for (const item of edits) {
+    const record = item as { text?: unknown; file?: unknown } | undefined;
+    if (typeof record?.text !== "string") continue;
+    diffs.push({
+      path: typeof record.file === "string" ? record.file : file,
+      oldText: null,
+      newText: record.text,
+    });
+  }
+  return diffs;
 }
 
 /**

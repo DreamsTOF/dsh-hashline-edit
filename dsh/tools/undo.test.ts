@@ -9,7 +9,7 @@ import { chmodSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
+import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
 import type { SandboxController, ToolDependencies } from "../contracts.js";
 import { loadP } from "../../src/prompts.js";
 import { initHasher } from "../../src/hashline/hash-identity.js";
@@ -23,8 +23,10 @@ import {
   withTempDir,
   withTempFile,
 } from "../../test/support/fixtures.js";
+import { createLocalFileIO } from "../fs.js";
 import { buildEditTool } from "./edit.js";
 import { DshToolError } from "./errors.js";
+import { buildReadTool } from "./read.js";
 import { buildUndoTool, UNDO_DESCRIPTION, UNDO_TOOL_NAME } from "./undo.js";
 
 useTestHome();
@@ -51,6 +53,11 @@ const sandbox: SandboxController = {
 
 function toolDeps(): ToolDependencies {
   return { io: {} as ToolDependencies["io"], sandbox };
+}
+
+/** The read tool reads through a FileIO adapter, so its deps carry the local one. */
+function readDeps(): ToolDependencies {
+  return { io: createLocalFileIO(), sandbox };
 }
 
 function makeExec(cwd: string, name = UNDO_TOOL_NAME): ToolRunContext {
@@ -286,5 +293,253 @@ describe("undo tool description", () => {
     // WHY: the tool description is inlined while dsh/guidance.ts loads prompts/undo-last-edit.md, so
     // WHY: an upstream prompt edit must fail here instead of drifting the two model-facing texts.
     expect(UNDO_DESCRIPTION).toBe(loadP("../prompts/undo-last-edit.md").trim());
+  });
+});
+
+/**
+ * The presentation surface: what a host-local presenter sees for read/edit/undo. The assertions
+ * drive the definitions' own `presentCall`/`presentResult`/`presentationMeta`, so the wiring
+ * `defineTool` performs is covered rather than a copy of it.
+ */
+describe("dsh tool presentation", () => {
+  /** Project one result's metadata through the definition's own projector, as the registry does. */
+  function projectMeta(definition: ToolDefinition, args: unknown, value: unknown): unknown {
+    const projector = definition.output.presentationMeta as
+      | ((args: unknown, value: unknown) => unknown)
+      | undefined;
+    expect(typeof projector).toBe("function");
+    return projector?.(args, value);
+  }
+
+  /** Present a completed outcome the way the harness does: content, failure flag, projected meta. */
+  function presentResult(
+    definition: ToolDefinition,
+    args: unknown,
+    content: Array<{ type: string; text: string }>,
+    meta: unknown,
+    isError = false,
+  ): unknown {
+    const present = definition.presentResult as
+      | ((args: unknown, result: { content: unknown; isError: boolean; meta?: unknown }) => unknown)
+      | undefined;
+    expect(typeof present).toBe("function");
+    return present?.(args, { content, isError, ...(meta === undefined ? {} : { meta }) });
+  }
+
+  it("declares a call presenter, a result presenter and a metadata projector on all three tools", () => {
+    for (const definition of [
+      buildReadTool(readDeps()),
+      buildEditTool(toolDeps()),
+      buildUndoTool(toolDeps()),
+    ]) {
+      expect(typeof definition.presentCall).toBe("function");
+      expect(typeof definition.presentResult).toBe("function");
+      expect(typeof definition.output.presentationMeta).toBe("function");
+    }
+  });
+
+  it("renders an edit call as the diff of the literals it intends", () => {
+    const definition = buildEditTool(toolDeps());
+    const view = definition.presentCall?.({
+      file: "a.ts",
+      edits: [
+        { anchor_from: "AAA", anchor_to: "BBB", text: "one" },
+        { file: "b.ts", anchor_from: "CCC", anchor_to: "CCC", text: "two" },
+        {
+          anchor_from: "DDD",
+          anchor_to: "DDD",
+          text_ref: { anchor_from: "EEE", anchor_to: "EEE", mode: "copy" },
+        },
+      ],
+    } as never);
+    // WHY: `oldText: null` is the documented call-time spelling for "no prior content available",
+    // WHY: and an item without literal text contributes no guessed hunk.
+    expect(view).toEqual({
+      card: "diff",
+      title: "Edit a.ts",
+      diffs: [
+        { path: "a.ts", oldText: null, newText: "one" },
+        { path: "b.ts", oldText: null, newText: "two" },
+      ],
+      locations: [{ path: "a.ts" }, { path: "b.ts" }],
+    });
+  });
+
+  it("keeps the generic edit call card when no item carries literal text", () => {
+    const definition = buildEditTool(toolDeps());
+    expect(
+      definition.presentCall?.({
+        file: "a.ts",
+        edits: [
+          {
+            anchor_from: "AAA",
+            anchor_to: "AAA",
+            text_ref: { anchor_from: "BBB", anchor_to: "BBB", file: "b.ts", mode: "cut" },
+          },
+        ],
+      } as never),
+    ).toEqual({
+      card: "generic",
+      title: "Edit a.ts",
+      kind: "edit",
+      locations: [{ path: "a.ts" }],
+    });
+  });
+
+  it("projects an applied edit into hunks, a small metadata payload and the result card", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd, path }) => {
+      const anchors = await serve(cwd, "sample.ts");
+      const definition = buildEditTool(toolDeps());
+      const args = {
+        file: "sample.ts",
+        edits: [{ anchor_from: anchors[1], anchor_to: anchors[1], text: "BBB" }],
+      };
+      const value = (await definition.execute(args, makeExec(cwd, "edit"))) as unknown as Envelope;
+      const meta = projectMeta(definition, args, value);
+      // WHY: each side is the exact before/after text the annotated projection carried, so the card
+      // WHY: shows the applied change rather than the whole file.
+      // WHY: each side is the exact before/after text the annotated projection carried, so the card
+      // WHY: shows the applied change rather than the whole file — and exactly ONE hunk, because a
+      // WHY: collapsed context gap must not project as a second, empty one.
+      const diffs = (
+        meta as { diffs: Array<{ path: string; oldText: string | null; newText: string }> }
+      ).diffs;
+      expect(diffs).toHaveLength(1);
+      expect(diffs[0]?.path).toBe("sample.ts");
+      expect(diffs[0]?.oldText).toContain("bbb");
+      expect(diffs[0]?.newText).toContain("BBB");
+      // WHY: metadata rides the session log beside every result, so it stays far below the diff text
+      // WHY: the model sees; this is the measured size for a one-line change.
+      expect(JSON.stringify(meta).length).toBeLessThan(1_024);
+      expect(presentResult(definition, args, value.content, meta)).toEqual({
+        card: "diff",
+        title: "Edit sample.ts",
+        diffs,
+      });
+      expect(await readFile(path, "utf-8")).toBe("aaa\nBBB\nccc\n");
+    });
+  });
+
+  it("renders a successful undo as the diff of the change it reverted", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd, path }) => {
+      await editMiddleLine(cwd);
+      const definition = buildUndoTool(toolDeps());
+      const args = { path: "sample.ts" };
+      const value = (await definition.execute(args, makeExec(cwd))) as unknown as Envelope;
+      const meta = projectMeta(definition, args, value);
+      const card = presentResult(definition, args, value.content, meta) as {
+        card: string;
+        title: string;
+        diffs: Array<{ path: string; oldText: string | null; newText: string }>;
+      };
+      expect(card).toMatchObject({ card: "diff", title: "Undo sample.ts" });
+      expect(card.diffs).toHaveLength(1);
+      expect(card.diffs[0]?.oldText).toContain("BBB");
+      expect(card.diffs[0]?.newText).toContain("bbb");
+      expect(await readFile(path, "utf-8")).toBe("aaa\nbbb\nccc\n");
+    });
+  });
+
+  it("keeps the generic result card for a refusal or an unusable payload", () => {
+    const definition = buildUndoTool(toolDeps());
+    const args = { path: "sample.ts" };
+    const refused = [{ type: "text", text: "no history" }];
+    expect(presentResult(definition, args, refused, undefined, true)).toBeUndefined();
+    expect(presentResult(definition, args, refused, { diffs: "nope" })).toBeUndefined();
+    expect(presentResult(definition, args, refused, { diffs: [] })).toBeUndefined();
+  });
+
+  it("projects a served read into the file card, keeping the window's own line numbers", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\nccc\nddd\n", async ({ cwd }) => {
+      const definition = buildReadTool(readDeps());
+      const args = { path: "sample.ts", offset: 2, limit: 2 };
+      const value = (await definition.execute(args, makeExec(cwd, "read"))) as unknown as {
+        text: string;
+        presentation: {
+          path: string;
+          offset: number;
+          lines: Array<{ number: number; text: string }>;
+          totalLines: number;
+        };
+      };
+      expect(value.presentation).toEqual({
+        path: "sample.ts",
+        offset: 2,
+        lines: [
+          { number: 2, text: "bbb" },
+          { number: 3, text: "ccc" },
+        ],
+        totalLines: 4,
+      });
+      const content = [{ type: "text", text: value.text }];
+      expect(
+        presentResult(definition, args, content, projectMeta(definition, args, value)),
+      ).toEqual({
+        card: "read",
+        title: "Read sample.ts",
+        path: "sample.ts",
+        offset: 2,
+        lines: [
+          { number: 2, text: "bbb" },
+          { number: 3, text: "ccc" },
+        ],
+        totalLines: 4,
+        content,
+      });
+    });
+  });
+
+  it("serves a verbatim read's lines from its own page range", async () => {
+    await withTempDir("dsh-read-verbatim-", async (dir) => {
+      await writeFile(join(dir, "sample.txt"), "aaa\nbbb\nccc\nddd\n", "utf-8");
+      const definition = buildReadTool(readDeps());
+      const args = { path: "sample.txt", mode: "verbatim", offset: 2, limit: 2 };
+      const value = (await definition.execute(args, makeExec(dir, "read"))) as unknown as {
+        presentation: {
+          offset: number;
+          lines: Array<{ number: number; text: string }>;
+          totalLines: number;
+        };
+      };
+      expect(value.presentation).toEqual({
+        path: "sample.txt",
+        offset: 2,
+        lines: [
+          { number: 2, text: "bbb" },
+          { number: 3, text: "ccc" },
+        ],
+        totalLines: 4,
+      });
+    });
+  });
+
+  it("caps the read card payload at the same order as the preset read's own metadata", async () => {
+    await withTempDir("dsh-read-card-", async (dir) => {
+      const text = `${Array.from({ length: 500 }, (_unused, index) => `line ${index + 1}`).join("\n")}\n`;
+      await writeFile(join(dir, "big.txt"), text, "utf-8");
+      const definition = buildReadTool(readDeps());
+      const args = { path: "big.txt", offset: 1, limit: 500 };
+      const value = (await definition.execute(args, makeExec(dir, "read"))) as unknown as {
+        presentation: { lines: Array<{ number: number; text: string }>; totalLines: number };
+      };
+      // WHY: the card is bounded even when the file is not — the payload is persisted per result —
+      // WHY: while `totalLines` stays the file's exact count so the card can still say "N of M".
+      expect(value.presentation.lines.length).toBe(400);
+      expect(value.presentation.totalLines).toBe(500);
+      const meta = projectMeta(definition, args, value);
+      const bytes = JSON.stringify(meta).length;
+      // WHY: our payload is exactly the shape the preset's read projects for one window
+      // WHY: (`{path, offset, lines, totalLines}`), so its size is the same order by construction:
+      // WHY: measured here against that very shape over the same lines.
+      expect(bytes).toBe(
+        JSON.stringify({
+          path: "big.txt",
+          offset: 1,
+          lines: value.presentation.lines,
+          totalLines: 500,
+        }).length,
+      );
+      expect(bytes).toBeLessThan(32 * 1_024);
+    });
   });
 });

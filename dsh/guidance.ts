@@ -18,13 +18,17 @@
  *
  * WHY the resolver is synchronous while materialization is async: the host seam
  * `registerGuidanceSections` is synchronous (it runs inside the agent effect and
- * returns the disposer), so reading three small override files at agent
- * creation is the honest shape; seeding the home is a boot concern and stays
- * async.
+ * WHY the resolver is synchronous while materialization is async: the host seam
+ * `registerGuidanceSections` is synchronous (it runs inside the agent effect and
+ * returns the disposer), while seeding the home is a boot concern and stays
+ * async. The REGISTRATION is synchronous; the TEXT is not frozen by it — each
+ * section registers a provider that re-resolves its override on every prompt
+ * assembly through an `(mtime, size)` cache, so an edit reaches the model on the
+ * next step instead of the next session.
  *
  * @module dsh-hashline-edit/guidance
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -202,13 +206,47 @@ export interface GuidanceResolution {
   readonly malformed?: { readonly file: string; readonly reason: string };
 }
 
-function readOverride(path: string): string | undefined {
+/**
+ * One override file's cached read: the `(mtime, size)` identity of the bytes that produced
+ * `content`, so a later caller re-reads only when the file actually changed.
+ */
+interface OverrideCacheEntry {
+  readonly key: string;
+  readonly content: string | undefined;
+}
+
+/**
+ * WHY a module-level cache: the provider below runs on every prompt assembly, and the steady state
+ * must be one `stat` per section rather than one read. Keyed by path, so a preset the composition
+ * stops naming simply stops being asked for.
+ */
+const overrideCache = new Map<string, OverrideCacheEntry>();
+
+/** The `(mtime, size)` identity of one override file, or `missing` when it is not there yet. */
+function overrideKey(path: string): string {
   try {
-    return readFileSync(path, "utf-8");
+    const stat = statSync(path);
+    return `${stat.mtimeMs}:${stat.size}`;
   } catch (error) {
-    if (errCode(error) === "ENOENT") return undefined;
+    if (errCode(error) === "ENOENT") return "missing";
     throw error;
   }
+}
+
+/**
+ * Read one override file through the mtime cache: unchanged bytes come from memory, changed bytes
+ * are re-read on the spot, and a file that appears (or disappears) changes the key by itself — so a
+ * user edit is visible to the very next prompt assembly while an untouched file costs one `stat`.
+ * @param path - the override file's absolute path.
+ * @returns the file's UTF-8 text, or `undefined` when it does not exist.
+ */
+function readOverride(path: string): string | undefined {
+  const key = overrideKey(path);
+  const cached = overrideCache.get(path);
+  if (cached !== undefined && cached.key === key) return cached.content;
+  const content = key === "missing" ? undefined : readFileSync(path, "utf-8");
+  overrideCache.set(path, { key, content });
+  return content;
 }
 
 /**
@@ -455,7 +493,7 @@ interface SystemPromptRegistry {
   section(section: {
     readonly name: string;
     readonly order: number;
-    readonly text: string;
+    readonly text: string | ((context: { readonly scope?: unknown }) => string);
   }): () => void;
   getSectionOrder?(name: string): number;
 }
@@ -522,6 +560,59 @@ function compiledSections(orderFor: (section: GuidanceSection) => number): Secti
 }
 
 /**
+ * Resolve one section's text for the NEXT prompt assembly.
+ *
+ * WHY the provider re-resolves rather than capturing the text once: the harness assembles a prompt
+ * for each step of a session, and the override files are this plugin's user-editable surface — an
+ * edit must reach the model on the next step, not only in a session created afterwards. The read
+ * behind it is cached by `(mtime, size)`, so the steady state is one `stat` per section.
+ *
+ * Fail-open: a read failure keeps the compiled default and warns once per failing file, because a
+ * broken override must never break a prompt.
+ *
+ * @param rootCtx - the scope the warning goes to.
+ * @param section - the section being resolved.
+ * @param presetId - the preset directory the override lives under.
+ * @param homeDir - the plugin guidance home.
+ * @param orderFor - the live harness slot order for this section.
+ * @param warned - files already reported, so one broken override warns once.
+ * @returns the text the model should see on this assembly.
+ */
+function resolveSectionText(
+  rootCtx: Context,
+  section: GuidanceSection,
+  presetId: string,
+  homeDir: string,
+  orderFor: (section: GuidanceSection) => number,
+  warned: Set<string>,
+): string {
+  try {
+    const resolved = resolveSection(section.name, { presetId, homeDir, defaultOrder: orderFor });
+    const malformed = resolved.malformed;
+    if (malformed !== undefined && !warned.has(malformed.file)) {
+      warned.add(malformed.file);
+      warn(
+        rootCtx,
+        `ignoring malformed guidance override ${malformed.file}: ${malformed.reason}; using compiled default`,
+      );
+    }
+    return resolved.text;
+  } catch (error) {
+    const file = join(homeDir, presetId, section.file);
+    if (!warned.has(file)) {
+      warned.add(file);
+      warn(
+        rootCtx,
+        `guidance section ${section.name} could not be re-read; using compiled default: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    return section.renderDefault();
+  }
+}
+
+/**
  * Register the three hashline guidance sections on one agent's own scope layer,
  * shadowing the preset's built-in tool guidance. The seam is synchronous (it
  * returns the exact disposer for the agent effect): override files are read
@@ -569,7 +660,15 @@ export function registerGuidanceSections(rootCtx: Context, agentCtx: Context): (
   }
 
   const disposers: Array<() => void> = [];
-  for (const section of sections) {
+  // WHY: one warning per broken file, however many times a prompt assembly re-resolves it.
+  const warned = new Set<string>();
+  // WHY: index-paired rather than looked up by name — `composeSections` and `compiledSections`
+  // WHY: both map `GUIDANCE_SECTIONS` in order, so position IS the definition's identity here —
+  // WHY: and the provider needs the definition (its file and its compiled default), not the
+  // WHY: resolved override, which is exactly what `sections` carries.
+  for (let index = 0; index < sections.length; index++) {
+    const section = sections[index]!;
+    const definition = GUIDANCE_SECTIONS[index]!;
     if (section.malformed !== undefined) {
       warn(
         rootCtx,
@@ -577,7 +676,15 @@ export function registerGuidanceSections(rootCtx: Context, agentCtx: Context): (
       );
     }
     try {
-      disposers.push(registry.section(section));
+      // WHY: the text provider is what makes an edited override file effective on the NEXT step:
+      // WHY: a string captured here would keep this agent's prompt frozen until a new session.
+      disposers.push(
+        registry.section({
+          name: section.name,
+          order: section.order,
+          text: () => resolveSectionText(rootCtx, definition, presetId, homeDir, orderFor, warned),
+        }),
+      );
     } catch (error) {
       warn(
         rootCtx,

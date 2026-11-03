@@ -3,7 +3,7 @@
  * resolution, home materialization, and the host registration seam.
  */
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,7 +63,7 @@ afterEach(async () => {
 interface RegisteredSection {
   name: string;
   order: number;
-  text: string;
+  text: string | ((context: unknown) => string);
 }
 
 function fakeAgent(options: {
@@ -89,6 +89,40 @@ function fakeAgent(options: {
     };
   }
   return { ctx: { systemPrompt: registry } as unknown as Context, sections };
+}
+
+/**
+ * Resolve one registered section's text the way the harness does: through the provider the
+ * registration installed, which is what makes an edited override file visible to the next step.
+ * @param sections - the fake registry's registered sections.
+ * @param name - the section name to resolve.
+ * @returns the text the model would see on this assembly.
+ */
+function registeredText(sections: Map<string, RegisteredSection>, name: string): string {
+  const section = sections.get(name);
+  if (section === undefined) throw new Error(`section ${name} is not registered`);
+  return typeof section.text === "function" ? section.text({}) : section.text;
+}
+
+/**
+ * Save one override file the way an editor does: write it beside the target, then swap it in. A
+ * registration kicks off an asynchronous materialization pass that heals a file it reads as BLANK,
+ * and a plain `writeFile` is observable mid-truncate by that pass; the swap leaves no such state,
+ * and the retry rides out a handle the pass still holds on Windows.
+ * @param path - the override file's absolute path.
+ * @param text - the new body.
+ */
+async function saveOverride(path: string, text: string): Promise<void> {
+  await writeFile(`${path}.tmp`, text, "utf-8");
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(`${path}.tmp`, path);
+      return;
+    } catch (error) {
+      if (attempt >= 9) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
 }
 
 function fakeRoot(options: { presetId?: string; warnings?: string[] }): Context {
@@ -305,7 +339,7 @@ describe("registerGuidanceSections", () => {
     process.env.DSH_HOME = dshHome;
     const home = guidanceHomeDir();
     await ensurePresetGuidance(home);
-    await writeFile(join(home, "standard", "edit.md"), "---\norder: 77\n---\n\nOVERRIDE EDIT");
+    await saveOverride(join(home, "standard", "edit.md"), "---\norder: 77\n---\n\nOVERRIDE EDIT");
 
     const warnings: string[] = [];
     const root = fakeRoot({ presetId: "standard", warnings });
@@ -317,14 +351,12 @@ describe("registerGuidanceSections", () => {
       "tool:read",
       "tool:undo_last_edit",
     ]);
-    expect(agent.sections.get("tool:edit")).toEqual({
-      name: "tool:edit",
-      order: 77,
-      text: "OVERRIDE EDIT",
-    });
+    expect(agent.sections.get("tool:edit")?.name).toBe("tool:edit");
+    expect(agent.sections.get("tool:edit")?.order).toBe(77);
+    expect(registeredText(agent.sections, "tool:edit")).toBe("OVERRIDE EDIT");
     // WHY: the seeded read.md carries its compiled order, so the file wins over the slot.
     expect(agent.sections.get("tool:read")?.order).toBe(1100);
-    expect(agent.sections.get("tool:read")?.text).toBe(renderSectionDefault("tool:read"));
+    expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
     expect(agent.sections.get("tool:undo_last_edit")?.order).toBe(1310);
     expect(warnings).toEqual([]);
 
@@ -343,7 +375,7 @@ describe("registerGuidanceSections", () => {
     expect(agent.sections.get("tool:edit")?.order).toBe(950);
     // WHY: the undo section owns no harness slot and keeps its compiled order.
     expect(agent.sections.get("tool:undo_last_edit")?.order).toBe(1310);
-    expect(agent.sections.get("tool:read")?.text).toBe(renderSectionDefault("tool:read"));
+    expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
     expect(warnings).toEqual([]);
     dispose();
   });
@@ -386,14 +418,14 @@ describe("registerGuidanceSections", () => {
         expect(existsSync(join(home, FALLBACK_PRESET_ID, section.file)), section.file).toBe(true);
       }
     });
-    expect(first.sections.get("tool:read")?.text).toBe(renderSectionDefault("tool:read"));
+    expect(registeredText(first.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
     disposeFirst();
 
     // A user override in the fallback directory reaches the next registration.
-    await writeFile(join(home, FALLBACK_PRESET_ID, "read.md"), "FALLBACK OVERRIDE");
+    await saveOverride(join(home, FALLBACK_PRESET_ID, "read.md"), "FALLBACK OVERRIDE");
     const second = fakeAgent({ withOrder: false });
     const disposeSecond = registerGuidanceSections(fakeRoot({ warnings }), second.ctx);
-    expect(second.sections.get("tool:read")?.text).toBe("FALLBACK OVERRIDE");
+    expect(registeredText(second.sections, "tool:read")).toBe("FALLBACK OVERRIDE");
     disposeSecond();
 
     // Seeded once: re-materializing never clobbers the user-edited file.
@@ -409,8 +441,8 @@ describe("registerGuidanceSections", () => {
     process.env.DSH_HOME = dshHome;
     const home = guidanceHomeDir();
     await ensurePresetGuidance(home);
-    await writeFile(join(home, "standard", "read.md"), "COMPOSED OVERRIDE");
-    await writeFile(join(home, FALLBACK_PRESET_ID, "read.md"), "FALLBACK OVERRIDE");
+    await saveOverride(join(home, "standard", "read.md"), "COMPOSED OVERRIDE");
+    await saveOverride(join(home, FALLBACK_PRESET_ID, "read.md"), "FALLBACK OVERRIDE");
 
     const warnings: string[] = [];
     const agent = fakeAgent({ withOrder: false });
@@ -418,8 +450,98 @@ describe("registerGuidanceSections", () => {
       fakeRoot({ presetId: "standard", warnings }),
       agent.ctx,
     );
-    expect(agent.sections.get("tool:read")?.text).toBe("COMPOSED OVERRIDE");
+    expect(registeredText(agent.sections, "tool:read")).toBe("COMPOSED OVERRIDE");
     expect(warnings).toEqual([]);
+    dispose();
+  });
+
+  it("re-resolves an edited override on the next assembly instead of freezing the installed text", async () => {
+    const dshHome = await tempDir("dsh-home-");
+    process.env.DSH_HOME = dshHome;
+    const home = guidanceHomeDir();
+    // WHY: an unknown preset directory is never materialized (`ensurePresetGuidance` does not
+    // WHY: fabricate custom preset files), so this test owns the file and no seeding pass races it.
+    await mkdir(join(home, "custom-preset"), { recursive: true });
+    const warnings: string[] = [];
+    const agent = fakeAgent({ withOrder: false });
+    const dispose = registerGuidanceSections(
+      fakeRoot({ presetId: "custom-preset", warnings }),
+      agent.ctx,
+    );
+
+    expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
+
+    // WHY: registration happens once per agent, so the edits below can only reach the model through
+    // WHY: the provider being called again — the very call the harness makes for the next step.
+    await saveOverride(join(home, "custom-preset", "read.md"), "EDITED WHILE RUNNING");
+    expect(registeredText(agent.sections, "tool:read")).toBe("EDITED WHILE RUNNING");
+
+    await saveOverride(join(home, "custom-preset", "read.md"), "EDITED AGAIN, LONGER");
+    expect(registeredText(agent.sections, "tool:read")).toBe("EDITED AGAIN, LONGER");
+    expect(warnings).toEqual([]);
+    dispose();
+  });
+
+  it("falls back to the compiled default when an override disappears mid-session", async () => {
+    const dshHome = await tempDir("dsh-home-");
+    process.env.DSH_HOME = dshHome;
+    const home = guidanceHomeDir();
+    await mkdir(join(home, "custom-preset"), { recursive: true });
+    await saveOverride(join(home, "custom-preset", "read.md"), "TRANSIENT OVERRIDE");
+    const agent = fakeAgent({ withOrder: false });
+    const dispose = registerGuidanceSections(
+      fakeRoot({ presetId: "custom-preset", warnings: [] }),
+      agent.ctx,
+    );
+
+    expect(registeredText(agent.sections, "tool:read")).toBe("TRANSIENT OVERRIDE");
+
+    await rm(join(home, "custom-preset", "read.md"));
+    expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
+    dispose();
+  });
+
+  it("keeps the compiled default and warns once when an override turns malformed mid-session", async () => {
+    const dshHome = await tempDir("dsh-home-");
+    process.env.DSH_HOME = dshHome;
+    const home = guidanceHomeDir();
+    await ensurePresetGuidance(home);
+    const warnings: string[] = [];
+    const agent = fakeAgent({ withOrder: false });
+    const dispose = registerGuidanceSections(
+      fakeRoot({ presetId: "standard", warnings }),
+      agent.ctx,
+    );
+
+    await saveOverride(join(home, "standard", "read.md"), "---\norder: nope\n---\n\nbody");
+    const malformed = (): number =>
+      warnings.filter((warning) => warning.includes("malformed guidance override")).length;
+    expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
+    expect(malformed()).toBe(1);
+    // WHY: one warning per broken file, however many times a prompt assembly re-resolves it.
+    expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
+    expect(malformed()).toBe(1);
+    dispose();
+  });
+
+  it("keeps the compiled default when an override cannot be read at all", async () => {
+    const dshHome = await tempDir("dsh-home-");
+    process.env.DSH_HOME = dshHome;
+    const home = guidanceHomeDir();
+    await ensurePresetGuidance(home);
+    const warnings: string[] = [];
+    const agent = fakeAgent({ withOrder: false });
+    const dispose = registerGuidanceSections(
+      fakeRoot({ presetId: "standard", warnings }),
+      agent.ctx,
+    );
+
+    // WHY: a directory where the file belongs is the deterministic unreadable case — the stat
+    // WHY: succeeds, the read throws, and the provider must fail open onto the compiled default.
+    await rm(join(home, "standard", "read.md"));
+    await mkdir(join(home, "standard", "read.md"), { recursive: true });
+    expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
+    expect(warnings.some((warning) => warning.includes("could not be re-read"))).toBe(true);
     dispose();
   });
 });

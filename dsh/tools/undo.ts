@@ -46,7 +46,7 @@ import {
   upstreamContext,
 } from "./context.js";
 import { DshToolError, domainCodeOf, toDshToolError } from "./errors.js";
-import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
+import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
 
 /** dsh tool name; `undo_last_edit` is plugin-owned (no preset shadow). */
 export const UNDO_TOOL_NAME = "undo_last_edit";
@@ -81,7 +81,23 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
       path: { type: "string", required: true, description: "Path to the file to undo" },
       ...sandboxFields,
     },
-    output: TOOL_RESULT_OUTPUT,
+    output: HASHLINE_RESULT_OUTPUT,
+    // WHY: an undo call names only its path, so the pending card is a located generic row: there is
+    // WHY: no intended change to preview before the reverted content is known.
+    presentCall(args) {
+      const path = pathOf(args) ?? "";
+      return {
+        card: "generic",
+        title: `Undo ${path}`,
+        kind: "edit",
+        locations: [{ path }],
+      };
+    },
+    // WHY: the reverted change is the diff card's content, so a successful undo renders exactly like
+    // WHY: the edit it reverted; a refusal keeps the generic path.
+    presentResult(args, result) {
+      return diffResultView(`Undo ${pathOf(args) ?? ""}`, result);
+    },
     async execute(args, exec) {
       const metrics = deps.metrics;
       const elapsed = metrics === undefined ? undefined : stopwatch();

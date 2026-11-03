@@ -118,10 +118,26 @@ const READ_DESCRIPTION =
 /** The render modes admission accepts; `served` is the default. */
 const RENDER_MODES = ["served", "verbatim"] as const;
 
-/** The `{ text, warning? }` value the tool returns; `warning` is a separate second block. */
+/**
+ * The structured read projection a UI card renders: the exact lines of the page, each with its own
+ * file line number, plus the file's total so the card can show "showing N of M".
+ *
+ * WHY the tool carries it in its value: a card that re-derived line numbers from the served page
+ * would have to guess them across omitted ranges, and the built-in `read` has the same data in its
+ * own canonical value for the same reason. `text` stays the model-facing page, unchanged.
+ */
+type ReadPresentation = {
+  readonly path: string;
+  readonly offset: number;
+  readonly lines: Array<{ readonly number: number; readonly text: string }>;
+  readonly totalLines: number;
+};
+
+/** The `{ text, warning?, presentation? }` value the tool returns; `warning` is a separate second block. */
 interface ReadResult {
   text: string;
   warning?: string;
+  presentation?: ReadPresentation;
 }
 
 /** Optional host wiring for the read tool, mirroring `regRead`'s provider option. */
@@ -710,7 +726,8 @@ async function readAndServe(
     // WHY: this session has seen the target, and it has — only the served lease is
     // WHY: withheld, because a reference read writes no served state.
     await deps.observations?.publish(prepared.absolutePath, exec, { signal: ctx.signal });
-    return { text };
+    const presentation = readPresentationFor(prepared, request);
+    return { text, ...(presentation === undefined ? {} : { presentation }) };
   }
   const warning = await recordServed(
     prepared,
@@ -722,7 +739,102 @@ async function readAndServe(
   // WHY: the built-in write that follows is refused as "file has not been read"
   // WHY: and re-reading can never clear it.
   await deps.observations?.publish(prepared.absolutePath, exec, { signal: ctx.signal });
-  return { text, ...(warning !== undefined ? { warning } : {}) };
+  const presentation = readPresentationFor(prepared, request);
+  return {
+    text,
+    ...(warning !== undefined ? { warning } : {}),
+    ...(presentation === undefined ? {} : { presentation }),
+  };
+}
+
+/**
+ * WHY these caps: a card is a reading aid, not the payload — the metadata is persisted in the
+ * session log beside every read, so it stays within the same order as the preset's own read meta
+ * (which carries the lines its byte cap already bounded). The first lines are the ones the window
+ * starts at, so truncating the tail keeps `offset` and every number in it exact.
+ */
+const MAX_PRESENTATION_LINES = 400;
+const MAX_PRESENTATION_LINE_CHARS = 2_048;
+
+/** Cut one line at the character budget, naming the cut so the card never reads as the whole line. */
+function capPresentationLine(text: string): string {
+  return text.length <= MAX_PRESENTATION_LINE_CHARS
+    ? text
+    : `${text.slice(0, MAX_PRESENTATION_LINE_CHARS)}…`;
+}
+
+/**
+ * Project the page the read just rendered into the structured card payload: every shown line with
+ * its own file line number, then the file's exact total.
+ *
+ * WHY `served` is the source: it is the list the read itself rendered and leased, so a number here
+ * can never disagree with the row the model saw. A verbatim read leases nothing, so its lines come
+ * from the page's own `shownRange` instead.
+ *
+ * @param prepared - the prepared text page this call rendered.
+ * @param request - the admitted read request, whose path the card labels.
+ * @returns the card payload, or `undefined` when the call rendered no file content.
+ */
+function readPresentationFor(
+  prepared: PrepareResult,
+  request: AdmittedRequest,
+): ReadPresentation | undefined {
+  if (prepared.kind !== "text") return undefined;
+  const lines = splitLines(prepared.normalized);
+  let shown = prepared.served
+    .map((row) => ({
+      number: row.position + 1,
+      text: capPresentationLine(lines[row.position] ?? ""),
+    }))
+    .sort((left, right) => left.number - right.number);
+  if (shown.length === 0 && prepared.shownRange !== undefined) {
+    shown = [];
+    for (
+      let number = prepared.shownRange.startLine;
+      number <= prepared.shownRange.endLine;
+      number++
+    ) {
+      const text = lines[number - 1];
+      if (text === undefined) break;
+      shown.push({ number, text: capPresentationLine(text) });
+    }
+  }
+  if (shown.length === 0) return undefined;
+  const capped = shown.slice(0, MAX_PRESENTATION_LINES);
+  return {
+    path: request.file,
+    offset: capped[0]!.number,
+    lines: capped,
+    totalLines: prepared.lineTotals.split,
+  };
+}
+
+/**
+ * Narrow persisted metadata back to the card payload, applying the same shape gate the built-in
+ * Web Client applies: a malformed payload is absent, never half-rendered.
+ * @param meta - the durable metadata projected by the read output declaration.
+ * @returns the card payload, or `undefined` when it is not usable.
+ */
+function readPresentationOf(meta: unknown): ReadPresentation | undefined {
+  if (typeof meta !== "object" || meta === null || Array.isArray(meta)) return undefined;
+  const { path, offset, lines, totalLines } = meta as Record<string, unknown>;
+  if (typeof path !== "string" || path === "") return undefined;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 1) return undefined;
+  if (typeof totalLines !== "number" || !Number.isInteger(totalLines) || totalLines < 0)
+    return undefined;
+  if (!Array.isArray(lines)) return undefined;
+  const narrowed: Array<{ number: number; text: string }> = [];
+  let previous = offset - 1;
+  for (const line of lines) {
+    if (typeof line !== "object" || line === null || Array.isArray(line)) return undefined;
+    const { number, text } = line as Record<string, unknown>;
+    if (typeof number !== "number" || !Number.isInteger(number) || number <= previous)
+      return undefined;
+    if (number > totalLines || typeof text !== "string") return undefined;
+    previous = number;
+    narrowed.push({ number, text });
+  }
+  return { path, offset, lines: narrowed, totalLines };
 }
 
 /**
@@ -812,6 +924,7 @@ export function buildReadTool(
         properties: {
           text: { type: "string", required: true },
           warning: { type: "string" },
+          presentation: { type: "json" },
         },
         additionalProperties: false,
       },
@@ -820,7 +933,58 @@ export function buildReadTool(
         if (value.warning !== undefined) blocks.push({ type: "text", text: value.warning });
         return blocks;
       },
+      // WHY: the card's own payload is projected here, not inside `render`: the model-facing page
+      // WHY: stays byte-identical while a UI gets the structured lines it cannot re-derive.
+      // SAFETY: the payload is strings, numbers and arrays only, so it is lossless JSON by
+      // SAFETY: construction; the registry re-snapshots it before it is persisted.
+      presentationMeta: ((_args: unknown, value: ReadResult) =>
+        value.presentation ?? {}) as unknown as NonNullable<
+        ToolDefinition["output"]["presentationMeta"]
+      >,
     },
+    // WHY: the pending card stays generic: a read call carries no content until `execute`
+    // WHY: returns, which is exactly the comment the preset's own `read` carries.
+    presentCall(args) {
+      const path = typeof args.path === "string" ? args.path : "";
+      const offset =
+        typeof args.offset === "number" && Number.isInteger(args.offset) && args.offset >= 1
+          ? args.offset
+          : undefined;
+      const limit =
+        typeof args.limit === "number" && Number.isInteger(args.limit) && args.limit > 0
+          ? args.limit
+          : undefined;
+      const from = offset ?? 1;
+      const window =
+        limit !== undefined
+          ? ` (${from} - ${from + limit - 1})`
+          : offset !== undefined
+            ? ` (from line ${offset})`
+            : "";
+      return {
+        card: "generic",
+        title: `Read ${path}${window}`,
+        kind: "read",
+        locations: [{ path, line: from }],
+      };
+    },
+    // WHY: a failed or unsupported read keeps the generic card; a served one becomes the
+    // WHY: line-numbered file card, rebuilt from the metadata projected below.
+    presentResult(_args, result) {
+      if (result.isError) return undefined;
+      const presentation = readPresentationOf(result.meta);
+      if (presentation === undefined) return undefined;
+      return {
+        card: "read",
+        title: `Read ${presentation.path}`,
+        path: presentation.path,
+        offset: presentation.offset,
+        lines: presentation.lines,
+        totalLines: presentation.totalLines,
+        content: result.content,
+      };
+    },
+
     async execute(args, exec) {
       const metrics = deps.metrics;
       if (metrics === undefined) {
