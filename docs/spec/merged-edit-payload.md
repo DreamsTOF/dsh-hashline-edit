@@ -1,6 +1,6 @@
 # Merged Edit Payload Specification
 
-**Status:** accepted
+**Status:** superseded — the current payload contract is [ADR-0003](../adr/0003-tool-payload-contracts-read-and-edit.md) (`file` + object items, `text`/`text_ref`); the item-level `file` that makes one call span several files is [ADR-0017](../adr/0017-multi-file-edit-item-level-file.md).
 **Decision:** [ADR-0007](../.archive_adrs/0007-merged-edit-payload-hoisted-path.md) (supersedes [ADR-0006](../.archive_adrs/0006-compact-json-edit-payload.md))
 
 ## Goal
@@ -48,7 +48,7 @@ The root object must contain only `path` and `edits`. Missing/extra fields, empt
 
 ## Non-goals
 
-- No cross-file batches (dropped capability; two `edit` calls suffice).
+- Cross-file batches were a non-goal of this revision; [ADR-0017](../adr/0017-multi-file-edit-item-level-file.md) later admitted an item-level `file`, so the current contract does allow one call to edit several files.
 - No exposed format configuration or automatic format detection.
 - No textual patch language. Unified diff may be considered later as an explicit interoperability adapter, but it must not bypass served-state verification or enable fuzzy relocation.
 - No block operations, registers, file moves/removals, or syntax-aware structural edits.
