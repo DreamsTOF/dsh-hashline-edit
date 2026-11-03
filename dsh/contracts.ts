@@ -6,15 +6,16 @@
  * against this file; renaming or reshaping an export here is a cross-lane
  * breaking change.
  *
- * M1 boundary: {@link FileIO} is a LOCAL `node:fs` seam. The dsh `ctx.fs`
- * service is deliberately not wired yet — see `dsh/README.md` §ctx.fs
- * deferral. Keeping every tool behind this interface makes that swap local:
- * tool modules never import `node:fs` themselves.
+ * M5 boundary: {@link FileIO} stays the local `node:fs` seam for edits/undo,
+ * while the read path additionally accepts a {@link CoreReadIo} bridge
+ * (`coreIo`). A mounted `ctx.fs` supplies that port; without one it falls back
+ * to the local adapter.
  * @module dsh-hashline-edit/contracts
  */
 import type { StringValueSchemaSpec, ToolDefinition, ToolExecution } from "@deepseek-ai/dsh-tools";
 import type { SandboxExecutionPolicy, SandboxMode } from "@deepseek-ai/dsh-sandbox";
 import type { ToolMetrics } from "./metrics/instrument.js";
+import type { CoreReadIo } from "../src/io-port.js";
 
 /**
  * Execution facts shared by every hashline tool, resolved from a dsh
@@ -33,6 +34,10 @@ export interface ToolContext {
 export interface FileStat {
   /** The absolute path that was stat'ed. */
   readonly path: string;
+  /** Platform inode identity when the host exposes one; absent for identity-less backends. */
+  readonly ino?: number;
+  /** Status-change time in epoch milliseconds; absent when the host cannot supply one. */
+  readonly ctimeMs?: number;
   /** Size in bytes. */
   readonly size: number;
   /** Modification time as Unix epoch milliseconds. */
@@ -123,6 +128,8 @@ export interface ToolDependencies {
   readonly io: FileIO;
   /** Per-call sandbox resolution for mutating tools. */
   readonly sandbox: SandboxController;
+  /** Read-only IO bridge; absent keeps the legacy node:fs read path. */
+  readonly coreIo?: CoreReadIo;
   /** Optional telemetry recorder; undefined keeps the tool path emission-free. */
   readonly metrics?: ToolMetrics;
 }

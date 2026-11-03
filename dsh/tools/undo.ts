@@ -89,6 +89,12 @@ export function buildUndoTool(deps: ToolDependencies): ToolDefinition {
         decision = await deps.sandbox.resolve(UNDO_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const path = admit(args as unknown as Record<string, unknown>, deps);
         const toolCtx = resolveToolContext(exec);
+        // WHY: undo is local-only; a target the local io cannot reach must fail
+        // WHY: closed instead of reverting some unrelated local path.
+        if (deps.coreIo !== undefined) {
+          const local = await deps.io.stat(toCwd(path, toolCtx.cwd), toolCtx.signal);
+          if (local === undefined) throw new DomainError("E_NOT_FOUND", { path });
+        }
         // WHY: a correlated undo reverts every member of the cut transaction, so every
         // WHY: member with a recorded legacy/UTF-16 state must be staged as UTF-8 before
         // WHY: the core reads it; otherwise only the requested path survives as UTF-8.

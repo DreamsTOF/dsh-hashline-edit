@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import type { LFile } from "./file-kind.js";
+import type { CoreReadIo } from "./io-port.js";
 import { DomainError } from "./domain-errors.js";
 import { errCode } from "./utils.js";
 
@@ -8,9 +9,11 @@ export async function valAccess(
   absolutePath: string,
   path: string,
   accessMode: number = constants.R_OK,
+  io?: CoreReadIo,
 ): Promise<void> {
   try {
-    await fsAccess(absolutePath, accessMode);
+    if (io !== undefined) await io.access(absolutePath, accessMode);
+    else await fsAccess(absolutePath, accessMode);
   } catch (error: unknown) {
     const code = errCode(error);
     if (code === "ENOENT") {

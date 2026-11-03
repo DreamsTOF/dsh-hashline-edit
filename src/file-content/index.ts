@@ -14,6 +14,7 @@ import { resolveTarget } from "../fs-write.js";
 import { toCwd } from "../paths.js";
 import { valAccess } from "../validation.js";
 import { abortIf } from "../utils.js";
+import type { CoreReadIo } from "../io-port.js";
 import { visLines } from "../utils.js";
 import {
   loadFileKindAndText,
@@ -109,6 +110,8 @@ export interface PrepareOptions {
   store?: import("../hash-store.js").HashStore;
   noPersist?: boolean;
   preloadedFile?: LFile;
+  /** Optional read port; absent keeps the node:fs path. */
+  io?: CoreReadIo;
 }
 
 export async function prepareFile(
@@ -119,7 +122,7 @@ export async function prepareFile(
   const absolutePath = toCwd(path, cwd);
   const signal = options?.signal;
   abortIf(signal);
-  await valAccess(absolutePath, path, options?.accessMode ?? constants.R_OK);
+  await valAccess(absolutePath, path, options?.accessMode ?? constants.R_OK, options?.io);
   abortIf(signal);
   const verbatim = options?.render === "verbatim";
   // WHY: the served admission budget (`SERVED_MAX_LINES`) is an edit-domain limit independent of the
@@ -134,10 +137,15 @@ export async function prepareFile(
     options?.preloadedFile ??
     (await loadFileKindAndText(absolutePath, {
       ...(maxLines === undefined ? {} : { maxLines }),
+      ...(signal === undefined ? {} : { signal }),
+      ...(options?.io === undefined ? {} : { io: options.io }),
       displayPath: path,
     }));
   if (file.kind !== "text") {
-    const resolved = await resolveTarget(absolutePath).catch(() => absolutePath);
+    const resolved =
+      options?.io === undefined
+        ? await resolveTarget(absolutePath).catch(() => absolutePath)
+        : await options.io.resolve(absolutePath).catch(() => absolutePath);
     if (file.kind === "binary") {
       return {
         kind: "binary",
@@ -187,6 +195,7 @@ export async function prepareFile(
     ...(options?.accessMode !== undefined ? { accessMode: options.accessMode } : {}),
     ...(maxLines === undefined ? {} : { maxLines }),
     preloadedFile: file,
+    ...(options?.io === undefined ? {} : { io: options.io }),
   });
   const previewOptions = {
     ...(options?.offset !== undefined ? { offset: options.offset } : {}),

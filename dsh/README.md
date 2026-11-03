@@ -51,32 +51,34 @@ The lane module contract is fixed by `contracts.ts`:
 `edit`, or `undo_last_edit`. `dsh/host.test.ts` pins the registration names
 against a fake agent context.
 
-## ctx.fs deferral (M1)
+## ctx.fs bridge (M5: read-only)
 
-M1 uses the **local filesystem only**. The upstream core is `node:fs`-bound:
-`src/file-content/index.ts` (`prepareFile`, `loadFileKindAndText`,
-`decodeNormText`), the mutation engine behind `src/edit-tool.ts`, and the
-undo/restore path all take paths and call `node:fs` directly. The dsh `ctx.fs`
-service is async, target/version-based, and policy-aware; bridging it requires
-the core to accept an injected IO port, which is not an M1 change.
+The **read path** accepts the core's injected `CoreReadIo` port: `prepareFile`,
+`loadFileKindAndText`, `decodeNormText`, `valAccess` and `readBytes` all take
+an optional port and keep their `node:fs` default. `dsh/index.ts` builds one
+port per agent: `createCtxFsCoreReadIo` when a `ctx.fs` service is mounted,
+otherwise the local `createCoreReadIo` over `FileIO`.
 
-Consequences, stated so downstream work does not assume more than M1 provides:
+Detection reads the sniff window and every later chunk through
+`CoreReadIo.readRange`. The dsh read tool still makes one whole-file
+`readFile` call for encoding governance (`decodeForOpen` takes complete bytes),
+and the core then normalizes the complete text; those two whole-file reads are
+bounded by `MAX_BYTES` and are the remaining `readRange` candidates (incremental
+governed decoding / normalized-text streaming). The UTF-8 round-trip oracle also
+uses `readFile`, but only when a replacement character makes the decode
+suspicious.
 
-- `dsh/fs.ts` implements `FileIO` over `node:fs/promises`; it is the seam the
-  host layer and tests use. Tool implementations that call upstream core
-  functions still reach the local filesystem through those functions.
-- `dsh/sandbox.ts` can advertise `sandbox_permissions` and resolve an approved
-  wider mode when a confining `ctx.fs` is mounted, but M1 mutations do **not**
-  pass a `SandboxExecutionPolicy` through `ctx.fs.writeText`/`editText`, and do
-  not emit `fs/write-intent` or `fs/observed`. A deployment that relies on
-  dsh's observation policy for the built-in `write` must treat hashline edits
-  as not observed until the bridge lands.
-- Remote/sandboxed filesystem backends are out of scope for M1.
+Backend identity is deliberately opaque: `ctx.fs` does not expose `ino`/`ctime`,
+so `fileStatsOf` returns `undefined`, ADR-0043 stat adoption is skipped for that
+target, and the read path falls back to content hashing. Local `node:fs` still
+supplies the same four stat fields and keeps today's adoption behaviour.
 
-**Migration trigger:** when the core accepts an injected `FileIO`/IO port (or
-M2 starts), replace the `dsh/fs.ts` implementation with a `ctx.fs`-backed
-`FileIO`, add `"fs"` to `inject`, and thread the resolved
-`SandboxExecutionPolicy` plus the `fs/*` events through every mutation.
+Mutation seams remain local-only. `writeAtomic`, the mutation engine and undo
+are not bridged (M6 needs target-keyed store state and versioned writes), and
+`edit`/`undo_last_edit` fail closed with `E_NOT_FOUND` when the target is not
+reachable through the local `FileIO`. The dsh read factory passes a
+bridge-backed `readTextFile` into the read-expansion providers; the grammar
+cache itself remains host-local.
 
 ## Build and packaging
 

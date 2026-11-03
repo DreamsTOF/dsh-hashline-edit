@@ -18,6 +18,7 @@ import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { EDITS_MAX_ITEMS } from "../../src/constants.js";
 import { DomainError } from "../../src/domain-errors.js";
+import { toCwd } from "../../src/paths.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { createEditTool } from "../../src/edit-tool.js";
 import { EDIT_DESCRIPTION, prepareEditArguments } from "../../src/payload-contract.js";
@@ -211,6 +212,17 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         decision = await deps.sandbox.resolve(EDIT_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const admitted = admit(args);
         const toolCtx = resolveToolContext(exec);
+        // WHY: edit/undo stay local-only; a target the local io cannot reach must
+        // WHY: fail closed instead of falling through to a local path mismatch.
+        if (deps.coreIo !== undefined) {
+          const local = await deps.io.stat(
+            toCwd(admitted.file as string, toolCtx.cwd),
+            toolCtx.signal,
+          );
+          if (local === undefined) {
+            throw new DomainError("E_NOT_FOUND", { path: admitted.file as string });
+          }
+        }
         // WHY: a foreign cut writes its source member too, so every member with a
         // WHY: recorded legacy/UTF-16 state must be staged before the core reads it.
         bridges = await captureEncodingBridges(

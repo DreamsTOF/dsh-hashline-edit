@@ -8,16 +8,18 @@
  * platform lane's write hook integrates with it.
  *
  * `inject` deliberately lists only `tools` and `systemPrompt`: M1 has no
- * `ctx.fs` bridge (see `dsh/README.md` §ctx.fs deferral), and optional
- * services (`fs`, `sandboxPolicy`, `approval`) are read through `ctx.get` by
- * `dsh/sandbox.ts` so a minimal composition still loads.
+ * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
+ * `ctx.fs` bridge is optional and resolved with `ctx.get`, so a minimal
+ * composition still loads with the local `node:fs` fallback. Edit/undo stay
+ * local-only (the M5 bridge covers reads; M6 owns mutation).
  * @module dsh-hashline-edit
  */
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import type { ToolDependencies } from "./contracts.js";
-import { createLocalFileIO } from "./fs.js";
+import type { FileSystem } from "@deepseek-ai/dsh-fs";
+import { createCoreReadIo, createCtxFsCoreReadIo, createLocalFileIO } from "./fs.js";
 import { metricSinkFromEnv } from "./metrics/events.js";
 import { createToolMetrics, type ToolMetrics } from "./metrics/instrument.js";
 import { registerGuidanceSections } from "./guidance.js";
@@ -48,12 +50,22 @@ export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: Tool
   agent.ctx.effect(() => {
     const io = createLocalFileIO();
     const sandbox = new FsSandboxController(rootCtx);
-    const deps: ToolDependencies = { io, sandbox, ...(metrics === undefined ? {} : { metrics }) };
+    // WHY: read through ctx.fs when the deployment mounts it; the local FileIO
+    // WHY: adapter is the fallback and edit/undo remain local-only by design.
+    const fsService = rootCtx.get("fs") as FileSystem | undefined;
+    const coreIo =
+      fsService === undefined ? createCoreReadIo(io) : createCtxFsCoreReadIo(fsService);
+    const deps: ToolDependencies = {
+      io,
+      sandbox,
+      coreIo,
+      ...(metrics === undefined ? {} : { metrics }),
+    };
     const disposers: Array<() => void> = [];
     try {
       // WHY: one read-expansion provider per agent install, so that agent's reads
       // WHY: share the provider's grammar handle cache and first-use fetch budget.
-      const spanProvider = createDefaultReadSpanProvider();
+      const spanProvider = createDefaultReadSpanProvider(coreIo);
       const definitions: ToolDefinition[] = [
         buildReadTool(deps, { spanProvider }),
         buildEditTool(deps),
