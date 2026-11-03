@@ -231,6 +231,22 @@ describe("dsh edit tool", () => {
       expect(result.content[0]?.text).toContain("Successfully edited");
     });
   });
+
+  it("shows the item-level file slot to the model", () => {
+    // WHY: the wire already accepted item `file` (t14, items are additionalProperties: true), but
+    // WHY: the model reads THIS schema — an absent slot means it never learns one call may cross files.
+    // WHY: `defineTool` converts the parameter spec to a full JSON schema, so the model-facing
+    // WHY: shape nests the properties one level down under `properties`.
+    const parameters = buildEditTool(toolDeps()).parameters as unknown as {
+      properties: { edits: { items: { properties: Record<string, unknown> } } };
+    };
+    const slot = parameters.properties.edits.items.properties.file as {
+      oneOf: Array<{ type: string; description?: string }>;
+    };
+    expect(slot.oneOf.map((entry) => entry.type)).toEqual(["string", "null"]);
+    expect(slot.oneOf[0]?.description).toContain('omit it (or null) to edit the call\'s "file"');
+    expect(slot.oneOf[0]?.description).toContain("one call crosses files");
+  });
 });
 
 /** Run a tool call that must be refused, returning the typed host error. */

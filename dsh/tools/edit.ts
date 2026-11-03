@@ -71,6 +71,16 @@ const EDIT_PARAMETERS = {
       type: "object",
       additionalProperties: true,
       properties: {
+        file: {
+          oneOf: [
+            {
+              type: "string",
+              description:
+                'File THIS item edits; omit it (or null) to edit the call\'s "file". A served file may be named so one call crosses files',
+            },
+            { type: "null" },
+          ],
+        },
         anchor_from: {
           type: "string",
           required: true,
@@ -156,32 +166,32 @@ const EDIT_PARAMETERS = {
 } as const;
 
 /**
- * The foreign-cut source files a correlated edit also writes. The admitted request
- * is the normalized form, so the reference lives under `payload`; the wire shape
- * is tolerated for callers that pass the payload through admission unchanged.
+ * Every file one edit call writes, in write order with the call's own `file` first. t14 lets an
+ * item name its own `file`, so one call may cross files; every such file is a write this call
+ * owns. The admitted request is the normalized form, so a reference lives under `payload`; the
+ * wire shape is tolerated for callers that pass the payload through admission unchanged.
+ * Duplicates collapse: an item naming the call's file, or a cut whose source is already a member,
+ * must not be announced or published twice.
  */
-function foreignCutMemberFiles(admitted: Record<string, unknown>): string[] {
-  const edits = admitted.edits;
-  if (!Array.isArray(edits)) return [];
+function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
   const files: string[] = [];
+  const add = (file: unknown): void => {
+    if (typeof file === "string" && file !== "" && !files.includes(file)) files.push(file);
+  };
+  add(admitted.file);
+  const edits = admitted.edits;
+  if (!Array.isArray(edits)) return files;
   for (const edit of edits) {
     const item = edit as {
+      file?: unknown;
       payload?: { kind?: unknown; mode?: unknown; span?: { file?: unknown } };
       text_ref?: { file?: unknown; mode?: unknown };
     };
+    add(item.file);
     const payload = item.payload;
-    if (
-      payload?.kind === "reference" &&
-      payload.mode === "cut" &&
-      typeof payload.span?.file === "string"
-    ) {
-      files.push(payload.span.file);
-      continue;
-    }
+    if (payload?.kind === "reference" && payload.mode === "cut") add(payload.span?.file);
     const ref = item.text_ref;
-    if (ref !== undefined && ref.mode === "cut" && typeof ref.file === "string") {
-      files.push(ref.file);
-    }
+    if (ref !== undefined && ref.mode === "cut") add(ref.file);
   }
   return files;
 }
@@ -232,8 +242,10 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
       const elapsed = metrics === undefined ? undefined : stopwatch();
       let decision: SandboxDecision | undefined;
       try {
-        // WHY: resolve the per-call sandbox posture before touching the filesystem. M1 has no ctx.fs
-        // WHY: bridge, so the policy only gates escalation approval today (see dsh/README.md).
+        // WHY: resolve the per-call sandbox posture before touching the filesystem. The controller
+        // WHY: takes only the escalation arguments — no path list — and resolves the standing policy
+        // WHY: for the session, so one call has ONE posture; per-file guarding is the observation
+        // WHY: channel's job (announce/publish below), not a per-file sandbox decision.
         decision = await deps.sandbox.resolve(EDIT_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const admitted = admit(args);
         const toolCtx = resolveToolContext(exec);
@@ -248,7 +260,7 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         }
         // WHY: the same member list feeds the intent announcement and the post-write
         // WHY: observation, so it is built once.
-        const members = [admitted.file as string, ...foreignCutMemberFiles(admitted)];
+        const members = writtenMemberFiles(admitted);
         await announcePluginWrites(deps, members, toolCtx, exec);
         const result = await tool.execute(admitted, toolCtx.signal, upstreamContext(toolCtx));
         const canonical = toCanonicalValue(result);
