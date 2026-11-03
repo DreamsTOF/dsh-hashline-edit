@@ -76,6 +76,7 @@ import { contentChecksum } from "../../src/hashline/hasher.js";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { toCwd } from "../../src/paths.js";
+import type { CoreReadIo } from "../../src/io-port.js";
 import {
   recordReadExpansion,
   recordReadExpansionRuntimeAbsent,
@@ -146,8 +147,20 @@ export interface ReadToolOptions {
  * install (matching the pi entry's one-per-plugin `createReadSpanProvider()`),
  * then hands it to {@link buildReadTool} through {@link ReadToolOptions}.
  */
-export function createDefaultReadSpanProvider(): SpanProvider {
-  return createReadSpanProvider();
+export function createDefaultReadSpanProvider(io?: CoreReadIo): SpanProvider {
+  const readTextFile =
+    io === undefined
+      ? undefined
+      : async (path: string): Promise<string | undefined> => {
+          try {
+            return new TextDecoder("utf-8", { fatal: false }).decode(
+              await io.readFile(await io.resolve(path)),
+            );
+          } catch {
+            return undefined;
+          }
+        };
+  return createReadSpanProvider(readTextFile === undefined ? {} : { readTextFile });
 }
 
 /**
@@ -170,6 +183,33 @@ function decodeGoverned(
   });
 }
 
+/** Read raw bytes through the bridge when present; local FileIO otherwise. */
+async function readTargetBytes(
+  deps: ToolDependencies,
+  absolutePath: string,
+  signal: AbortSignal | undefined,
+): Promise<Uint8Array> {
+  const io = deps.coreIo;
+  if (io === undefined) return deps.io.read(absolutePath, signal);
+  return io.readFile(await io.resolve(absolutePath), signal);
+}
+
+/** Version token for the encoding memo; undefined for identity-less backends. */
+async function versionOfTarget(
+  deps: ToolDependencies,
+  absolutePath: string,
+  signal: AbortSignal | undefined,
+  stats?: { readonly size: number; readonly mtimeMs: number },
+): Promise<string | undefined> {
+  if (stats !== undefined) return versionOfStat(stats);
+  const io = deps.coreIo;
+  if (io === undefined) return versionOfStat(await deps.io.stat(absolutePath, signal));
+  const info = await io.stat(await io.resolve(absolutePath));
+  return info.size !== undefined && info.identity !== undefined
+    ? versionOfStat({ size: info.size, mtimeMs: info.identity.mtimeMs })
+    : undefined;
+}
+
 /**
  * Load the target and decode it through governance. WHY the loader still runs
  * first on the no-hint path: it classifies a directory or an image and enforces
@@ -190,18 +230,22 @@ async function loadGovernedText(
     // WHY: normalized text cannot be assumed to match this read; withhold the stat
     // WHY: identity and let the content hash decide.
     const decoded = decodeGoverned(
-      await deps.io.read(absolutePath, signal),
+      await readTargetBytes(deps, absolutePath, signal),
       displayPath,
       encoding,
       config,
     );
     return { preloaded: { kind: "text", text: decoded.text }, decoded };
   }
-  const loaded = await loadFileKindAndText(absolutePath, { displayPath });
+  const loaded = await loadFileKindAndText(absolutePath, {
+    displayPath,
+    ...(deps.coreIo === undefined ? {} : { io: deps.coreIo }),
+    ...(signal === undefined ? {} : { signal }),
+  });
   if (loaded.kind === "directory") throw unsupportedLoaded(displayPath, loaded);
   try {
     const decoded = decodeGoverned(
-      await deps.io.read(absolutePath, signal),
+      await readTargetBytes(deps, absolutePath, signal),
       displayPath,
       undefined,
       config,
@@ -415,13 +459,16 @@ async function expandPage(input: ExpansionRequest): Promise<ExpansionOutcome> {
 
 /** The snapshot id of the version this read observed, best-effort (absence never fails a read). */
 async function snapshotIdOf(prepared: PrepareResult): Promise<string | undefined> {
+  // WHY: identity-less backends have no ADR-0043 epoch id; content hashing still
+  // WHY: materializes the snapshot, so absence is not a read failure.
+  if (prepared.stats === undefined) return undefined;
   try {
     const snapshot = await fileSnap(
       prepared.absolutePath,
       contentChecksum(prepared.normalized),
       prepared.stats,
     );
-    return snapshot.snapshotId;
+    return snapshot?.snapshotId;
   } catch {
     return undefined;
   }
@@ -573,7 +620,7 @@ export async function decodeFileLines(
 ): Promise<string[]> {
   const absolutePath = toCwd(request.path, request.cwd);
   request.signal?.throwIfAborted();
-  await valAccess(absolutePath, request.path);
+  await valAccess(absolutePath, request.path, undefined, deps.coreIo);
   const { preloaded } = await loadGovernedText(
     deps,
     absolutePath,
@@ -587,6 +634,7 @@ export async function decodeFileLines(
     ...(request.signal !== undefined ? { signal: request.signal } : {}),
     maxLines: SERVED_MAX_LINES,
     preloadedFile: preloaded,
+    ...(deps.coreIo === undefined ? {} : { io: deps.coreIo }),
   });
   return visLines(resolved.normalized);
 }
@@ -621,7 +669,7 @@ export async function serveFileLines(
   if (lineNumbers.length === 0) return [];
   const absolutePath = toCwd(request.path, request.cwd);
   request.signal?.throwIfAborted();
-  await valAccess(absolutePath, request.path);
+  await valAccess(absolutePath, request.path, undefined, deps.coreIo);
   const { preloaded, decoded } = await loadGovernedText(
     deps,
     absolutePath,
@@ -645,6 +693,7 @@ export async function serveFileLines(
       store,
       noPersist: true,
       preloadedFile: preloaded,
+      ...(deps.coreIo === undefined ? {} : { io: deps.coreIo }),
     });
     if (prepared.kind !== "text") throw unsupportedFile(request.path, prepared);
     const lines = splitLines(prepared.normalized);
@@ -658,7 +707,7 @@ export async function serveFileLines(
   // WHY: as a read records it; the shell view is a read that arrived through stdout.
   recordEncodingState(
     absolutePath,
-    stateFromDecode(decoded, versionOfStat(await deps.io.stat(absolutePath, request.signal))),
+    stateFromDecode(decoded, await versionOfTarget(deps, absolutePath, request.signal)),
   );
   return rows.sort((left, right) => left.line - right.line);
 }
@@ -687,7 +736,7 @@ async function readAndServe(
   const mode = request.mode;
   const absolutePath = toCwd(request.file, ctx.cwd);
   ctx.signal?.throwIfAborted();
-  await valAccess(absolutePath, request.file);
+  await valAccess(absolutePath, request.file, undefined, deps.coreIo);
 
   const { preloaded, decoded } = await loadGovernedText(
     deps,
@@ -708,6 +757,7 @@ async function readAndServe(
         ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         ...(mode === "served" ? { maxLines: SERVED_MAX_LINES } : {}),
         preloadedFile: preloaded,
+        ...(deps.coreIo === undefined ? {} : { io: deps.coreIo }),
       });
     })();
     return resolvedText;
@@ -757,6 +807,7 @@ async function readAndServe(
     ...(store !== undefined ? { store } : {}),
     noPersist: true,
     preloadedFile: preloaded,
+    ...(deps.coreIo === undefined ? {} : { io: deps.coreIo }),
   });
   if (prepared.kind !== "text") throw unsupportedFile(request.file, prepared);
 
@@ -779,7 +830,10 @@ async function readAndServe(
   // WHY: version this read observed so a stale entry cannot steer a later write.
   recordEncodingState(
     prepared.absolutePath,
-    stateFromDecode(decoded, versionOfStat(await deps.io.stat(prepared.absolutePath, ctx.signal))),
+    stateFromDecode(
+      decoded,
+      await versionOfTarget(deps, prepared.absolutePath, ctx.signal, prepared.stats),
+    ),
   );
   return { text, ...(warning !== undefined ? { warning } : {}) };
 }

@@ -3,6 +3,7 @@ import { fileTypeFromBuffer } from "file-type";
 import { MAX_BYTES, SNIFF_BYTES } from "../constants.js";
 import { DomainError } from "../domain-errors.js";
 import { readBytes } from "../fs-write.js";
+import { fileStatsOf, type CoreReadIo } from "../io-port.js";
 
 const IMG_TYPES = new Set<string>(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 
@@ -81,12 +82,18 @@ export type LFile =
 export interface LoadFileOptions {
   maxLines?: number;
   displayPath?: string;
+  /** Optional read port; absent keeps the node:fs streaming path. */
+  io?: CoreReadIo;
+  /** Cancellation forwarded to the injected read port. */
+  signal?: AbortSignal;
 }
 
 export async function loadFileKindAndText(
   filePath: string,
   options?: LoadFileOptions,
 ): Promise<LFile> {
+  if (options?.io !== undefined) return loadFileKindAndTextViaIo(filePath, options, options.io);
+  options?.signal?.throwIfAborted();
   const pathStat = await fsStat(filePath);
   if (pathStat.isDirectory()) {
     return { kind: "directory" };
@@ -190,6 +197,95 @@ export async function loadFileKindAndText(
   } finally {
     await fileHandle.close();
   }
+}
+
+/**
+ * The injected-port variant. `readRange` keeps the detection branch streaming:
+ * the first `SNIFF_BYTES` window classifies, then chunks feed the same decoder
+ * without ever holding the whole file. `readFile` is used only for the UTF-8
+ * round-trip oracle when a replacement character makes the decode suspicious.
+ */
+async function loadFileKindAndTextViaIo(
+  filePath: string,
+  options: LoadFileOptions,
+  io: CoreReadIo,
+): Promise<LFile> {
+  const signal = options.signal;
+  signal?.throwIfAborted();
+  const pathStat = await io.stat(filePath);
+  const stats = fileStatsOf(pathStat);
+  if (pathStat.isDirectory()) return { kind: "directory" };
+  if (!pathStat.isFile()) return { kind: "binary", description: "unsupported file type" };
+  if (pathStat.size !== undefined && pathStat.size > MAX_BYTES) {
+    return { kind: "binary", description: `file exceeds ${MAX_BYTES} byte limit` };
+  }
+
+  const first = await io.readRange(filePath, 0, SNIFF_BYTES, signal);
+  if (first.length === 0) {
+    return { kind: "text", text: "", ...(stats === undefined ? {} : { stats }) };
+  }
+  const textBom = detectTextBom(first);
+  if (textBom) return { kind: "binary", description: `${textBom} encoded text` };
+  const detectedMimeType = (await fileTypeFromBuffer(first))?.mime;
+  const mimeFile = mimeToLFile(detectedMimeType);
+  if (mimeFile) return mimeFile;
+
+  const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
+  let utf8Suspect = false;
+  let newlineCount = 0;
+  const parts: string[] = [];
+  // WHY: same suspicion rule as the node:fs branch — U+FFFD decides what to
+  // WHY: CHECK, never what to REPORT; the byte comparison below is the report.
+  function noteUtf8(decoded: string): void {
+    if (!utf8Suspect && decoded.includes("\uFFFD")) utf8Suspect = true;
+  }
+  function trackNewlines(decoded: string): void {
+    if (options.maxLines === undefined) return;
+    for (let i = 0; i < decoded.length; i += 1) {
+      if (decoded.charCodeAt(i) === 10) newlineCount += 1;
+    }
+    if (newlineCount > options.maxLines) {
+      throw new DomainError("E_LARGE_FILE", {
+        path: options.displayPath ?? filePath,
+        limitKind: "lines",
+        limit: options.maxLines,
+      });
+    }
+  }
+  function decodeChunk(chunk: Uint8Array, stream: boolean): string {
+    const decoded = decoder.decode(chunk, { stream });
+    noteUtf8(decoded);
+    trackNewlines(decoded);
+    return decoded;
+  }
+
+  parts.push(decodeChunk(first, true));
+  let position = first.length;
+  let total = first.length;
+  while (true) {
+    const chunk = await io.readRange(filePath, position, SNIFF_BYTES, signal);
+    if (chunk.length === 0) break;
+    total += chunk.length;
+    if (total > MAX_BYTES) {
+      return { kind: "binary", description: `file exceeds ${MAX_BYTES} byte limit` };
+    }
+    parts.push(decodeChunk(chunk, true));
+    position += chunk.length;
+  }
+  parts.push(decodeChunk(new Uint8Array(0), false));
+
+  const text = parts.join("");
+  let hadUtf8DecodeErrors = false;
+  if (utf8Suspect) {
+    const rawBytes = await readBytes(filePath, io, signal);
+    hadUtf8DecodeErrors = !Buffer.from(text, "utf-8").equals(rawBytes);
+  }
+  return {
+    kind: "text",
+    text,
+    ...(stats === undefined ? {} : { stats }),
+    ...(hadUtf8DecodeErrors ? { hadUtf8DecodeErrors: true as const } : {}),
+  };
 }
 
 /**

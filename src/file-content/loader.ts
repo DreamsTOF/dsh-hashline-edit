@@ -12,6 +12,7 @@ import { visibleLineTotal, walkLines } from "./line-walker.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import type { AnchorWalk } from "../hashline/hash-identity.js";
 import { snapshotIOFor } from "../snapshot-store";
+import { fileStatsOf, type CoreReadIo } from "../io-port.js";
 import type { NormFile, NormText } from "./types.js";
 
 export type { NormFile, NormText } from "./types.js";
@@ -66,12 +67,25 @@ export async function fileSnap(
   absolutePath: string,
   checksum?: string,
   preloadedStats?: FileStats,
+  io?: CoreReadIo,
 ): Promise<SnapInfo> {
-  const canonicalPath = await resolveTarget(absolutePath);
+  const canonicalPath =
+    io === undefined ? await resolveTarget(absolutePath) : await io.resolve(absolutePath);
   // WHY: the load path stat'd this same canonical path to size the file and reject directories, so
   // WHY: its `Stats` is authoritative for the snapshot id; re-stat'ing could only disagree with the
   // WHY: bytes the caller has already read and hashed.
-  const stats: FileStats = preloadedStats ?? (await stat(canonicalPath));
+  const stats: FileStats | undefined =
+    preloadedStats ??
+    (io === undefined ? await stat(canonicalPath) : fileStatsOf(await io.stat(canonicalPath)));
+  // WHY: an identity-less backend gets no ADR-0043 epoch id: content hashing still
+  // WHY: materializes the snapshot, but inventing ino/ctime numbers would make a
+  // WHY: later stat adoption claim a version the backend never observed.
+  if (stats === undefined) {
+    throw new DomainError("E_INTERNAL_INVARIANT", {
+      message:
+        "fileSnap requires a stable stat identity; identity-less backends fall back to content hashing.",
+    });
+  }
   // WHY: P1: include content checksum in snapshotId for stronger epoch (ADR-0013)
   // WHY: Checksum is optional for backward compat; when provided, epoch distinguishes same-size whitespace changes.
   const effectiveChecksum = checksum ?? undefined;
@@ -88,6 +102,8 @@ export interface DecodeNormOptions {
   signal?: AbortSignal;
   accessMode?: number;
   preloadedFile?: LFile;
+  /** Optional read port; absent keeps the node:fs path. */
+  io?: CoreReadIo;
   /** The anchor-space line cap; omit to load without one (a caller that serves no anchors). */
   maxLines?: number;
 }
@@ -108,12 +124,15 @@ export async function decodeNormText(
   options?: DecodeNormOptions,
 ): Promise<NormText> {
   const absolutePath = toCwd(path, cwd);
-  const resolvedPath = await resolveTarget(absolutePath);
+  const resolvedPath =
+    options?.io === undefined
+      ? await resolveTarget(absolutePath)
+      : await options.io.resolve(absolutePath);
   const signal = options?.signal;
   const accessMode = options?.accessMode ?? constants.R_OK;
 
   abortIf(signal);
-  await valAccess(resolvedPath, path, accessMode);
+  await valAccess(resolvedPath, path, accessMode, options?.io);
 
   abortIf(signal);
   const file =
@@ -121,6 +140,8 @@ export async function decodeNormText(
     (await loadFileKindAndText(resolvedPath, {
       ...(options?.maxLines === undefined ? {} : { maxLines: options.maxLines }),
       displayPath: path,
+      ...(options?.io === undefined ? {} : { io: options.io }),
+      ...(signal === undefined ? {} : { signal }),
     }));
   valKind(file, path);
   abortIf(signal);

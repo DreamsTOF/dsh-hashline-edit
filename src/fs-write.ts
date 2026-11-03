@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join, parse, resolve, sep } from "node:path";
 import { DomainError } from "./domain-errors.js";
+import type { CoreReadIo } from "./io-port.js";
 import { errCode } from "./utils.js";
 import { reportDiagnostic } from "./diagnostics.js";
 
@@ -126,11 +127,18 @@ async function syncDir(dir: string): Promise<void> {
  * `Buffer.equals`, so a byte-identity claim is never silently degraded to a string equality made
  * after a decode the write never inverted.
  */
-export async function readBytes(path: string): Promise<Buffer> {
+export async function readBytes(
+  path: string,
+  io?: CoreReadIo,
+  signal?: AbortSignal,
+): Promise<Buffer> {
   if (path.includes("\0"))
     throw new DomainError("E_INTERNAL_INVARIANT", {
       message: "Path contains null byte.",
     });
+  // WHY: the injected port owns canonicalization and bytes in its own execution
+  // WHY: world; the local fallback keeps the existing symlink-resolving path.
+  if (io !== undefined) return Buffer.from(await io.readFile(await io.resolve(path), signal));
   // SAFETY: resolveTarget returns an absolute, null-byte-validated, symlink-resolved path — the
   // SAFETY: same boundary every other file-layer read passes through.
   return readFile(await resolveTarget(path));
