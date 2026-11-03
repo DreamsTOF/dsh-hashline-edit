@@ -1,4 +1,4 @@
-# 0009. dsh Host Layer as a Separate Tree over the Upstream Semantic Source
+# ADR-0009. dsh Host Layer as a Separate Tree over the Upstream Semantic Source
 
 Date: 2026-11-03
 

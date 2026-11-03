@@ -185,6 +185,42 @@ The M3/M4 smoke runs therefore used `DSH_PERMISSION_MODE=danger-full-access`; th
 
 The build enforces its own packaging contract: host packages stay external, the pi utility package is aliased to `dsh/host-compat.ts` (the bundle must not reference pi), and no bare import outside the allowlist can slip in. See [`dsh/README.md`](dsh/README.md#build-and-packaging).
 
+## Error and warning codes
+
+Every refusal carries a bracketed code; `src/domain-errors.ts` is the source of truth. `E_*` are refusals (nothing is written), `W_*` are warnings carried beside an accepted result.
+
+| Code | Meaning |
+| --- | --- |
+| `[E_ACCESS]` | The filesystem denied access to the target path. |
+| `[E_BAD_PAYLOAD]` | Malformed or unknown tool payload; nothing is written. |
+| `[E_BATCH_ABORT]` | A batch item failed; the whole batch was not applied. |
+| `[E_EMPTY_RANGE]` | The edit would empty a non-empty file; use `write`. |
+| `[E_FOREIGN_ANCHOR]` | The anchor belongs to a different file. |
+| `[E_INTERNAL_INVARIANT]` | An internal invariant was violated. |
+| `[E_LARGE_FILE]` | The file exceeds the served line or byte budget. |
+| `[E_LOSSY_TEXT]` | The file's bytes do not round-trip through UTF-8; editing would corrupt it. |
+| `[E_MALFORMED_ANCHOR]` | The anchor token cannot be parsed. |
+| `[E_NOOP_LOOP]` | Repeated identical no-op edits; refused with the current range served. |
+| `[E_NOT_FOUND]` | The target file does not exist or is unreachable. |
+| `[E_STALE_ANCHOR]` | A boundary anchor no longer resolves against the file. |
+| `[E_STALE_RANGE]` | The served range changed between serve and edit. |
+| `[E_SUSPICIOUS_TEXT]` | The replacement reproduces served anchor text (a copied `HASH│` echo). |
+| `[E_TARGET_LOST]` | The target line identity can no longer be resolved. |
+| `[E_UNDO_REVERT_FAILED]` | A correlated revert failed mid-way; a repair run finishes it. |
+| `[E_UNDO_STALE]` | The undo record is stale relative to the file. |
+| `[E_UNDO_UNAVAILABLE]` | There is no undo history for the path. |
+| `[E_UNKNOWN]` | An unclassified failure; the message carries the cause. |
+| `[E_UNKNOWN_ANCHOR]` | The anchor was never served in this session. |
+| `[E_UNSUPPORTED_FILE]` | Binary, image or directory targets are not editable text. |
+| `[E_UNVERIFIED_RANGE]` | The range interior cannot be verified (never served). |
+| `[W_LITERAL_BYPASS]` | Literal `HASH│` bytes were written through `edit` and accepted with a warning. |
+| `[W_NEVER_SERVED_SHAPE]` | A never-served hint was attached to an accepted edit. |
+| `[W_NOOP]` | The edit produced no content change and was accepted as a no-op. |
+| `[W_NOOP_INSERT]` | An insert-shaped edit produced no change. |
+| `[W_REVERSED_ANCHORS]` | Boundaries were reversed and healed. |
+| `[W_SERVED_PREFIX_MISMATCH]` | A served prefix does not match; fresh rows were served. |
+| `[W_UNICODE_LITERAL]` | A Unicode literal in the payload looks like a copied anchor. |
+
 ## Current limitations
 
 - **`ctx.fs` is read-only.** The read path can consume a mounted `ctx.fs` through the `CoreReadIo` port, but the mutation seams — `writeAtomic`, the edit engine and undo — remain local-only. `edit` and `undo_last_edit` fail closed with `E_NOT_FOUND` when the target is reachable only through `ctx.fs`.

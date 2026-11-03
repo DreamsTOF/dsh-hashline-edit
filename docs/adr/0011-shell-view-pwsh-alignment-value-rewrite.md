@@ -1,4 +1,4 @@
-# 0011. Shell View: pwsh Output-to-Disk Alignment and Post-Execute Value Rewrite
+# ADR-0011. Shell View: pwsh Output-to-Disk Alignment and Post-Execute Value Rewrite
 
 Date: 2026-11-03
 

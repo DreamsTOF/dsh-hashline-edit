@@ -1,4 +1,4 @@
-# 0012. Read-Only CoreReadIo Bridge: GO for Reads, NO-GO for Mutation
+# ADR-0012. Read-Only CoreReadIo Bridge: GO for Reads, NO-GO for Mutation
 
 Date: 2026-11-03
 

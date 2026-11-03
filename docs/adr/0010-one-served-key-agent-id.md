@@ -1,4 +1,4 @@
-# 0010. One Served Key: agent.id Across Read, Edit, Undo, and Shell
+# ADR-0010. One Served Key: agent.id Across Read, Edit, Undo, and Shell
 
 Date: 2026-11-03
 

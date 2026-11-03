@@ -1,4 +1,4 @@
-# 0013. Optional JSONL Tool-Call Metrics
+# ADR-0013. Optional JSONL Tool-Call Metrics
 
 Date: 2026-11-03
 
