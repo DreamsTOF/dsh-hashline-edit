@@ -1,0 +1,174 @@
+{
+  "label": "pre-w1-observed",
+  "scope": "fs/observed reconnect, global tool-call observability, attempt field",
+  "capturedAt": "2026-11-03",
+  "branch": "feat/w1-observed-observe",
+  "commit": "cfa526d5a11bf64a1d29462a58aec6c953256dcf",
+  "platform": "win32 x64",
+  "node": "v24.21.0",
+  "pnpm": "12.0.0",
+  "gates": [
+    {
+      "command": "pnpm run typecheck",
+      "status": "pass",
+      "exitCode": 0
+    },
+    {
+      "command": "pnpm exec vitest run dsh/fs.test.ts dsh/write-hook.test.ts dsh/shell-hook.test.ts --config vitest.config.windows.ts --reporter=dot",
+      "status": "pass",
+      "exitCode": 0,
+      "files": { "total": 3, "passed": 3, "failed": 0, "skipped": 0 },
+      "tests": { "total": 25, "passed": 25, "failed": 0, "skipped": 0 },
+      "durationMs": 4610
+    },
+    {
+      "command": "pnpm exec vitest run dsh/metrics/events.test.ts dsh/metrics/wiring.test.ts --config vitest.config.windows.ts --reporter=dot",
+      "status": "pass",
+      "exitCode": 0,
+      "files": { "total": 2, "passed": 2, "failed": 0, "skipped": 0 },
+      "tests": { "total": 11, "passed": 11, "failed": 0, "skipped": 0 },
+      "durationMs": 5080
+    },
+    {
+      "command": "pnpm run build",
+      "status": "pass",
+      "exitCode": 0
+    },
+    {
+      "command": "pnpm run lint",
+      "status": "pass",
+      "exitCode": 0,
+      "evidence": "Found 0 warnings and 0 errors."
+    }
+  ],
+  "structural": {
+    "fsObservedEmitters": {
+      "value": 0,
+      "evidence": "git grep -c \"fs/observed\" cfa526d -- dsh src → no matches (exit 1, no output)"
+    },
+    "writeIntentDispatchers": {
+      "value": 0,
+      "evidence": "git grep -c \"fs/write-intent\" cfa526d -- dsh src → no matches (exit 1, no output)"
+    },
+    "attemptWriters": {
+      "value": 0,
+      "evidence": "git grep -n \"attempt:\" cfa526d -- dsh → only dsh/metrics/events.test.ts:75 (a summarizer fixture); no production record site sets it"
+    },
+    "metricsRecordSites": {
+      "evidence": "git grep -c \"\\.record({\" cfa526d -- dsh → dsh/tools/read.ts 2, dsh/tools/edit.ts 2, dsh/tools/undo.ts 2, dsh/shell-hook.ts 1 (shell_view); the built-in write, pwsh and grep calls have no site"
+    },
+    "consequence": "No read served through this plugin published fs/observed, so the host observation policy could never record a shadowed read as observed; the reproduction reports the resulting built-in-write refusal, and retrying by reading again cannot clear it."
+  },
+  "metrics": {
+    "capture": {
+      "sink": "%TEMP%/w1-obs-pre/pre-events.jsonl",
+      "command": "$env:DSH_HASHLINE_METRICS=C:/Users/Administrator/AppData/Local/Temp/w1-obs-pre/pre-events.jsonl; pnpm exec vitest run dsh/metrics/baseline-capture.test.ts --config vitest.config.windows.ts --reporter=dot",
+      "driver": "a temporary capture test deleted after the pre/post runs; it registered the plugin through apply(), then executed read → refused edit → retrying edit → undo_last_edit",
+      "events": 4,
+      "summaryCommand": "node dsh/metrics/summary.ts C:/Users/Administrator/AppData/Local/Temp/w1-obs-pre/pre-events.jsonl"
+    },
+    "summary": {
+      "events": 4,
+      "retries": 0,
+      "codes": { "E_UNKNOWN_ANCHOR": 1 },
+      "tools": {
+        "read": {
+          "count": 1,
+          "okRate": 1,
+          "p50Ms": 84,
+          "p95Ms": 84,
+          "maxMs": 84,
+          "charsIn": 20,
+          "charsOut": 26,
+          "tokensInEst": 5,
+          "tokensOutEst": 7,
+          "fileLines": 0,
+          "servedLines": 3,
+          "changedLines": 0
+        },
+        "edit": {
+          "count": 2,
+          "okRate": 0.5,
+          "p50Ms": 46,
+          "p95Ms": 231,
+          "maxMs": 231,
+          "charsIn": 168,
+          "charsOut": 150,
+          "tokensInEst": 42,
+          "tokensOutEst": 38,
+          "fileLines": 0,
+          "servedLines": 3,
+          "changedLines": 2
+        },
+        "undo_last_edit": {
+          "count": 1,
+          "okRate": 1,
+          "p50Ms": 191,
+          "p95Ms": 191,
+          "maxMs": 191,
+          "charsIn": 20,
+          "charsOut": 172,
+          "tokensInEst": 5,
+          "tokensOutEst": 43,
+          "fileLines": 3,
+          "servedLines": 3,
+          "changedLines": 2
+        }
+      },
+      "charsPerToken": 4
+    },
+    "rawEvents": [
+      {
+        "ts": "2026-11-03T11:35:40.884Z",
+        "tool": "read",
+        "ok": true,
+        "durationMs": 84,
+        "session": "fixture-session",
+        "path": "sample.ts",
+        "servedLines": 3,
+        "charsIn": 20,
+        "charsOut": 26
+      },
+      {
+        "ts": "2026-11-03T11:35:40.935Z",
+        "tool": "edit",
+        "ok": false,
+        "durationMs": 46,
+        "session": "fixture-session",
+        "path": "sample.ts",
+        "code": "E_UNKNOWN_ANCHOR",
+        "charsIn": 83,
+        "charsOut": 0
+      },
+      {
+        "ts": "2026-11-03T11:35:41.170Z",
+        "tool": "edit",
+        "ok": true,
+        "durationMs": 231,
+        "session": "fixture-session",
+        "path": "sample.ts",
+        "servedLines": 3,
+        "changedLines": 2,
+        "charsIn": 85,
+        "charsOut": 150
+      },
+      {
+        "ts": "2026-11-03T11:35:41.363Z",
+        "tool": "undo_last_edit",
+        "ok": true,
+        "durationMs": 191,
+        "session": "fixture-session",
+        "path": "sample.ts",
+        "fileLines": 3,
+        "servedLines": 3,
+        "changedLines": 2,
+        "charsIn": 20,
+        "charsOut": 172
+      }
+    ],
+    "observations": [
+      "No event carries `attempt`, so the retrying edit that follows the E_UNKNOWN_ANCHOR refusal is indistinguishable from a first try (summary.retries = 0).",
+      "Only read/edit/undo_last_edit (and shell_view when the shell hook rewrites) appear; the built-in write, pwsh and grep calls produce no event."
+    ]
+  }
+}

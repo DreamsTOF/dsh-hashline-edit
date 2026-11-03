@@ -19,8 +19,9 @@ import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import type { ToolDependencies } from "./contracts.js";
 import type { FileSystem } from "@deepseek-ai/dsh-fs";
-import { createCoreReadIo, createCtxFsCoreReadIo, createLocalFileIO } from "./fs.js";
+import { createCoreReadIo, createCtxFsBridge, createLocalFileIO } from "./fs.js";
 import { metricSinkFromEnv } from "./metrics/events.js";
+import { registerToolObserver } from "./metrics/observer.js";
 import { createToolMetrics, type ToolMetrics } from "./metrics/instrument.js";
 import { registerGuidanceSections } from "./guidance.js";
 import { FsSandboxController } from "./sandbox.js";
@@ -52,13 +53,20 @@ export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: Tool
     const sandbox = new FsSandboxController(rootCtx);
     // WHY: read through ctx.fs when the deployment mounts it; the local FileIO
     // WHY: adapter is the fallback and edit/undo remain local-only by design.
+    // WHY: the same provider that carries the read port also carries the
+    // WHY: observation channel — the host's read-before-write guard is filled
+    // WHY: only by fs/observed, which a shadowed read never sent before.
     const fsService = rootCtx.get("fs") as FileSystem | undefined;
-    const coreIo =
-      fsService === undefined ? createCoreReadIo(io) : createCtxFsCoreReadIo(fsService);
+    const bridge =
+      fsService === undefined
+        ? undefined
+        : createCtxFsBridge(agent.ctx, fsService, (message) => warnVia(rootCtx, message));
+    const coreIo = bridge?.io ?? createCoreReadIo(io);
     const deps: ToolDependencies = {
       io,
       sandbox,
       coreIo,
+      ...(bridge === undefined ? {} : { observations: bridge.observations }),
       ...(metrics === undefined ? {} : { metrics }),
     };
     const disposers: Array<() => void> = [];
@@ -75,7 +83,10 @@ export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: Tool
         disposers.push(agent.ctx.tools.register(definition));
       }
       disposers.push(registerGuidanceSections(rootCtx, agent.ctx));
-      disposers.push(registerWriteHook(rootCtx, agent.ctx, io));
+      disposers.push(registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations));
+      // WHY: registered last: the observer then sits closest to the tool body, so
+      // WHY: its duration is the call itself rather than the hooks wrapped around it.
+      disposers.push(registerToolObserver(agent.ctx, metrics));
       disposers.push(registerShellHook(rootCtx, agent.ctx, deps));
     } catch (error) {
       disposeReverse(disposers);
@@ -93,6 +104,17 @@ function disposeReverse(disposers: Array<() => void>): void {
     const dispose = disposers.pop();
     dispose?.();
   }
+}
+
+/**
+ * Report one infrastructure failure through the host logger.
+ *
+ * WHY a shared helper: every caller here is a best-effort side channel —
+ * telemetry, observation publishing — whose fault must never surface as the
+ * tool call's own error.
+ */
+function warnVia(rootCtx: Context, message: string): void {
+  rootCtx.logger.warn(`dsh-hashline-edit: ${message}`);
 }
 
 /** Mount the plugin: install the hashline toolset on every new agent. */

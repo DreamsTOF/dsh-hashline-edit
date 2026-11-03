@@ -40,7 +40,12 @@ import {
   restoreEncodingBridges,
   type EncodingBridge,
 } from "../encoding-bridge.js";
-import { resolveToolContext, upstreamContext } from "./context.js";
+import {
+  announcePluginWrites,
+  publishPluginWrites,
+  resolveToolContext,
+  upstreamContext,
+} from "./context.js";
 import { toDshToolError } from "./errors.js";
 import { toCanonicalValue, TOOL_RESULT_OUTPUT } from "./output.js";
 
@@ -212,22 +217,24 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         decision = await deps.sandbox.resolve(EDIT_TOOL_NAME, args as unknown as SandboxArgs, exec);
         const admitted = admit(args);
         const toolCtx = resolveToolContext(exec);
-        // WHY: edit/undo stay local-only; a target the local io cannot reach must
-        // WHY: fail closed instead of falling through to a local path mismatch.
+        // WHY: one absolute path keys the local-only check, the observation
+        // WHY: channel and the core's own resolution, so it is derived once.
+        const absolutePath = toCwd(admitted.file as string, toolCtx.cwd);
         if (deps.coreIo !== undefined) {
-          const local = await deps.io.stat(
-            toCwd(admitted.file as string, toolCtx.cwd),
-            toolCtx.signal,
-          );
+          const local = await deps.io.stat(absolutePath, toolCtx.signal);
           if (local === undefined) {
             throw new DomainError("E_NOT_FOUND", { path: admitted.file as string });
           }
         }
+        // WHY: the same member list feeds the intent announcement, the encoding
+        // WHY: staging and the post-write observation, so it is built once.
+        const members = [admitted.file as string, ...foreignCutMemberFiles(admitted)];
+        await announcePluginWrites(deps, members, toolCtx, exec);
         // WHY: a foreign cut writes its source member too, so every member with a
         // WHY: recorded legacy/UTF-16 state must be staged before the core reads it.
         bridges = await captureEncodingBridges(
           deps.io,
-          [admitted.file as string, ...foreignCutMemberFiles(admitted)],
+          members,
           toolCtx.cwd,
           toolCtx.signal,
           "edit",
@@ -236,6 +243,9 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         const canonical = toCanonicalValue(result);
         const warnings = await finishEncodingBridges(deps.io, bridges, "edit");
         for (const warning of warnings) canonical.content.push({ type: "text", text: warning });
+        // WHY: after the encoding finish: that step can rewrite the bytes again, so
+        // WHY: the published version must be the one the file actually ends with.
+        await publishPluginWrites(deps, members, toolCtx, exec);
         metrics?.record({
           tool: "edit",
           ok: true,

@@ -14,7 +14,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Context } from "@deepseek-ai/cordis";
+import { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition, ToolExecutionResult, ToolRunContext } from "@deepseek-ai/dsh-tools";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -30,6 +30,8 @@ import { buildReadTool } from "../tools/read.js";
 import { buildUndoTool } from "../tools/undo.js";
 import { createJsonlSink, metricSinkFromEnv, type MetricSink } from "./events.js";
 import { createToolMetrics } from "./instrument.js";
+import { registerToolObserver } from "./observer.js";
+import { summarize } from "./summary.js";
 
 beforeAll(async () => {
   await initHasher();
@@ -168,6 +170,7 @@ interface ParsedEvent {
   changedLines?: unknown;
   charsIn?: unknown;
   charsOut?: unknown;
+  attempt?: unknown;
 }
 
 function readEvents(file: string): ParsedEvent[] {
@@ -343,5 +346,148 @@ describe("dsh metric wiring", () => {
         else process.env.DSH_HASHLINE_METRICS = previous;
       }
     });
+  });
+  it("records the built-in tools the hashline tools do not measure", async () => {
+    await withTempDir("dsh-observer-", async (dir) => {
+      const sinkFile = join(dir, "observer.jsonl");
+      const ctx = new Context();
+      const dispose = registerToolObserver(ctx, createToolMetrics(createJsonlSink(sinkFile)));
+      const accept = async (): Promise<ToolExecutionResult> =>
+        ({
+          isError: false,
+          value: {},
+          content: [{ type: "text", text: "ok" }],
+        }) as unknown as ToolExecutionResult;
+
+      for (const name of ["write", "pwsh", "grep"]) {
+        await ctx.waterfall(
+          "tools/execute",
+          makeExec(dir, { name, command: "Get-Content sample.ts" }),
+          accept,
+        );
+      }
+      dispose();
+
+      const events = readEvents(sinkFile);
+      expect(events.map((event) => event.tool)).toEqual(["write", "pwsh", "grep"]);
+      for (const event of events) {
+        expect(event.ok).toBe(true);
+        expect(event.session).toBe(TEST_SESSION_ID);
+        expect(typeof event.durationMs).toBe("number");
+        expect(event.charsOut as number).toBeGreaterThan(0);
+      }
+    });
+  });
+
+  it("chains retries for a shell tool by its command", async () => {
+    await withTempDir("dsh-observer-retry-", async (dir) => {
+      const sinkFile = join(dir, "observer-retry.jsonl");
+      const ctx = new Context();
+      const dispose = registerToolObserver(ctx, createToolMetrics(createJsonlSink(sinkFile)));
+      const outcome = async (isError: boolean): Promise<ToolExecutionResult> =>
+        ({
+          isError,
+          ...(isError
+            ? {
+                error: { message: "boom" },
+                content: [{ type: "text", text: "[MODEL] [E_SHELL_FAILED] command failed" }],
+              }
+            : { value: {}, content: [{ type: "text", text: "ok" }] }),
+        }) as unknown as ToolExecutionResult;
+      const shellExec = (): ToolRunContext =>
+        makeExec(dir, { name: "pwsh", command: "Get-ChildItem" });
+
+      await ctx.waterfall("tools/execute", shellExec(), () => outcome(true));
+      await ctx.waterfall("tools/execute", shellExec(), () => outcome(false));
+      dispose();
+
+      const events = readEvents(sinkFile);
+      expect(events.map((event) => event.tool)).toEqual(["pwsh", "pwsh"]);
+      expect(events[0]?.attempt).toBeUndefined();
+      expect(events[1]?.attempt).toBe(2);
+      expect(events[0]?.code).toBe("E_SHELL_FAILED");
+    });
+  });
+
+  it("fills attempt on a retry chain and the summary counts the same events", async () => {
+    await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd }) => {
+      const sinkFile = join(cwd, "retry.jsonl");
+      const deps = dependencies(createJsonlSink(sinkFile));
+      const readValue = (await buildReadTool(deps).execute(
+        { path: "sample.ts" },
+        makeExec(cwd, { name: "read" }),
+      )) as { text: string };
+      const rows = readValue.text.split("\n").filter((line) => HASH_ROW.test(line));
+      const anchor = rows[1]?.split("│")[0] ?? "";
+      const refused = {
+        file: "sample.ts",
+        edits: [{ anchor_from: "zzzz", anchor_to: "zzzz", text: "x" }],
+      };
+
+      await expect(
+        buildEditTool(deps).execute(refused, makeExec(cwd, { name: "edit" })),
+      ).rejects.toBeDefined();
+      await expect(
+        buildEditTool(deps).execute(refused, makeExec(cwd, { name: "edit" })),
+      ).rejects.toBeDefined();
+      await buildEditTool(deps).execute(
+        { file: "sample.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BBB" }] },
+        makeExec(cwd, { name: "edit" }),
+      );
+
+      const events = readEvents(sinkFile);
+      expect(events.map((event) => event.tool)).toEqual(["read", "edit", "edit", "edit"]);
+      expect(events[0]?.attempt).toBeUndefined();
+      expect(events[1]?.attempt).toBeUndefined();
+      expect(events[2]?.attempt).toBe(2);
+      expect(events[3]?.attempt).toBe(3);
+
+      const summary = summarize(events as unknown as Parameters<typeof summarize>[0], 4);
+      expect(summary.events).toBe(4);
+      expect(summary.retries).toBe(2);
+      expect(summary.retries).toBe(
+        events.filter((event) => (Number(event.attempt) || 1) > 1).length,
+      );
+    });
+  });
+
+  it("installs no listener when no sink is configured", () => {
+    const registered: string[] = [];
+    const ctx = {
+      on(name: string): () => void {
+        registered.push(name);
+        return () => {};
+      },
+    } as unknown as Context;
+    const dispose = registerToolObserver(ctx, createToolMetrics(undefined));
+    expect(registered).toEqual([]);
+    dispose();
+    // The env gate keeps the whole path off before any listener could exist.
+    expect(metricSinkFromEnv({})).toBeUndefined();
+    expect(createToolMetrics(undefined)).toBeUndefined();
+  });
+
+  it("a throwing sink never breaks an observed host call", async () => {
+    const throwing: MetricSink = {
+      file: "throwing-observer-sink",
+      disabled: false,
+      record() {
+        throw new Error("sink exploded");
+      },
+    };
+    const ctx = new Context();
+    const dispose = registerToolObserver(ctx, createToolMetrics(throwing));
+    const result = await ctx.waterfall(
+      "tools/execute",
+      makeExec(process.cwd(), { name: "write", command: "Get-ChildItem" }),
+      async (): Promise<ToolExecutionResult> =>
+        ({
+          isError: false,
+          value: {},
+          content: [{ type: "text", text: "ok" }],
+        }) as unknown as ToolExecutionResult,
+    );
+    dispose();
+    expect(result.isError).toBe(false);
   });
 });
