@@ -221,9 +221,9 @@ export function makeServedRejection(opts: {
 
 /**
  * Builds the `[E_STALE_ANCHOR]` reject-and-serve rejection for a boundary anchor the session holds
- * no lease for. It serves the rows under `Current range:` with the retry hint (spec §5.3): the
- * served rows are themselves serves, so the retry needs no `read`. Distinct from the range-family
- * codes, which serve a fresh read with no mandate (issue #149).
+ * no lease for. It serves the rows under `Current range:` as evidence with no retry mandate: the
+ * served rows are themselves serves, so deciding from them needs no `read` (same fresh-read rule as
+ * the range-family codes, issue #149). The registry renders the block at most once.
  */
 export function makeStaleAnchorRejection(opts: {
   headline: string;

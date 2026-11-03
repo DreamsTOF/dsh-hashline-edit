@@ -1,4 +1,4 @@
-import { abortIf, rejectUnknownFields, clipLine } from "../utils.js";
+import { abortIf, rejectUnknownFields } from "../utils.js";
 import { DomainError, formatWarning } from "../domain-errors.js";
 import { HASH_CLASS, HASH_LEN } from "./hash-identity.js";
 import { parseHashRef, parseText, type Anchor } from "./parse.js";
@@ -239,51 +239,54 @@ function _fmtMismatch(mismatches: HMismatch[], snapshot: FileSnapshotContext): s
   return fmtMismatchWithServes(mismatches, snapshot).message;
 }
 
+/**
+ * SAFETY: one copy per distinct anchor hash, in submission order. A single-line edit names its one
+ * anchor in both bounds, so the size of this array — never the raw mismatch count — owns the label
+ * and the count in the rendered refusal.
+ */
+function distinctByHash<T extends { ref: { hash: string } }>(items: readonly T[]): T[] {
+  return [...new Map(items.map((item) => [item.ref.hash, item])).values()];
+}
+
+/**
+ * SAFETY: the summary names which anchors failed and how many distinct anchors they are. Row
+ * evidence is collected through `pushRow` for the rejection's single `servedBlock`; echoing the rows
+ * here as a second context block is the duplicate this function no longer produces.
+ */
 function formatNotFound(
   notFound: HMismatch[],
   fileLines: string[],
-  fileHashes: string[],
   filePath: string | undefined,
   pushRow: (ln: number) => void,
   out: string[],
 ): void {
   if (notFound.length === 0) return;
-  const distinct = [...new Map(notFound.map((m) => [m.ref.hash, m])).values()];
+  const distinct = distinctByHash(notFound);
   const refList = distinct.map((m) => `"${m.ref.hash}"`).join(", ");
   // WHY: the body carries no code tag — the registry owns the `[MODEL] [E_*]`
   // WHY: header when the caller wraps this in a `DomainError`.
   out.push(
-    `${distinct.length} stale anchor${distinct.length > 1 ? "s" : ""}${filePath ? ` in ${filePath}` : ""}: ${refList}. Re-read the full file and copy the fresh ${HASH_LEN}-char anchors (the ${HASH_LEN} chars before │, e.g. "wUpX").`,
+    `${distinct.length} stale anchor${distinct.length > 1 ? "s" : ""}${filePath ? ` in ${filePath}` : ""}: ${refList}.`,
   );
   for (const m of distinct) {
     const ctx = m.context;
     if (!ctx) continue;
     const from = Math.max(1, ctx.line - 1);
     const to = Math.min(fileLines.length, ctx.line + 1);
-    const rows: string[] = [];
-    for (let ln = from; ln <= to; ln++) {
-      rows.push(`    ${ln}: ${fileHashes[ln - 1]}│${clipLine(fileLines[ln - 1] ?? "")}`);
-      pushRow(ln);
-    }
-    out.push("");
-    out.push(
-      `  Current context around resolved anchor "${ctx.hash}" (line ${ctx.line}):\n${rows.join("\n")}`,
-    );
+    for (let ln = from; ln <= to; ln++) pushRow(ln);
   }
 }
 function formatAmbiguous(
   ambiguous: HMismatch[],
-  fileLines: string[],
-  fileHashes: string[],
   filePath: string | undefined,
   pushRow: (ln: number) => void,
   out: string[],
 ): void {
   if (ambiguous.length === 0) return;
   if (out.length > 0) out.push("");
-  const distinctAmbiguous = [...new Map(ambiguous.map((m) => [m.ref.hash, m])).values()];
+  const distinctAmbiguous = distinctByHash(ambiguous);
   out.push(
-    `${distinctAmbiguous.length} ambiguous anchor${distinctAmbiguous.length > 1 ? "s" : ""}${filePath ? ` in ${filePath}` : ""}. Re-read the full file and copy the fresh ${HASH_LEN}-char anchors (the ${HASH_LEN} chars before │, e.g. "wUpX").`,
+    `${distinctAmbiguous.length} ambiguous anchor${distinctAmbiguous.length > 1 ? "s" : ""}${filePath ? ` in ${filePath}` : ""}.`,
   );
   for (const m of distinctAmbiguous) {
     const sample = (m.candidates ?? []).slice(0, 5);
@@ -291,14 +294,8 @@ function formatAmbiguous(
       (m.candidates?.length ?? 0) > sample.length
         ? `, ... (+${(m.candidates?.length ?? 0) - sample.length} more)`
         : "";
-    const lines = sample
-      .map((line) => {
-        const content = clipLine(fileLines[line - 1] ?? "");
-        pushRow(line);
-        return `    ${line}: ${fileHashes[line - 1]}│${content}`;
-      })
-      .join("\n");
-    out.push(`  Hash "${m.ref.hash}" matches lines ${sample.join(", ")}${more}.\n${lines}`);
+    for (const line of sample) pushRow(line);
+    out.push(`  Hash "${m.ref.hash}" matches lines ${sample.join(", ")}${more}.`);
   }
 }
 function buildHashIndex(fileHashes: string[]): Map<string, number[]> {
@@ -311,6 +308,12 @@ function buildHashIndex(fileHashes: string[]): Map<string, number[]> {
   }
   return hashIndex;
 }
+/**
+ * SAFETY: the rejection summary plus the rows to serve. The message is facts-only: it names the
+ * distinct failing anchors and, for ambiguous ones, the candidate line numbers. Row content travels
+ * only in `servedRows` so a caller renders one evidence block; a message that also echoes the rows
+ * would make the retry read the same lines twice.
+ */
 export function fmtMismatchWithServes(
   mismatches: HMismatch[],
   snapshot: FileSnapshotContext,
@@ -330,8 +333,8 @@ export function fmtMismatchWithServes(
   };
   const notFound = mismatches.filter((m) => m.kind === "not_found");
   const ambiguous = mismatches.filter((m) => m.kind === "ambiguous");
-  formatNotFound(notFound, fileLines, fileHashes, filePath, pushRow, out);
-  formatAmbiguous(ambiguous, fileLines, fileHashes, filePath, pushRow, out);
+  formatNotFound(notFound, fileLines, filePath, pushRow, out);
+  formatAmbiguous(ambiguous, filePath, pushRow, out);
 
   return { message: out.join("\n"), servedRows };
 }

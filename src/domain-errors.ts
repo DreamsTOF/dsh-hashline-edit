@@ -334,13 +334,29 @@ function largeFileFormat(payload: ErrorPayloadMap["E_LARGE_FILE"]): string {
   return `${where} has ${observed} lines, exceeding the ${payload.limit}-line edit limit.`;
 }
 
+/** SAFETY: one copy of each distinct anchor, in submission order. */
+function distinctAnchors(anchors: readonly string[]): string[] {
+  return [...new Set(anchors)];
+}
+
+/**
+ * SAFETY: render the served evidence section at most once. A producer may hand a headline that
+ * already carries the pre-rendered section (a forwarded rejection); appending the block again would
+ * make the model pay for the same rows twice in the retry round. The `heading` + block pair is the
+ * machine-checkable section, so a bare row echoed inside a headline is not mistreated as one.
+ */
+function appendServedBlock(headline: string, heading: string, servedBlock: string): string {
+  if (servedBlock === "") return headline;
+  if (headline.includes(`${heading}\n${servedBlock}`)) return headline;
+  return `${headline}\n${heading}\n${servedBlock}`;
+}
+
 function staleAnchorFormat(payload: ErrorPayloadMap["E_STALE_ANCHOR"]): string {
-  if (!payload.servedBlock) return payload.headline;
-  return `${payload.headline}\nCurrent range:\n${payload.servedBlock}`;
+  return appendServedBlock(payload.headline, "Current range:", payload.servedBlock ?? "");
 }
 
 function unknownAnchorFormat(payload: ErrorPayloadMap["E_UNKNOWN_ANCHOR"]): string {
-  const anchors = payload.anchors;
+  const anchors = distinctAnchors(payload.anchors);
   if (anchors.length === 1) {
     return `${payload.path} has not served the anchor "${anchors[0]}".`;
   }
@@ -356,13 +372,13 @@ function foreignHomesDisplay(homes: string[]): string {
 }
 
 function foreignAnchorFormat(payload: ErrorPayloadMap["E_FOREIGN_ANCHOR"]): string {
-  const anchors = payload.anchors;
+  const anchors = distinctAnchors(payload.anchors);
   const noun =
     anchors.length === 1
       ? `the anchor "${anchors[0]}"`
       : `the anchors ${anchors.map((a) => `"${a}"`).join(", ")}`;
   const verb = anchors.length === 1 ? "was" : "were";
-  const homes = foreignHomesDisplay(payload.homes);
+  const homes = foreignHomesDisplay([...new Set(payload.homes)]);
   if (homes.length === 0) {
     return `${noun} ${verb} not served for ${payload.path}.`;
   }
@@ -423,7 +439,7 @@ export const ERROR_REGISTRY: { [K in DomainErrorCode]: CodeSpec<ErrorPayloadMap[
       if (servedBlock === "" && headline === "") {
         throw new TypeError("E_STALE_RANGE: headline must be non-empty when servedBlock is empty");
       }
-      return servedBlock === "" ? headline : `${headline}\n${FRESH_READ_HEADING}\n${servedBlock}`;
+      return appendServedBlock(headline, FRESH_READ_HEADING, servedBlock);
     },
   },
   E_TARGET_LOST: {
@@ -445,7 +461,7 @@ export const ERROR_REGISTRY: { [K in DomainErrorCode]: CodeSpec<ErrorPayloadMap[
           "E_UNVERIFIED_RANGE: headline must be non-empty when servedBlock is empty",
         );
       }
-      return servedBlock === "" ? resolved : `${resolved}\n${FRESH_READ_HEADING}\n${servedBlock}`;
+      return appendServedBlock(resolved, FRESH_READ_HEADING, servedBlock);
     },
   },
   E_MALFORMED_ANCHOR: {

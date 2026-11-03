@@ -85,6 +85,14 @@ function resolvedAt(edit: HEdit, fileHashes: string[], fromLine: number, toLine:
     ...(edit.placement !== undefined ? { placement: edit.placement } : {}),
   };
 }
+/**
+ * SAFETY: one copy of each refused anchor, in submission order. A single-line edit names the same
+ * anchor in both bounds; collapsing the pair keeps the refusal's count and quoted list honest (one
+ * anchor, not two).
+ */
+function distinctAnchors(anchors: readonly string[]): string[] {
+  return [...new Set(anchors)];
+}
 
 /**
  * Refuses anchors the lease seam cannot place: the session holds no lease for them in this file.
@@ -103,14 +111,12 @@ function throwUnknownOrForeign(args: {
 }): never {
   const { edit, snapshot, source } = args;
   const path = snapshot.filePath ?? "this file";
-  const refused = [
-    ...new Set(
-      [
-        args.refusedFrom ? edit.hash_bounds[0].hash : undefined,
-        args.refusedTo ? edit.hash_bounds[1].hash : undefined,
-      ].filter((hash): hash is string => hash !== undefined),
-    ),
-  ];
+  const refused = distinctAnchors(
+    [
+      args.refusedFrom ? edit.hash_bounds[0].hash : undefined,
+      args.refusedTo ? edit.hash_bounds[1].hash : undefined,
+    ].filter((hash): hash is string => hash !== undefined),
+  );
   const homes = [
     ...new Set(refused.flatMap((anchor) => source.anchorHomes?.(anchor) ?? [])),
   ].sort();

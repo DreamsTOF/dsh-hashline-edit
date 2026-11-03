@@ -23,6 +23,16 @@ function servedLineRe(): RegExp {
   return /^[A-Za-z0-9]{4}│/m;
 }
 
+function countMatches(text: string, re: RegExp): number {
+  const flags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
+  return (text.match(new RegExp(re.source, flags)) ?? []).length;
+}
+
+/** A temp path is a regex source only after escaping: backslashes are Windows separators. */
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * Seam oracle (ADR-0018 decision 4, spec D5): every rejection payload's rows
  * are derivable from the submitted anchors' live mapping, never from a lookup
@@ -35,8 +45,8 @@ function servedLineRe(): RegExp {
  * Payload shape is disjoint by code: a target-lost, unknown-anchor, or foreign-anchor
  * payload carries zero rows and no `Current range` heading of either form; the range-family codes
  * (`E_STALE_RANGE`, `E_UNVERIFIED_RANGE`) carry rows under the exact `Current range (fresh read):`
- * heading with no retry hint; every other payload carries rows under `Current range:` with a retry
- * hint.
+ * heading with no retry hint; every other row-carrying payload carries rows under `Current range:` with
+ * no retry hint either — the served rows are themselves the retry evidence.
  * (04b §12.1, ADR-0021 d4) §D6's payload-shape phrasing is superseded in part: the code alone
  * selects the remedy, and row presence is a payload detail, not a discriminator. The one
  * exception within the range family is the FOREIGN leased wrap (`E_STALE_RANGE`/
@@ -59,6 +69,8 @@ function assertLivePayload(args: {
   };
   if (args.expectedCode !== undefined) {
     expect(err.code).toBe(args.expectedCode);
+    // The audience + code prefix is part of the rejection contract: one tag, one code.
+    expect(err.message.startsWith(`[MODEL] [${args.expectedCode}] `)).toBe(true);
   }
   if (
     err.code === "E_TARGET_LOST" ||
@@ -83,6 +95,8 @@ function assertLivePayload(args: {
     expect(err.message).toContain("Current range:");
     expect(err.message).not.toContain("Retry with these anchors");
   }
+  // One rejection renders its current-line evidence exactly once, whichever heading its code owns.
+  expect(countMatches(err.message, /\bCurrent range\b/)).toBe(1);
   for (const row of rows) {
     expect(row.hash).toBe(args.fileHashes[row.position]);
   }
@@ -185,7 +199,7 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       // the served coordinate (2), never the re-added line (4).
       expect(msg).not.toContain("Current range:");
       expect(msg).not.toMatch(servedLineRe());
-      expect(msg).toMatch(new RegExp(`line 2 in ${path}`));
+      expect(msg).toMatch(new RegExp(`line 2 in ${escapeRe(path)}`));
       expect(msg).not.toMatch(/line 4/);
     });
   });
@@ -217,7 +231,7 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       expect(await readFile(path, "utf-8")).toBe("alpha\nbeta\ndelta\n");
       expect(msg).not.toContain("Current range:");
       expect(msg).not.toMatch(servedLineRe());
-      expect(msg).toMatch(new RegExp(`line 3 in ${path}`));
+      expect(msg).toMatch(new RegExp(`line 3 in ${escapeRe(path)}`));
     });
   });
 
@@ -627,7 +641,7 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       expect(msg).not.toContain("Current range (fresh read):");
       expect(msg).not.toMatch(servedLineRe());
       // The headline names the lease-derived served coordinate (3), never a content match.
-      expect(msg).toMatch(new RegExp(`line 3 in ${path}`));
+      expect(msg).toMatch(new RegExp(`line 3 in ${escapeRe(path)}`));
       expect((caught as { details?: { cause: string } }).details?.cause).toBe("retirement");
       const diskHashes = await currentHashes(await readFile(path, "utf-8"), path);
       assertLivePayload({
