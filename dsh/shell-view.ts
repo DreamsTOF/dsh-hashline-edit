@@ -540,14 +540,14 @@ export async function plan(
   const command = parse(request.command);
   if (command === undefined || request.stdoutLines.length === 0) return undefined;
   try {
-    // WHY: autoGuess — the shell already decoded the bytes to text, and the
-    // WHY: alignment below re-verifies every line, so a wrong code page guess
-    // WHY: cannot serve a wrong anchor — it fails the match instead.
+    // WHY: alignment only — the shell already decoded the bytes to text, and the
+    // WHY: disk read is strict UTF-8, so a target this seam cannot read verbatim
+    // WHY: leaves the raw shell output intact (the catch below). Every aligned line
+    // WHY: is re-verified against the file, so a mismatch cannot serve an anchor.
     const fileLines = await decodeFileLines(deps, {
       path: command.path,
       cwd: request.cwd,
       signal: request.signal,
-      autoGuess: true,
     });
     let lineNumbers: number[] | undefined;
     if (command.kind === "search") {
@@ -565,7 +565,6 @@ export async function plan(
       sessionKey: request.sessionKey,
       signal: request.signal,
       lineNumbers,
-      autoGuess: true,
     });
     if (served.length !== lineNumbers.length) return undefined;
     const byLine = new Map(served.map((row) => [row.line, row] as const));

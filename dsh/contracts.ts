@@ -55,10 +55,11 @@ export interface FileStat {
  *
  * Paths crossing this interface are absolute and already validated by
  * `dsh/fs.ts`: implementations may assume no null byte and no relative path.
- * Reads return raw bytes so the platform lane owns BOM sniffing and encoding
- * governance without a second decode step; callers that want text decode the
- * bytes through `src/file-content/loader.ts`'s `decodeNormText` (which is
- * node:fs-bound today and therefore takes a path, not this interface).
+ * Reads return raw bytes so a byte-level refusal stays possible without a second
+ * decode step; callers that want text decode the bytes through
+ * `src/file-content/detection.ts`'s `decodeUtf8Strict` (the host's one admission:
+ * strict UTF-8, BOM stripped) or, for the anchor pipeline, through `decodeNormText`
+ * (which is node:fs-bound today and therefore takes a path, not this interface).
  */
 export interface FileIO {
   /** Read a whole regular file as raw bytes. */

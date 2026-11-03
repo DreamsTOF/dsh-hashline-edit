@@ -35,7 +35,7 @@ import type { ServedRow } from "../served-session/serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 
 export type { FileStats, LFile, LoadFileOptions } from "./detection.js";
-export { loadFileKindAndText } from "./detection.js";
+export { decodeUtf8Strict, loadFileKindAndText } from "./detection.js";
 export {
   readNormFile,
   decodeNormText,

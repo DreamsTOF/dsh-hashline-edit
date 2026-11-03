@@ -35,12 +35,6 @@ import {
   warningsOf,
 } from "../metrics/instrument.js";
 import {
-  captureEncodingBridges,
-  finishEncodingBridges,
-  restoreEncodingBridges,
-  type EncodingBridge,
-} from "../encoding-bridge.js";
-import {
   announcePluginWrites,
   publishPluginWrites,
   resolveToolContext,
@@ -210,7 +204,6 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
       const metrics = deps.metrics;
       const elapsed = metrics === undefined ? undefined : stopwatch();
       let decision: SandboxDecision | undefined;
-      let bridges: EncodingBridge[] = [];
       try {
         // WHY: resolve the per-call sandbox posture before touching the filesystem. M1 has no ctx.fs
         // WHY: bridge, so the policy only gates escalation approval today (see dsh/README.md).
@@ -226,25 +219,13 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
             throw new DomainError("E_NOT_FOUND", { path: admitted.file as string });
           }
         }
-        // WHY: the same member list feeds the intent announcement, the encoding
-        // WHY: staging and the post-write observation, so it is built once.
+        // WHY: the same member list feeds the intent announcement and the post-write
+        // WHY: observation, so it is built once.
         const members = [admitted.file as string, ...foreignCutMemberFiles(admitted)];
         await announcePluginWrites(deps, members, toolCtx, exec);
-        // WHY: a foreign cut writes its source member too, so every member with a
-        // WHY: recorded legacy/UTF-16 state must be staged before the core reads it.
-        bridges = await captureEncodingBridges(
-          deps.io,
-          members,
-          toolCtx.cwd,
-          toolCtx.signal,
-          "edit",
-        );
         const result = await tool.execute(admitted, toolCtx.signal, upstreamContext(toolCtx));
         const canonical = toCanonicalValue(result);
-        const warnings = await finishEncodingBridges(deps.io, bridges, "edit");
-        for (const warning of warnings) canonical.content.push({ type: "text", text: warning });
-        // WHY: after the encoding finish: that step can rewrite the bytes again, so
-        // WHY: the published version must be the one the file actually ends with.
+        // WHY: the published version must be the one the core's write left behind.
         await publishPluginWrites(deps, members, toolCtx, exec);
         metrics?.record({
           tool: "edit",
@@ -261,7 +242,6 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
         });
         return canonical;
       } catch (error) {
-        await restoreEncodingBridges(deps.io, bridges, "edit");
         // WHY: the pi registration re-attributes a routed E_BAD_PAYLOAD to this tool at its own
         // WHY: boundary; dsh mirrors that so an engine-emitted payload refusal names the call the
         // WHY: model must repair instead of the neutral clause. Other codes pass through unchanged.
