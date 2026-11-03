@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GO_DECORATION, GO_SPAN_KINDS } from "../../src/read-expansion/go-decoration";
+import { JAVA_DECORATION, JAVA_SPAN_KINDS } from "../../src/read-expansion/java-decoration";
 import { PYTHON_DECORATION, PYTHON_SPAN_KINDS } from "../../src/read-expansion/python-decoration";
 import { RUST_DECORATION, RUST_SPAN_KINDS } from "../../src/read-expansion/rust-decoration";
 import {
@@ -15,10 +16,18 @@ import {
   TYPESCRIPT_DECORATION,
   TYPESCRIPT_SPAN_KINDS,
 } from "../../src/read-expansion/typescript-decoration";
+import { VUE_DECORATION, VUE_SPAN_KINDS } from "../../src/read-expansion/vue-decoration";
 import { LANGUAGES } from "../../src/read-expansion/ast-provider";
 import { GRAMMAR_MANIFEST } from "../../src/read-expansion/grammar-manifest";
 
-const TABLES = [TYPESCRIPT_SPAN_KINDS, PYTHON_SPAN_KINDS, GO_SPAN_KINDS, RUST_SPAN_KINDS] as const;
+const TABLES = [
+  TYPESCRIPT_SPAN_KINDS,
+  PYTHON_SPAN_KINDS,
+  GO_SPAN_KINDS,
+  RUST_SPAN_KINDS,
+  JAVA_SPAN_KINDS,
+  VUE_SPAN_KINDS,
+] as const;
 
 const NON_AST_KINDS = ["function", "section", "paragraph"] as const;
 
@@ -77,6 +86,8 @@ describe("read expansion: closed span-kind vocabulary", () => {
     expect(PYTHON_DECORATION.kinds).toBe(PYTHON_SPAN_KINDS);
     expect(GO_DECORATION.kinds).toBe(GO_SPAN_KINDS);
     expect(RUST_DECORATION.kinds).toBe(RUST_SPAN_KINDS);
+    expect(JAVA_DECORATION.kinds).toBe(JAVA_SPAN_KINDS);
+    expect(VUE_DECORATION.kinds).toBe(VUE_SPAN_KINDS);
     for (const table of TABLES) expect(Object.keys(table).length).toBeGreaterThan(0);
   });
 

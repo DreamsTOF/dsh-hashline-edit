@@ -174,20 +174,22 @@ describe("read expansion: the fake-provider seam", () => {
     });
   });
 
-  it("widens a request exactly at the 24-line trigger", async () => {
-    await withTempFile("trigger-edge.txt", numbered(60), async ({ cwd, path }) => {
-      const result = await runRead(readerWith(fixedSpan(5, 35, "function", "edge", "ast")), cwd, {
+  it("widens a request exactly at the trigger", async () => {
+    await withTempFile("trigger-edge.txt", numbered(TRIGGER_MAX + 40), async ({ cwd, path }) => {
+      const result = await runRead(readerWith(fixedSpan(5, 80, "function", "edge", "ast")), cwd, {
         file: path,
         windows: [{ offset: 10, limit: TRIGGER_MAX }],
       });
 
       expect(servedLines(getText(result))[0]).toBe("line 5");
-      expect(widenedNotes(getText(result))).toEqual(["[widened 10-33 -> 5-35, function edge]"]);
+      expect(widenedNotes(getText(result))).toEqual([
+        `[widened 10-${10 + TRIGGER_MAX - 1} -> 5-80, function edge]`,
+      ]);
     });
   });
 
-  it("does not widen a 25-line request above the trigger", async () => {
-    await withTempFile("trigger-above.txt", numbered(60), async ({ cwd, path }) => {
+  it("does not widen a request above the trigger", async () => {
+    await withTempFile("trigger-above.txt", numbered(TRIGGER_MAX + 40), async ({ cwd, path }) => {
       const result = await runRead(readerWith(fixedSpan(1, 40, "function", "big", "ast")), cwd, {
         file: path,
         windows: [{ offset: 10, limit: TRIGGER_MAX + 1 }],
@@ -201,11 +203,17 @@ describe("read expansion: the fake-provider seam", () => {
     });
   });
 
-  it("folds adjacent requests before the trigger, so 16 x 24 does not expand", async () => {
+  it("folds adjacent requests before the trigger, so 16 x TRIGGER_MAX does not expand", async () => {
     const counting: SpanProvider = {
-      enclosingSpan: () => ({ start: 1, end: 384, kind: "function", name: "wide", source: "ast" }),
+      enclosingSpan: () => ({
+        start: 1,
+        end: 16 * TRIGGER_MAX,
+        kind: "function",
+        name: "wide",
+        source: "ast",
+      }),
     };
-    await withTempFile("fold-trigger.txt", numbered(384), async ({ cwd, path }) => {
+    await withTempFile("fold-trigger.txt", numbered(16 * TRIGGER_MAX), async ({ cwd, path }) => {
       const windows = Array.from({ length: 16 }, (_, index) => ({
         offset: 1 + index * TRIGGER_MAX,
         limit: TRIGGER_MAX,
@@ -213,8 +221,8 @@ describe("read expansion: the fake-provider seam", () => {
       const result = await runRead(readerWith(counting), cwd, { file: path, windows });
       const lines = servedLines(getText(result));
 
-      expect(lines).toHaveLength(384);
-      expect(new Set(lines).size).toBe(384);
+      expect(lines).toHaveLength(16 * TRIGGER_MAX);
+      expect(new Set(lines).size).toBe(16 * TRIGGER_MAX);
       expect(widenedNotes(getText(result))).toEqual([]);
     });
   });
