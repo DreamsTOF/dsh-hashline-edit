@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { attachEnvelope, readEnvelope } from "../../src/error-envelope.js";
-import { toFailure } from "../../src/mutation-engine/engine.js";
+import { toFailure } from "../support/engine.js";
 import { DomainError } from "../../src/domain-errors.js";
 
 /**

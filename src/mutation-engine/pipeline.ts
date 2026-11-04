@@ -91,6 +91,7 @@ import {
   pruneEmptyDirs,
   removeFile,
   renameFile,
+  assertPathWithinWorkspace,
 } from "../fs-lifecycle.js";
 import { toCwd } from "../paths.js";
 import type { DesiredContent, NormalizedEditItem, NormalizedEditRequest } from "./edit-request.js";
@@ -1341,6 +1342,9 @@ async function commitMember(
   switch (lifecycle.kind) {
     case "keep":
     case "add":
+      if (workspaceRoot !== undefined) {
+        await assertPathWithinWorkspace(workspaceRoot, plan.absolutePath);
+      }
       await writeAtomic(plan.absolutePath, memberPostBytes(plan));
       onPublished(plan);
       return;

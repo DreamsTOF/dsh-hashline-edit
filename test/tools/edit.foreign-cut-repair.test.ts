@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeAll } from "vitest";
 import { readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { execute, isMutationSuccess, isMutationFailure } from "../../src/mutation-engine/index.js";
+import { execute, isMutationSuccess, isMutationFailure } from "../support/engine-index.js";
 import { normReq, assertReq, type NormalizedEditRequest } from "../support/payload-contract.js";
 import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";
 import { resolveTarget } from "../../src/fs-write.js";

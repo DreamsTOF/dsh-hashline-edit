@@ -13,11 +13,8 @@
 import { constants } from "node:fs";
 import { sessionKeyFor } from "../../src/served-session/session.js";
 import { normReq, assertReq, type NormalizedEditRequest } from "./payload-contract.js";
-import {
-  execute as engineExecute,
-  preview as enginePreview,
-} from "../../src/mutation-engine/engine.js";
-import { isMutationSuccess } from "../../src/mutation-engine/types.js";
+import { execute as engineExecute, preview as enginePreview } from "./engine.js";
+import { isMutationSuccess } from "./mutation-result.js";
 import { attachEnvelope } from "../../src/error-envelope.js";
 
 type EditToolContext = {

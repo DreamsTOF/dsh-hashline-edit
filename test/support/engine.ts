@@ -14,15 +14,15 @@ import {
   apply as pipelineApply,
   planEditTargets as pipelinePlanTargets,
   previewEdits as pipelinePreview,
-} from "./pipeline.js";
-import { genDiff } from "../edit-diff.js";
-import { DIFF_PREVIEW_CONTEXT } from "../constants.js";
-import type { PipelineOptions } from "./types.js";
-import type { ProcessedEditFile } from "./types.js";
-import type { MutationResult } from "./types.js";
-import type { NormalizedEditRequest } from "./edit-request.js";
-import { DomainError, badPayloadMessageOf, type DomainErrorCode } from "../domain-errors.js";
-import { readEnvelope, type ErrorEnvelope } from "../error-envelope.js";
+} from "../../src/mutation-engine/pipeline.js";
+import { genDiff } from "../../src/edit-diff.js";
+import { DIFF_PREVIEW_CONTEXT } from "../../src/constants.js";
+import type { PipelineOptions } from "../../src/mutation-engine/types.js";
+import type { ProcessedEditFile } from "../../src/mutation-engine/types.js";
+import type { MutationResult } from "./mutation-result.js";
+import type { NormalizedEditRequest } from "../../src/mutation-engine/edit-request.js";
+import { DomainError, badPayloadMessageOf, type DomainErrorCode } from "../../src/domain-errors.js";
+import { readEnvelope, type ErrorEnvelope } from "../../src/error-envelope.js";
 
 function failureFromEnvelope(args: {
   code: DomainErrorCode;
@@ -149,7 +149,7 @@ export async function preview(
       file.resultHashes,
       file.originalHashes,
     ).diff;
-    const metrics: import("../edit-response.js").RMetrics = {
+    const metrics: import("../../src/edit-response.js").RMetrics = {
       classification: (file.appliedCount > 0 ? "applied" : "noop") as "applied" | "noop",
       edits_attempted: file.appliedCount + file.noopCount,
       edits_noop: file.noopCount,
@@ -158,7 +158,7 @@ export async function preview(
       removed_lines: file.totalRemovedLines,
       ...(file.literalDeclarations > 0 ? { literalDeclarations: file.literalDeclarations } : {}),
     };
-    const details: import("../edit-response.js").EditDetails = {
+    const details: import("../../src/edit-response.js").EditDetails = {
       diff,
       ...(file.warnings.length > 0 ? { warnings: file.warnings } : {}),
       ...(file.driftNotice !== undefined ? { driftNotice: file.driftNotice } : {}),
@@ -208,7 +208,7 @@ function previewPlans(plans: ProcessedEditFile[]): MutationResult {
     .filter((notice): notice is string => notice !== undefined)
     .join("\n\n");
   const literalDeclarations = plans.reduce((total, plan) => total + plan.literalDeclarations, 0);
-  const metrics: import("../edit-response.js").RMetrics = {
+  const metrics: import("../../src/edit-response.js").RMetrics = {
     classification: (applied.length > 0 ? "applied" : "noop") as "applied" | "noop",
     edits_attempted: plans.reduce((total, plan) => total + plan.appliedCount + plan.noopCount, 0),
     edits_noop: plans.reduce((total, plan) => total + plan.noopCount, 0),
@@ -217,7 +217,7 @@ function previewPlans(plans: ProcessedEditFile[]): MutationResult {
     removed_lines: plans.reduce((total, plan) => total + plan.totalRemovedLines, 0),
     ...(literalDeclarations > 0 ? { literalDeclarations } : {}),
   };
-  const details: import("../edit-response.js").EditDetails = {
+  const details: import("../../src/edit-response.js").EditDetails = {
     diff,
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(drift !== "" ? { driftNotice: drift } : {}),

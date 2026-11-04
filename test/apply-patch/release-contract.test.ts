@@ -67,6 +67,20 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
   it("keeps the retired edit use case and payload contract out of production source", async () => {
     expect(await pathExists(join(repoRoot, "src", "edit-tool.ts"))).toBe(false);
     expect(await pathExists(join(repoRoot, "src", "payload-contract.ts"))).toBe(false);
+    for (const retired of [
+      join("src", "mutation-engine", "engine.ts"),
+      join("src", "mutation-engine", "index.ts"),
+      join("src", "store.ts"),
+    ]) {
+      expect(await pathExists(join(repoRoot, retired))).toBe(false);
+    }
+    for (const seam of [
+      join("test", "support", "engine.ts"),
+      join("test", "support", "engine-index.ts"),
+      join("test", "support", "store-memory.ts"),
+    ]) {
+      expect(await pathExists(join(repoRoot, seam))).toBe(true);
+    }
     const srcRoot = join(repoRoot, "src");
     const forbidden = [
       "editToolSchema",

@@ -13,13 +13,18 @@
 import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative as relativePath, resolve as resolvePath } from "node:path";
 import { DomainError, type DomainErrorCode } from "../domain-errors.js";
+import { SERVED_ROWS_CAP } from "../constants.js";
 import { decodeNormText } from "../file-content/index.js";
 import { isPathWithinWorkspace } from "../fs-lifecycle.js";
 import { defaultHashIdentity } from "../hashline/hash-identity.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import { leaseSpanSource } from "../mutation-engine/edit-source.js";
-import { buildRangeServeBlock } from "../served-session/serve-render.js";
+import {
+  buildRangeServeBlock,
+  fmtServedRows,
+  paginationHint,
+} from "../served-session/serve-render.js";
 import { createSessionHandle } from "../served-session/session.js";
 import { errCode } from "../utils.js";
 import {
@@ -750,19 +755,33 @@ function buildServedBlocks(
     const lines = baselineLinesOf(baseline);
     if (lines.length === 0) continue;
     const candidateRows = list.flatMap((problem) => problem.candidates ?? []);
+    if (candidateRows.length > 0) {
+      // WHY: ambiguity candidates are evidence rows, not a contiguous range. Collapsing them to
+      // WHY: [first..last] let a distant second candidate fall outside the 150-row cap.
+      const byLine = new Map<number, import("../domain-errors.js").ServedRow>();
+      for (const candidate of candidateRows) {
+        if (candidate.line < 1) continue;
+        byLine.set(candidate.line, { position: candidate.line - 1, hash: candidate.hash });
+      }
+      let rows = [...byLine.values()].sort((left, right) => left.position - right.position);
+      if (rows.length > 0) {
+        let text = fmtServedRows(rows, lines);
+        if (rows.length > SERVED_ROWS_CAP) {
+          const next = rows[SERVED_ROWS_CAP]!;
+          text += "\n" + paginationHint(next.position + 1, rows.length - SERVED_ROWS_CAP);
+          rows = rows.slice(0, SERVED_ROWS_CAP);
+        }
+        blocks.push({ path, rows, text });
+      }
+      continue;
+    }
     const hintLine = list
       .map((problem) => problem.line)
       .filter((line): line is number => typeof line === "number")
       .sort((left, right) => left - right)[0];
     let startLine = 1;
     let endLine = lines.length;
-    if (candidateRows.length > 0) {
-      const positions = candidateRows
-        .map((row) => row.line - 1)
-        .sort((left, right) => left - right);
-      startLine = Math.max(1, (positions[0] ?? 0) + 1);
-      endLine = Math.max(startLine, (positions.at(-1) ?? 0) + 1);
-    } else if (hintLine !== undefined) {
+    if (hintLine !== undefined) {
       // WHY: a stale anchor can sit anywhere in a large file; serve a local window that contains
       // WHY: the offending line so retrying needs no read, instead of the first 150 rows only.
       startLine = Math.max(1, hintLine - 2);

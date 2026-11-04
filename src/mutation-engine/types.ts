@@ -8,9 +8,6 @@
 import type { LineEnding } from "../edit-diff.js";
 import type { ResolvedRange } from "../served-session/serve-render.js";
 import type { HashStore } from "../hash-store.js";
-import type { EditDetails, RMetrics } from "../edit-response.js";
-import type { DomainErrorCode, RangeCause } from "../domain-errors.js";
-import type { ServedRow } from "../domain-errors.js";
 
 // WHY: Re-export pipeline-facing options — validated once at admission (edit.ts),
 // WHY: trusted inside the engine. No `any`.
@@ -137,60 +134,4 @@ export interface ProcessedEditFile {
    * transaction reads it for pre-image capture, commit ordering, rollback and undo-row shape.
    */
   lifecycle?: MemberLifecycle;
-}
-
-// WHY: Discriminated success/failure for the deep seam.
-// WHY: Callers use exhaustive switch on `ok` — no `isError` flag checks,
-// WHY: no `any` threading.
-export interface MutationSuccess {
-  ok: true;
-  /** SAFETY: Normalized result content (LF). */
-  result: string;
-  /** SAFETY: Unified diff (hash-anchored) for model consumption. */
-  diff: string;
-  /** SAFETY: User-facing drift notice, if any (details only, not model content). */
-  drift: string | undefined;
-  /** SAFETY: Metrics for telemetry. */
-  metrics: RMetrics;
-  raw: ProcessedEditFile;
-  /** SAFETY: Full tool result (content + details) for pi's tool_result hook. */
-  toolResult: {
-    content: Array<{ type: "text"; text: string }>;
-    details: EditDetails;
-  };
-}
-
-export interface MutationFailure {
-  ok: false;
-  /**
-   * SAFETY: Machine code — a registry member (`DomainErrorCode`). `toFailure` validates every
-   * caught code through the envelope reader (`src/error-envelope.ts`): non-registry strings
-   * (errno pass-through included) route to `E_UNKNOWN`, so the union is honest.
-   */
-  code: DomainErrorCode;
-  /** SAFETY: Human message — model-facing signal when applicable. */
-  message: string;
-  /** SAFETY: Fresh served block for retry when available (reject-and-serve). */
-  servedBlock?: string;
-  servedRows?: ServedRow[];
-  /**
-   * SAFETY: the RAW `E_BAD_PAYLOAD` message behind a rendered refusal, when the route is one, so
-   * SAFETY: the tool seam can name the invoking tool instead of falling back to the neutral
-   * SAFETY: wording. Present only for `code: "E_BAD_PAYLOAD"`.
-   */
-  payloadMessage?: string;
-  /** SAFETY: User-facing diagnosis, never a model remedy — a GLOSSARY.md glossary term. */
-  cause?: RangeCause;
-  details?: { code: DomainErrorCode; cause: RangeCause };
-}
-
-export type MutationResult = MutationSuccess | MutationFailure;
-
-// WHY: Narrowing helpers — keep call sites exhaustive.
-export function isMutationSuccess(r: MutationResult): r is MutationSuccess {
-  return r.ok === true;
-}
-
-export function isMutationFailure(r: MutationResult): r is MutationFailure {
-  return r.ok === false;
 }

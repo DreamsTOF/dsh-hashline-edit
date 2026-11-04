@@ -11,7 +11,7 @@
  * no `isError` flag checks, no threading of `sessionKey`/`store` details.
  */
 
-export { isMutationSuccess, isMutationFailure } from "./types.js";
+export { isMutationSuccess, isMutationFailure } from "./mutation-result.js";
 
 // WHY: Deep seam — small interface.
 export { execute, preview } from "./engine.js";

@@ -9,7 +9,7 @@ import { canonicalAnchorPath } from "../../src/hashline/hash-identity.js";
 import { genDiff } from "../../src/edit-diff.js";
 import { computeDrift } from "../../src/drift.js";
 import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
-import { execute, isMutationFailure } from "../../src/mutation-engine/index.js";
+import { execute, isMutationFailure } from "../support/engine-index.js";
 import { withTempDir, setupIntegrationTest, TEST_SESSION_ID } from "../support/fixtures.js";
 
 beforeAll(async () => {
