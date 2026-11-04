@@ -39,6 +39,7 @@ import {
 } from "@deepseek-ai/dsh-fs";
 import { MAX_BYTES } from "../src/constants.js";
 import { resolveTarget } from "../src/fs-write.js";
+import { mkdirp, removeFile, renameFile } from "../src/fs-lifecycle.js";
 import type { CoreFileStat, CoreReadIo } from "../src/io-port.js";
 
 /** Stable codes for request-shape failures raised before any OS call. */
@@ -174,6 +175,24 @@ export class LocalFileIO implements FileIO {
     const entries = await readDirectory(path, { withFileTypes: true });
     signal?.throwIfAborted();
     return entries.map((entry) => entry.name).sort();
+  }
+  async remove(path: string, signal?: AbortSignal): Promise<void> {
+    assertAbsolutePath(path);
+    signal?.throwIfAborted();
+    await removeFile(path, signal);
+  }
+
+  async rename(from: string, to: string, signal?: AbortSignal): Promise<void> {
+    assertAbsolutePath(from);
+    assertAbsolutePath(to);
+    signal?.throwIfAborted();
+    await renameFile(from, to, signal);
+  }
+
+  async mkdir(path: string, signal?: AbortSignal): Promise<void> {
+    assertAbsolutePath(path);
+    signal?.throwIfAborted();
+    await mkdirp(path);
   }
 }
 

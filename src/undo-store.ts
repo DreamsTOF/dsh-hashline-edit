@@ -29,7 +29,24 @@ export interface UndoRecord {
    * `null` is a row from before this column, or an ordinary single-file edit.
    */
   rawPre?: string | null;
+  /**
+   * The lifecycle action this row reverses. Absent/null is an ordinary edit (back-compatible).
+   * add = the file did not exist before; delete = the file does not exist after; move = a pure
+   * rename with an optional content edit.
+   */
+  lifecycle?: UndoLifecycle | null;
+  /** Move: the absolute path the file had before the transaction. */
+  fromPath?: string | null;
+  /** Move: the absolute path the file has after the transaction. */
+  toPath?: string | null;
+  /** The RAW post-transaction text when the commit wrote non-canonical bytes (pure move). */
+  rawPost?: string | null;
+  /** Add: the directories the add created, outermost first, JSON-encoded in the column. */
+  createdDirs?: readonly string[] | null;
 }
+
+/** The lifecycle action one undo row reverses. */
+export type UndoLifecycle = "edit" | "add" | "delete" | "move";
 
 export type CutIntentDirection = "revert" | null;
 
@@ -50,6 +67,11 @@ export interface UndoStmts {
     snapshotHash: string | null,
     transactionId: string | null,
     rawPre: string | null,
+    lifecycle: string | null,
+    fromPath: string | null,
+    toPath: string | null,
+    rawPost: string | null,
+    createdDirs: string | null,
     anchorGeneration: number,
     updatedAt: number,
   ) => void;
@@ -75,15 +97,15 @@ export function undoStmts(db: DatabaseSync): UndoStmts {
 
 function buildStmts(db: DatabaseSync): UndoStmts {
   const undoUpsertStmt = db.prepare(
-    "INSERT INTO file_undo (path, content, bom, ending, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT(path) DO UPDATE SET content = excluded.content, bom = excluded.bom, ending = excluded.ending, hashes = excluded.hashes, result_content = excluded.result_content, snapshot_hash = excluded.snapshot_hash, transaction_id = excluded.transaction_id, raw_pre = excluded.raw_pre, anchor_generation = excluded.anchor_generation, updated_at = excluded.updated_at",
+    "INSERT INTO file_undo (path, content, bom, ending, hashes, result_content, snapshot_hash, transaction_id, raw_pre, lifecycle, from_path, to_path, raw_post, created_dirs, anchor_generation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(path) DO UPDATE SET content = excluded.content, bom = excluded.bom, ending = excluded.ending, hashes = excluded.hashes, result_content = excluded.result_content, snapshot_hash = excluded.snapshot_hash, transaction_id = excluded.transaction_id, raw_pre = excluded.raw_pre, lifecycle = excluded.lifecycle, from_path = excluded.from_path, to_path = excluded.to_path, raw_post = excluded.raw_post, created_dirs = excluded.created_dirs, anchor_generation = excluded.anchor_generation, updated_at = excluded.updated_at",
   );
   const undoGetStmt = db.prepare(
-    "SELECT content, bom, ending, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation FROM file_undo WHERE path = ?",
+    "SELECT content, bom, ending, hashes, result_content, snapshot_hash, transaction_id, raw_pre, lifecycle, from_path, to_path, raw_post, created_dirs, anchor_generation FROM file_undo WHERE path = ?",
   );
   const undoDelStmt = db.prepare("DELETE FROM file_undo WHERE path = ?");
   const undoGetTransactionStmt = db.prepare(
-    "SELECT path, content, bom, ending, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation FROM file_undo WHERE transaction_id = ? ORDER BY path",
+    "SELECT path, content, bom, ending, hashes, result_content, snapshot_hash, transaction_id, raw_pre, lifecycle, from_path, to_path, raw_post, created_dirs, anchor_generation FROM file_undo WHERE transaction_id = ? ORDER BY path",
   );
   const undoDelTransactionStmt = db.prepare("DELETE FROM file_undo WHERE transaction_id = ?");
   const intentUpsertStmt = db.prepare(
@@ -105,6 +127,11 @@ function buildStmts(db: DatabaseSync): UndoStmts {
       snapshotHash,
       transactionId,
       rawPre,
+      lifecycle,
+      fromPath,
+      toPath,
+      rawPost,
+      createdDirs,
       anchorGeneration,
       updatedAt,
     ) => {
@@ -119,6 +146,11 @@ function buildStmts(db: DatabaseSync): UndoStmts {
           snapshotHash,
           transactionId,
           rawPre,
+          lifecycle,
+          fromPath,
+          toPath,
+          rawPost,
+          createdDirs,
           anchorGeneration,
           updatedAt,
         );
@@ -164,12 +196,25 @@ onStoreOpen((db) => {
   ensureFileUndoSchema(db);
 });
 
+/** Parse the JSON-encoded created-directory list; a corrupt value degrades to an empty list. */
+function parseCreatedDirs(value: unknown): string[] | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.every((entry) => typeof entry === "string")
+      ? (parsed as string[])
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseUndoRow(row: Record<string, unknown> | undefined): UndoRecord | undefined {
   if (!row) return undefined;
   try {
     const parsed = JSON.parse(row.hashes as string);
     if (!isValidHashList(parsed)) return undefined;
-    return {
+    const record: UndoRecord = {
       content: row.content as string,
       bom: row.bom as string,
       ending: row.ending as string,
@@ -180,6 +225,23 @@ function parseUndoRow(row: Record<string, unknown> | undefined): UndoRecord | un
       rawPre: (row.raw_pre as string | null) ?? null,
       anchorGeneration: (row.anchor_generation as number | null) ?? 0,
     };
+    // WHY: the lifecycle fields are additive; an ordinary row omits them entirely so its
+    // WHY: pre-extension shape stays byte-for-byte what existing consumers assert.
+    if (row.lifecycle !== null && row.lifecycle !== undefined) {
+      record.lifecycle = row.lifecycle as UndoLifecycle;
+    }
+    if (row.from_path !== null && row.from_path !== undefined) {
+      record.fromPath = row.from_path as string;
+    }
+    if (row.to_path !== null && row.to_path !== undefined) {
+      record.toPath = row.to_path as string;
+    }
+    if (row.raw_post !== null && row.raw_post !== undefined) {
+      record.rawPost = row.raw_post as string;
+    }
+    const createdDirs = parseCreatedDirs(row.created_dirs);
+    if (createdDirs !== null) record.createdDirs = createdDirs;
+    return record;
   } catch {
     return undefined;
   }
@@ -196,6 +258,13 @@ export function upsertUndo(store: HashStore, path: string, entry: UndoRecord): v
     entry.snapshotHash ?? null,
     entry.transactionId ?? null,
     entry.rawPre ?? null,
+    entry.lifecycle ?? null,
+    entry.fromPath ?? null,
+    entry.toPath ?? null,
+    entry.rawPost ?? null,
+    entry.createdDirs === null || entry.createdDirs === undefined
+      ? null
+      : JSON.stringify(entry.createdDirs),
     // WHY: ADR-0031 §4 (refuse, do not launder) — the stamp comes from the payload, never
     // WHY: hard-coded: a replay of a pre-generation row preserves its generation so the
     // WHY: restore gate re-derives, while a fresh write (absent generation) defaults current.

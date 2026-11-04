@@ -190,6 +190,8 @@ const LIVE_CODES: DomainErrorCode[] = [
   "E_UNKNOWN",
   "E_LARGE_FILE",
   "E_INTERNAL_INVARIANT",
+  "E_PATCH_SYNTAX",
+  "E_UNIQUE_MATCH",
 ];
 
 const EXAMPLES: { [K in DomainErrorCode]: ErrorPayloadMap[K] } = {
@@ -258,6 +260,12 @@ const EXAMPLES: { [K in DomainErrorCode]: ErrorPayloadMap[K] } = {
   E_UNKNOWN: { errorName: "Error", message: "boom\nsecond line" },
   E_LARGE_FILE: { path: "probe.ts", limitKind: "lines", lineCount: 99, limit: 5 },
   E_INTERNAL_INVARIANT: { message: "Path contains null byte" },
+  E_PATCH_SYNTAX: { message: "patch line 4: unexpected '*** End Patch'.", patchLine: 4 },
+  E_UNIQUE_MATCH: {
+    message: 'patch line 4: "retries: 3" matches 2 places',
+    patchLine: 4,
+    path: "probe.ts",
+  },
 };
 
 describe("domain error registry: closed contract, not a list", () => {

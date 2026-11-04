@@ -1,5 +1,6 @@
 import { restoreEndings, type LineEnding } from "./edit-diff.js";
 import { readBytes, writeAtomic } from "./fs-write.js";
+import { pathKind, removeFile, renameFile } from "./fs-lifecycle.js";
 import { withSortedMutationQueues } from "./mutation-queue.js";
 import { errCode } from "./utils.js";
 import { loadHashStore, type HashStore } from "./hash-store.js";
@@ -73,18 +74,85 @@ function candidateFor(row: MemberRow, which: "pre" | "post"): Buffer | undefined
 }
 
 async function stateOf(row: MemberRow): Promise<MemberState> {
-  let bytes: Buffer;
-  try {
-    bytes = await readBytes(row.path);
-  } catch (error) {
-    if (errCode(error) === "ENOENT") return "other";
-    throw error;
-  }
+  const lifecycle = row.lifecycle ?? "edit";
   const post = candidateFor(row, "post");
-  if (post !== undefined && bytes.equals(post)) return "post";
   const pre = candidateFor(row, "pre");
+  const readOrUndefined = async (path: string | null | undefined): Promise<Buffer | undefined> => {
+    if (path === null || path === undefined) return undefined;
+    try {
+      return await readBytes(path);
+    } catch (error) {
+      if (errCode(error) === "ENOENT") return undefined;
+      throw error;
+    }
+  };
+  if (lifecycle === "add") {
+    const bytes = await readOrUndefined(row.path);
+    if (bytes === undefined) return "pre";
+    return post !== undefined && bytes.equals(post) ? "post" : "other";
+  }
+  if (lifecycle === "delete") {
+    const bytes = await readOrUndefined(row.path);
+    if (bytes === undefined) return "post";
+    return pre !== undefined && bytes.equals(pre) ? "pre" : "other";
+  }
+  if (lifecycle === "move") {
+    const to = await readOrUndefined(row.path);
+    const from = await readOrUndefined(row.fromPath);
+    if (to !== undefined && post !== undefined && to.equals(post)) return "post";
+    if (from !== undefined && pre !== undefined && from.equals(pre)) return "pre";
+    // WHY: crash after the rename but before the content rewrite — the destination holds the raw
+    // WHY: pre bytes and the source is gone. That is the PRE state of an as-yet-unapplied move.
+    if (to !== undefined && pre !== undefined && to.equals(pre) && from === undefined) return "pre";
+    return "other";
+  }
+  const bytes = await readOrUndefined(row.path);
+  if (bytes === undefined) return "other";
+  if (post !== undefined && bytes.equals(post)) return "post";
   if (pre !== undefined && bytes.equals(pre)) return "pre";
   return "other";
+}
+
+/** Write one lifecycle row to its named state; returns false when the row cannot express it. */
+async function writeState(row: MemberRow, which: "pre" | "post"): Promise<boolean> {
+  const lifecycle = row.lifecycle ?? "edit";
+  const bytes = candidateFor(row, which);
+  if (lifecycle === "add") {
+    if (which === "post") {
+      if (bytes === undefined) return false;
+      await writeAtomic(row.path, bytes);
+      return true;
+    }
+    if ((await pathKind(row.path)) !== "absent") await removeFile(row.path);
+    return true;
+  }
+  if (lifecycle === "delete") {
+    if (which === "post") {
+      if ((await pathKind(row.path)) !== "absent") await removeFile(row.path);
+      return true;
+    }
+    if (bytes === undefined) return false;
+    await writeAtomic(row.path, bytes);
+    return true;
+  }
+  if (lifecycle === "move") {
+    const source = row.fromPath;
+    if (source === null || source === undefined) return false;
+    if (which === "post") {
+      if ((await pathKind(row.path)) === "absent") {
+        if ((await pathKind(source)) === "absent") return false;
+        await renameFile(source, row.path);
+      }
+      if (bytes !== undefined) await writeAtomic(row.path, bytes);
+      return true;
+    }
+    if ((await pathKind(row.path)) !== "absent") await renameFile(row.path, source);
+    if (bytes !== undefined) await writeAtomic(source, bytes);
+    return true;
+  }
+  if (bytes === undefined) return false;
+  await writeAtomic(row.path, bytes);
+  return true;
 }
 
 /** Returns true when the resolution completed (bytes written or nothing to write) and the intent retired. */
@@ -106,9 +174,7 @@ async function applyResolution(
         if (now !== expected) return false;
       }
       for (const row of toWrite) {
-        const bytes = candidateFor(row, which);
-        if (bytes === undefined) return false;
-        await writeAtomic(row.path, bytes);
+        if (!(await writeState(row, which))) return false;
       }
       deleteCutIntent(store, txnId);
       return true;
