@@ -32,6 +32,12 @@ import type {
 import { attachEnvelope } from "../error-envelope.js";
 import type { DomainErrorCode } from "../domain-errors.js";
 import { DomainError } from "../domain-errors.js";
+import { decodeNormText } from "../file-content/index.js";
+import { defaultHashIdentity } from "../hashline/hash-identity.js";
+import { loadHashStore } from "../hash-store.js";
+import { reportDiagnostic } from "../diagnostics.js";
+import { createSessionHandle } from "../served-session/session.js";
+import { snapshotHashFor, snapshotIOFor } from "../snapshot-store/index.js";
 
 /** The registered tool name; `apply_patch` is the only mutation entry point. */
 export const APPLY_PATCH_TOOL_NAME = "apply_patch";
@@ -131,6 +137,52 @@ function throwRejection(failure: ApplyPatchFailure, rendered: ApplyPatchToolResu
   throw error;
 }
 
+/**
+ * Make a rejection's served rows real served rows: materialize the current file snapshot, then
+ * record the rows through the session handle so every returned HASH│content anchor carries a
+ * session+file lease (and the canon evidence derived from it). A retry can then use those anchors
+ * without a read; a failure here never replaces the original rejection.
+ */
+async function recordRejectionServes(
+  blocks: readonly ServedFileBlock[],
+  ctx: ApplyPatchContext,
+): Promise<void> {
+  if (blocks.length === 0) return;
+  let store;
+  try {
+    store = await loadHashStore();
+  } catch (error) {
+    reportDiagnostic("apply-patch", "Failed to open the store for rejection serves:", error);
+    return;
+  }
+  for (const block of blocks) {
+    if (block.rows.length === 0) continue;
+    try {
+      const normalized = await decodeNormText(
+        block.path,
+        ctx.cwd,
+        ctx.signal === undefined ? undefined : { signal: ctx.signal },
+      );
+      const hashes = await defaultHashIdentity.hashesFor(normalized.normalized, {
+        path: normalized.absolutePath,
+        persist: true,
+        snapshotIO: snapshotIOFor(store),
+      });
+      const rows = block.rows.filter((row) => hashes[row.position] === row.hash);
+      if (rows.length === 0) continue;
+      const handle = createSessionHandle(ctx.sessionKey, normalized.absolutePath, store);
+      await handle.recordServeFeedback(
+        [...rows],
+        "live",
+        undefined,
+        snapshotHashFor(normalized.normalized),
+      );
+    } catch (error) {
+      reportDiagnostic("apply-patch", "Failed to record rejection served rows:", error);
+    }
+  }
+}
+
 /** Project the committed facts plus plan stats into the success result the renderer formats. */
 function successFrom(
   plan: PatchPlan,
@@ -189,6 +241,7 @@ export function createApplyPatchTool(deps: ApplyPatchToolDeps = {}): ApplyPatchT
     async execute(input, ctx) {
       const planned = await planOnly(input, ctx);
       if (!planned.ok) {
+        await recordRejectionServes(planned.served ?? [], ctx);
         const failure = failureFromProblems(planned.problems, planned.served ?? []);
         throwRejection(failure, renderBad(failure));
       }

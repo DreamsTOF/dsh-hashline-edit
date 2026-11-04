@@ -533,11 +533,24 @@ export async function planApplyPatch(
           continue;
         }
         const oldLines = hunk.lines.filter((line) => line.op !== "add");
-        const addedLines = hunk.lines.filter((line) => line.op === "add").map((line) => line.text);
+        // WHY: replacement is the body's context and added lines in submission order; only removed
+        // WHY: lines are dropped. Dropping context lines silently deleted them from the result.
+        const replacementLines = hunk.lines
+          .filter((line) => line.op !== "remove")
+          .map((line) => line.text);
+        const oldLineTexts = oldLines.map((line) => line.text);
+        // WHY: a context-only hunk is a no-op: the bytes are unchanged, so only the cursor moves.
+        if (
+          replacementLines.length === oldLineTexts.length &&
+          replacementLines.every((line, index) => line === oldLineTexts[index])
+        ) {
+          cursor = match.match.range.endLine + 1;
+          continue;
+        }
         entry.mutations.push({
           kind: oldLines.length === 0 ? "insert" : "replace",
           range: match.match.range,
-          lines: addedLines,
+          lines: replacementLines,
           patchLine: hunk.headerLine,
         });
         cursor = match.match.range.endLine + 1;

@@ -7,10 +7,9 @@
  * Drives only the public `createApplyPatchTool()` seam over real temp files and
  * the production read tool; no product module is stubbed.
  *
- * Four cases are `it.fails` pins for the open A8 defects documented in
- * `docs/apply-patch-v4-a8-verification.md`: F1 fragment body context lines are
- * dropped (2 cases) and F2 rejection-served anchors are not leased (2 cases).
- * When a fix lands, remove `.fails`; these tests then guard the fix.
+ * The four A8 repair guards (F1 fragment body context lines are preserved, F2
+ * rejection-served anchors are leased) are ordinary `it` cases: they guard the
+ * fixes recorded in `docs/apply-patch-v4-a8-verification.md`.
  *
  * @module dsh-hashline-edit/test/apply-patch/adversarial-a8
  */
@@ -108,7 +107,7 @@ describe("apply_patch A8 adversarial acceptance", () => {
     expect(await snapshotTree(cwd)).toEqual(before);
   });
 
-  it.fails("uses a repeated-line sequence to disambiguate duplicate lines", async () => {
+  it("uses a repeated-line sequence to disambiguate duplicate lines", async () => {
     const cwd = await workspace("ap4-adv-duplicate-");
     await writeFile(join(cwd, "dup.txt"), "start\nsame\nsame\nend\n", "utf-8");
     const tool = makeApplyPatchTool();
@@ -147,7 +146,7 @@ describe("apply_patch A8 adversarial acceptance", () => {
     expect(await readFile(join(cwd, "file.txt"), "utf-8")).toBe("ONE\ntwo\nTHREE\nfour\n");
   });
 
-  it.fails("rejects after an external change to the target line and serves rows that a retry can use", async () => {
+  it("rejects after an external change to the target line and serves rows that a retry can use", async () => {
     const cwd = await workspace("ap4-adv-external-target-");
     await writeFile(join(cwd, "file.txt"), "alpha\nbeta\ngamma\n", "utf-8");
     const rows = await serveFile(cwd, "adv-external-target", "file.txt");
@@ -265,7 +264,7 @@ describe("apply_patch A8 adversarial acceptance", () => {
     expect(await snapshotTree(cwd)).toEqual(before);
   });
 
-  it.fails("retries a rejected ambiguous patch using the served candidate anchor without a read", async () => {
+  it("retries a rejected ambiguous patch using the served candidate anchor without a read", async () => {
     const cwd = await workspace("ap4-adv-reject-retry-");
     await writeFile(join(cwd, "config.txt"), "retries: 3\ntimeout: 30\nretries: 3\n", "utf-8");
     const tool = makeApplyPatchTool();
@@ -281,7 +280,12 @@ describe("apply_patch A8 adversarial acceptance", () => {
 
     const refusal = await captureRefusal(() => tool.execute(ambiguous, ctx));
     expect(refusal.code).toBe("E_UNIQUE_MATCH");
-    const candidate = anchorRows(refusal.servedBlock).find((row) => row.content === "retries: 3");
+    // WHY: the candidate block lists occurrences in document order; this guard targets the second
+    // WHY: occurrence, which is the line the expected result below replaces.
+    const candidates = anchorRows(refusal.servedBlock).filter(
+      (row) => row.content === "retries: 3",
+    );
+    const candidate = candidates.at(-1);
     expect(candidate?.hash).toMatch(/^[A-Za-z0-9]{4}$/);
 
     const retry = [
@@ -297,7 +301,7 @@ describe("apply_patch A8 adversarial acceptance", () => {
       "retries: 3\ntimeout: 30\nretries: 5\n",
     );
   });
-  it.fails("preserves context lines in a fragment hunk body", async () => {
+  it("preserves context lines in a fragment hunk body", async () => {
     const cwd = await workspace("ap4-adv-context-body-");
     await writeFile(join(cwd, "ctx.txt"), "alpha\nbeta\ngamma\n", "utf-8");
     const tool = makeApplyPatchTool();
