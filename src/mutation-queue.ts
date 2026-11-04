@@ -1,4 +1,4 @@
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
+import { withFileMutationQueue } from "./host-utils.js";
 
 /**
  * Enter pi's per-path mutation queues for SEVERAL paths in one deterministic, sorted nesting.

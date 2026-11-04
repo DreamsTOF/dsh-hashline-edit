@@ -5,7 +5,7 @@
  * WHY: one result. Both builders live here, so a header's shape has ONE definition site and the footer
  * WHY: they replaced cannot come back from a call site.
  */
-import { formatSize } from "@earendil-works/pi-coding-agent";
+import { formatSize } from "../host-utils.js";
 
 /** The lines a page rendered, 1-based and inclusive. */
 interface RenderedRange {

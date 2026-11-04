@@ -1,6 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { withFileMutationQueue as piFileMutationQueue } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { withFileMutationQueue as piFileMutationQueue } from "./host-utils.js";
 import {
   readUndo,
   writeUndo,
@@ -25,7 +23,6 @@ import { toCwd } from "./paths.js";
 import { DEFERRED_STORE_SYNC_WARNING } from "./constants.js";
 import { toLF, stripBOM, genDiff, restoreEndings, type LineEnding } from "./edit-diff.js";
 import { visLines, splitLines, errCode } from "./utils.js";
-import { loadP, loadGuide } from "./prompts.js";
 import { buildMetrics, type EditDetails } from "./edit-response.js";
 import { DomainError, withPayloadSubject } from "./domain-errors.js";
 import { ANCHOR_GENERATION, lineHashes } from "./hashline/hash-identity.js";
@@ -883,24 +880,4 @@ export async function executeUndoLastEdit(
   } catch (error) {
     throw withPayloadSubject(error, "undo_last_edit");
   }
-}
-
-export function regEditUndo(pi: ExtensionAPI): void {
-  pi.registerTool({
-    name: "undo_last_edit",
-    label: "Undo Last Edit",
-    description: loadP("../prompts/undo-last-edit.md"),
-    promptSnippet: loadP("../prompts/undo-last-edit-snippet.md"),
-    promptGuidelines: loadGuide("../prompts/undo-last-edit-guidelines.md"),
-    parameters: Type.Object({
-      path: Type.String({
-        description: "Path to the file to undo",
-      }),
-    }),
-
-    // WHY: the registration owns only the pi wire shape; the use case lives in the host-agnostic seam.
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      return executeUndoLastEdit(params, ctx as unknown as UndoLastEditContext);
-    },
-  });
 }

@@ -21,9 +21,9 @@ import { DomainError } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { createEditTool } from "../../src/edit-tool.js";
-import { EDIT_DESCRIPTION, prepareEditArguments } from "../../src/payload-contract.js";
-import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
-import { stopwatch } from "../metrics/events.js";
+import { prepareEditArguments } from "../../src/payload-contract.js";
+import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../../dsh/contracts.js";
+import { stopwatch } from "../../dsh/metrics/events.js";
 import {
   changedLinesOf,
   contentChars,
@@ -33,15 +33,19 @@ import {
   servedLinesOf,
   warningCodeOf,
   warningsOf,
-} from "../metrics/instrument.js";
+} from "../../dsh/metrics/instrument.js";
 import {
   announcePluginWrites,
   publishPluginWrites,
   resolveToolContext,
   upstreamContext,
-} from "./context.js";
-import { toDshToolError } from "./errors.js";
-import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
+} from "../../dsh/tools/context.js";
+import { toDshToolError } from "../../dsh/tools/errors.js";
+import {
+  diffResultView,
+  HASHLINE_RESULT_OUTPUT,
+  toCanonicalValue,
+} from "../../dsh/tools/output.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `edit`. */
 export const EDIT_TOOL_NAME = "edit";
@@ -201,13 +205,17 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
  * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
  * @returns a registry-ready dsh tool definition named `edit`.
  */
+/** Local description for the retired edit tool kept as an internal test seam. */
+const EDIT_TOOL_DESCRIPTION =
+  "Edit a range of lines in a text file via the anchored { file, edits } range payload.";
+
 export function buildEditTool(deps: ToolDependencies): ToolDefinition {
   const tool = createEditTool();
   const sandboxFields = deps.sandbox.escalationModes.length > 0 ? deps.sandbox.schemaFields() : {};
 
   return defineTool({
     name: EDIT_TOOL_NAME,
-    description: EDIT_DESCRIPTION,
+    description: EDIT_TOOL_DESCRIPTION,
     parameters: { ...EDIT_PARAMETERS, ...sandboxFields },
     output: HASHLINE_RESULT_OUTPUT,
     // WHY: the pending card shows the call's INTENT, the only thing a call-time presenter can know:

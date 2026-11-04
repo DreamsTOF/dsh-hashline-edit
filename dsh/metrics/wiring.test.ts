@@ -25,7 +25,7 @@ import type { SandboxController, ToolDependencies } from "../contracts.js";
 import { createLocalFileIO } from "../fs.js";
 import { apply } from "../index.js";
 import { createShellHooks, defaultShellHookDeps } from "../shell-hook.js";
-import { buildEditTool } from "../tools/edit.js";
+import { buildEditTool } from "../../test/support/dsh-edit-tool.js";
 import { buildReadTool } from "../tools/read.js";
 import { buildUndoTool } from "../tools/undo.js";
 import { createJsonlSink, metricSinkFromEnv, type MetricSink } from "./events.js";

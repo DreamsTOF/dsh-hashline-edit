@@ -1,11 +1,48 @@
 # Hashline Edit
 
-A hash-anchored file-editing extension for the pi-coding-agent and DeepSeek Harness (dsh): every line of a file carries a stable 4-char hash derived from (canonical path, line content), and replace operations anchor on hashes, failing closed rather than relocating silently.
+A hash-anchored file-editing extension for DeepSeek Harness (dsh): every line of a file carries a stable 4-char hash derived from (canonical path, line content), and modifications are expressed through the single `apply_patch` tool, failing closed rather than relocating silently. There is no `edit` tool and no pi host support.
 
 ## Language
 
+**apply_patch**:
+The only file-mutation entry point. One call carries one Codex patch document (`*** Begin Patch` … `*** End Patch`) and commits all of its file operations as one correlated transaction, in one undo record. Syntax: official Codex hunks plus the `@@<a>` identity extension.
+_Avoid_: edit, replace tool, patch batch tool
+
+**patch line**:
+A 1-based line number in the submitted patch text. Every syntax, matching and served-anchor problem names the patch line that caused it.
+_Avoid_: error line, hunk line
+
+**fragment hunk**:
+A content-addressed hunk opened by `@@` or `@@ <context line>`. Its body mixes ` ` (context), `-` (remove) and `+` (add) lines; the old-line sequence must match the file byte-for-byte in exactly one place inside the moving search window.
+_Avoid_: context hunk, search hunk
+
+**identity hunk**:
+An anchor-addressed hunk opened by `@@<a>` or `@@<a>-<b>`, where both 4-char anchors must belong to rows this session served for the same file. Its body is `+` lines only; an empty body deletes the span. Identity hunks do not content-verify the served span before commit.
+_Avoid_: anchored edit, range hunk
+
+**reference hunk**:
+A hunk whose bytes come from another served span: `*** Copy From: <path> <a>-<b>` inserts the span at the hunk's destination; `*** Cut From: <path> <a>-<b>` also retires the source span in the same transaction.
+_Avoid_: text_ref hunk, foreign copy
+
+**unique match**:
+The fragment-hunk admission rule: the old-line sequence and any `@@ <context line>` must each match exactly one place in the search window. Zero or multiple matches reject the whole call and serve the candidate rows back (`[E_UNIQUE_MATCH]`).
+_Avoid_: best match, fuzzy match
+
+**plan**:
+The read-only IR between parse and commit: one baseline per touched file, every mutation in baseline coordinates, lifecycle action (keep/add/delete/move), Copy/Cut source material, and stats. Any validation failure produces a plan-level rejection and no disk write.
+_Avoid_: edit list, changeset
+
+**reject-and-serve**:
+A rejection that returns the current `HASH│content` rows for every file named by a problem, so the model can fix the patch without a separate `read`. `[E_UNIQUE_MATCH]` additionally serves the candidate rows that made the match ambiguous.
+_Avoid_: error message, retry hint
+
+**transaction**:
+One `apply_patch` call's correlated commit: validate every member first, write pre-images and undo rows, publish members in deterministic order, roll back the whole batch on failure. File lifecycle actions (add/delete/move) and text edits share the transaction and the undo record.
+_Avoid_: batch write, multi-step save
+
+
 **serve**:
-To deliver a line's `HASH│content` row into the model's context through tool output. A default (`served`) read serves the rows it shows; a post-edit diff serves its rows; an error's fresh-anchor feedback serves its rows.
+To deliver a line's `HASH│content` row into the model's context through tool output. A default (`served`) read serves the rows it shows; a post-patch diff serves its rows; an error's fresh-anchor feedback serves its rows.
 _Avoid_: display, show, echo
 
 **served state**:
@@ -13,7 +50,7 @@ The session's active record of leases in `served_leases`, binding presentation a
 _Avoid_: expectation, last read, snapshot
 
 **model–tool boundary**:
-The separation of responsibilities: the tool owns verification of what the model submits; the model owns intent. The tool never relies on the model to supply verification data or to perform pre-edit rituals (re-reading) to keep its own checks honest, and never silently rewrites `text` to "fix" the model's intent (e.g. stripping lines that duplicate outside the range). `range = hash_bounds, replacement = text` is pure — no surprise rewrite.
+The separation of responsibilities: the tool owns verification of what the model submits; the model owns intent. The tool never relies on the model to supply verification data or to perform pre-patch rituals (re-reading) to keep its own checks honest, and never silently rewrites `text` to "fix" the model's intent (e.g. stripping lines that duplicate outside the range). `range = hash_bounds, replacement = text` is pure — no surprise rewrite.
 _Avoid_: —
 
 **anchor philosophy**:
@@ -32,7 +69,7 @@ An anchor this session holds no lease for in any file. Reported as `[E_UNKNOWN_A
 _Avoid_: unserved anchor, missing anchor, stale anchor
 
 **foreign anchor**:
-An anchor this session holds a lease for, but for a file other than the one the edit names. Reported as `[E_FOREIGN_ANCHOR]` with no rows and no served options — the message names where the anchors were served. Distinct from `anchor staleness`, which names a served anchor whose content changed.
+An anchor this session holds a lease for, but for a file other than the one the patch names. Reported as `[E_FOREIGN_ANCHOR]` with no rows and no served options — the message names where the anchors were served. Distinct from `anchor staleness`, which names a served anchor whose content changed.
 _Avoid_: cross-file anchor, wrong-file anchor, leaked anchor
 
 **interior**:
@@ -81,7 +118,7 @@ The named window served when one bound of the range no longer resolves to the li
 _Avoid_: unverified region (the model-facing word is `range`, never `region`)
 
 **reject-and-serve**:
-The staleness policy for a range-matched rejection: reject the edit and return the current range as fresh `HASH│content` rows, which themselves count as serves. The range-family codes (`[E_STALE_RANGE]`, `[E_UNVERIFIED_RANGE]`) serve those rows under `Current range (fresh read):` with no retry hint and no mandate — the model decides from them instead of retrying blind; `[E_STALE_ANCHOR]` keeps the `Current range:` retry hint, because there the rows themselves are the retry. A rejection whose range cannot be identified carries no rows (see `target-lost rejection`).
+The staleness policy for a range-matched rejection: reject the patch and return the current range as fresh `HASH│content` rows, which themselves count as serves. The range-family codes (`[E_STALE_RANGE]`, `[E_UNVERIFIED_RANGE]`) serve those rows under `Current range (fresh read):` with no retry hint and no mandate — the model decides from them instead of retrying blind; `[E_STALE_ANCHOR]` keeps the `Current range:` retry hint, because there the rows themselves are the retry. A rejection whose range cannot be identified carries no rows (see `target-lost rejection`).
 _Avoid_: reject-then-reread (the retry must not require a read)
 
 **target-lost rejection**:
@@ -107,7 +144,7 @@ A line's stable identity across the file's materialized versions: the immutable 
 _Avoid_: anchor identity, hash identity, epoch, strict pos, pos-free, orphaned serve, orphaning re-serve
 
 **dynamic rebase**:
-The transparent realignment of an edit's target anchors to current file coordinates when external modifications have shifted preceding lines, resolved by looking up leased `line_id`s in `line_lineage` ([ADR-0001](docs/adr/0001-content-addressed-line-identity-cas-mvcc.md)).
+The transparent realignment of a patch's target anchors to current file coordinates when external modifications have shifted preceding lines, resolved by looking up leased `line_id`s in `line_lineage` ([ADR-0001](docs/adr/0001-content-addressed-line-identity-cas-mvcc.md)).
 _Avoid_: fuzzy rebase, coordinate shift
 
 **patience pairing** (`pairSnapshots`):
@@ -135,12 +172,12 @@ The principle that the payload's `mode` field, not the tool name, selects the mo
 _Avoid_: —
 
 **payload contract**:
-The model-facing JSON shape used to state one or more file edits in a single `edit` call: `{ "file": …, "edits": [{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] [, "file"] }, …] }`. Items are flat with no discriminator: exactly one payload per item — `text` (by value) XOR `text_ref` (a `served span` taken by reference, `mode: "copy" | "cut"` required) — and the optional `at` is placement only, defaulting to `"in-place"` when omitted. The top-level `file` is the default target; an item that names its own `file` overrides it, so the `edits` array expresses arity and may target several served files in one call. There is no separate batch tool.
-_Avoid_: patch language, command language, operation tag (the payload's presence states the intent; no tag field exists)
+The model-facing tool input is exactly `apply_patch({ input: string })`: the patch document is the wire contract. The host may append `sandbox_permissions`/`justification`; no other field is part of the tool. Syntax and diagnostics are owned by the grammar layer (spec §4).
+_Avoid_: patch language, command language, operation tag
 
-**edits**:
-The payload's array of edit items; its length is the call's arity. The tool name `edit` covers single and batched edits — intent is expressed by arity, not by a separate tool.
-_Avoid_: batch_edit (removed tool)
+**patch document**:
+The text between `*** Begin Patch` and `*** End Patch`; it names one or more file operations in submission order. Empty or malformed documents are refused with `[E_PATCH_SYNTAX]` and a patch line number.
+_Avoid_: edits array, batch payload
 
 **inclusive anchor range**:
 A pair of boundary anchors (`anchor_from`, `anchor_to`) identifying the first and last lines of a model-facing range; both boundaries are included.
@@ -150,13 +187,13 @@ _Avoid_: hunk, region
 The `│` character dividing a served row into `HASH│content`. The model copies only the 4 chars before it into `anchor_from`/`anchor_to` and never emits it — in `text`, in anchors, or anywhere in the call — except under a `literal declaration`, which asserts the bytes are content.
 _Avoid_: pipe, delimiter
 
-**file**:
-The top-level payload field naming the default text file to edit — a non-empty string, never a directory. It sits above the `edits` array; an item may name its own `file` to target another served file, defaulting to this value. A missing, `null`, empty, or wrapper-only top-level `file` is refused fail-closed at admission with `[E_BAD_PAYLOAD]` naming the field.
-_Avoid_: path, optional path
+**patch path**:
+A path written in a patch header (`*** Add File:`, `*** Update File:`, `*** Delete File:`, `*** Move to:`, `*** Copy From:`, `*** Cut From:`). It must be workspace-relative or a workspace-internal absolute path; `..`, `.git` targets and symlink targets are refused.
+_Avoid_: payload file, top-level file
 
-**edit item**:
-A named, flat object `{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] [, "file"] }` — one entry inside the payload's `edits` array, the model-facing unit of mutation. Named fields (not positional tuples) so every provider schema accepts them; exactly one payload per item (`text` XOR `text_ref`, both or neither refused). `at` is placement relative to the resolved range — `"in-place"` (default when omitted), `"before"`, `"after"` — and placement is decoupled from payload semantics: the payload's *presence* carries the meaning, so no tag field is needed. `file`, when present, names the item's own target and overrides the payload root; without it the item targets the root's file.
-_Avoid_: patch language, tuple, move (retired fused verb for retiring a referenced span — the current word is `cut`)
+**hunk**:
+One unit of a patch file operation: a `fragment hunk`, an `identity hunk` or a `reference hunk`. Hunks in one file resolve against the pre-call baseline in order, with each window starting after the previous hunk's end.
+_Avoid_: edit item, patch item
 
 **DesiredContent** (internal):
 The payload union built at the single admission boundary (`normReq`) from each validated wire item — the wire never names it. Arms: `literal` (the `text` content), `reference` (carrying `span` and `mode: "copy" | "cut"`), `empty` (the deletion the wire folds from `text: ""`); the engine switches over it exhaustively (`assertNever`), so a new arm fails `pnpm run typecheck` until handled.
@@ -171,12 +208,12 @@ The caller's explicit assertion, via `mode: "literal"`, that bytes reproducing s
 _Avoid_: force, override, bypass
 
 **E_SUSPICIOUS_TEXT**:
-Refusal that `text` (for `edit`) copied a `served hash echo` — `[E_SUSPICIOUS_TEXT] Refused write to ${path}: line ${n} begins with the exact ${hash}│ anchor served for this session, path, and line ${servedLine}` or `Refused edit to ${path}: replacement line ${k} begins with the exact ${hash}│ anchor served for this session, path, and line ${servedLine}`. Evidence-only: it fires only when `text` reproduces a row actually served for this session, path, and line, never for the shape of a line — a `HASH│`-shaped line whose anchor was never served is written verbatim. The refusal names the reproduced row's real coordinate, states nothing was written, and carries the literal fragment (`mode: "literal"`) that escapes it. Omit the copied anchors from `text` and retry with the same anchors, or reassert under a `literal declaration`, the sole escape. Nothing was written. Deny, not strip — fail-loud, compensable.
+Refusal that a patch body line copied a `served hash echo` — `[E_SUSPICIOUS_TEXT] Refused write to ${path}: line ${n} begins with the exact ${hash}│ anchor served for this session, path, and line ${servedLine}` or `Refused edit to ${path}: replacement line ${k} begins with the exact ${hash}│ anchor served for this session, path, and line ${servedLine}`. Evidence-only: it fires only when `text` reproduces a row actually served for this session, path, and line, never for the shape of a line — a `HASH│`-shaped line whose anchor was never served is written verbatim. The refusal names the reproduced row's real coordinate, states nothing was written, and carries the literal fragment (`mode: "literal"`) that escapes it. Omit the copied anchors from `text` and retry with the same anchors, or reassert under a `literal declaration`, the sole escape. Nothing was written. Deny, not strip — fail-loud, compensable.
 _Avoid_: E_HASH_ECHO (ambiguous), E_SERVED_ECHO (retired name; the refusal is E_SUSPICIOUS_TEXT, see ADR-0019)
 
-**pure edit**:
-The invariant that an edit is exactly the resolved range replaced by the exact `text` payload with no boundary-dedup rewrite. Verified by `resolveEdit`/`valEdit → resToSpan → assemble` with no intermediate splice; served-state verification belongs to lease resolution (`resolveLeasedEdit`, `src/hashline/lease-resolve.ts`), not to a content seam.
-_Avoid_: smart edit, autocorrection, boundary duplication, dedup, autofix, trimming
+**pure mutation**:
+The invariant that a hunk replaces exactly the resolved range with exactly the submitted or referenced bytes — no boundary dedup, prefix trimming or other silent rewrite. Verification failures reject; they never repair the model's intent.
+_Avoid_: smart patch, autocorrection, dedup, autofix
 
 **blocked hashes**:
 The per-session set of 4-character hashes freed by mutations since the last full `read`. Allocation (`HashIdentity`) treats `used = bitset(oldHashes) ∪ bitset(blockedHashes)` so a freed anchor never re-binds for the session prior to a full re-read ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)).
@@ -186,7 +223,7 @@ _Avoid_: blocked, reserved, tombstone
 `String(xxh32(canon(line)))` — the opaque canon identity `line_lineage.canon_hash` and `served_leases.canon_hash` store and compare, produced by the single `canonDigest` definition in `src/hashline/hash-identity.ts` ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). Canon evidence is always a digest: the hash-allocation lineage writer, the served-row evidence scans (`findServedHashEcho`, `findServedPrefixMismatches`), and the drift rotated-survivor check all compare digests derived on demand from the lease that carries them, so raw canon line text is never persisted.
 
 **epoch**:
-The demoted per-(session, path) `served.snapshot_id` stamp, still persisted in the served mirror and exposed as `loadEpochId`, but superseded by CAS `file_snapshots` and `line_lineage` ([ADR-0001](docs/adr/0001-content-addressed-line-identity-cas-mvcc.md)). The edit pipeline never populates an epoch, and it is never consulted for verification or coordinates; concurrency and coordinate realignment are owned by leased `line_id` resolution.
+The demoted per-(session, path) `served.snapshot_id` stamp, still persisted in the served mirror and exposed as `loadEpochId`, but superseded by CAS `file_snapshots` and `line_lineage` ([ADR-0001](docs/adr/0001-content-addressed-line-identity-cas-mvcc.md)). The patch pipeline never populates an epoch, and it is never consulted for verification or coordinates; concurrency and coordinate realignment are owned by leased `line_id` resolution.
 _Avoid_: version, snapshot (global last-writer-wins `file_snapshots` table is file-level, not per-session)
 
 **stat identity** (`stat_key`):
@@ -198,7 +235,7 @@ The whitespace-stripped form `line.replace(CANON_RE, "")` where `CANON_RE` is th
 _Avoid_: content (byte-level, not canon)
 
 **E_LARGE_FILE**:
-Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/edit load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the 14,766,336-line ceiling for allocatable 4-char anchors — 62^4 minus the 10,000 reserved all-digit spellings, carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
+Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/apply_patch load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the 14,766,336-line ceiling for allocatable 4-char anchors — 62^4 minus the 10,000 reserved all-digit spellings, carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
 _Avoid_: E_TOO_BIG (unclaimed code)
 
 **E_UNKNOWN**:

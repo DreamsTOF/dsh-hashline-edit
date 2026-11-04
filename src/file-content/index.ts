@@ -32,7 +32,7 @@ import {
 } from "./preview.js";
 import { findStatSnapshotFor } from "../snapshot-store";
 import type { ServedRow } from "../served-session/serve-render.js";
-import type { TruncationResult } from "@earendil-works/pi-coding-agent";
+import type { TruncationResult } from "../host-utils.js";
 
 export type { FileStats, LFile, LoadFileOptions } from "./detection.js";
 export { decodeUtf8Strict, loadFileKindAndText } from "./detection.js";

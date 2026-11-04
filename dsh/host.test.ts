@@ -126,7 +126,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent();
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "edit", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "undo_last_edit"]);
     expect(root.warnings).toEqual([]);
 
     fake.dispose();
@@ -143,7 +143,7 @@ describe("dsh-hashline-edit host plugin", () => {
     root.fire(fake.agent);
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "edit", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "undo_last_edit"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
@@ -154,7 +154,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent("agent-direct");
 
     installAgentTools(root.context, fake.agent);
-    expect(fake.toolNames()).toEqual(["read", "edit", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "undo_last_edit"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);

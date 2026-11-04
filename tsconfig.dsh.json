@@ -6,23 +6,8 @@
     "emitDeclarationOnly": true,
     "outDir": "lib/types",
     "rootDir": ".",
-    "types": ["node"],
-    "paths": {
-      "@earendil-works/pi-coding-agent": ["./dsh/host-compat.ts"]
-    }
+    "types": ["node"]
   },
   "include": ["dsh/index.ts", "dsh/host-compat.ts"],
-  "exclude": [
-    "index.ts",
-    "src/read.ts",
-    "src/edit.ts",
-    "src/edit-render.ts",
-    "src/tui-presenter.ts",
-    "src/search-hook.ts",
-    "src/store-janitor.ts",
-    "src/lifecycle-hooks/**",
-    "src/write-hook.ts",
-    "test/**",
-    "dsh/**/*.test.ts"
-  ]
+  "exclude": ["test/**", "dsh/**/*.test.ts"]
 }

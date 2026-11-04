@@ -2,7 +2,7 @@
  * dsh-hashline-edit host plugin entry.
  *
  * On every `agent/created`, install the three hashline tools on the AGENT's
- * own scope layer so they shadow the preset's built-in `read`/`edit` for that
+ * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
  * when the agent is disposed. The built-in `write` stays in place; the
  * platform lane's write hook integrates with it.
@@ -26,7 +26,6 @@ import { createToolMetrics, type ToolMetrics } from "./metrics/instrument.js";
 import { registerGuidanceSections } from "./guidance.js";
 import { FsSandboxController } from "./sandbox.js";
 import { registerShellHook } from "./shell-hook.js";
-import { buildEditTool } from "./tools/edit.js";
 import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
 import { buildUndoTool } from "./tools/undo.js";
 import { registerWriteHook } from "./write-hook.js";
@@ -76,7 +75,6 @@ export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: Tool
       const spanProvider = createDefaultReadSpanProvider(coreIo);
       const definitions: ToolDefinition[] = [
         buildReadTool(deps, { spanProvider }),
-        buildEditTool(deps),
         buildUndoTool(deps),
       ];
       for (const definition of definitions) {

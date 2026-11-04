@@ -1,8 +1,8 @@
 /**
  * Per-preset hashline guidance sections for the dsh host layer.
  *
- * Three prompt sections are owned here — `tool:read`, `tool:edit` and
- * `tool:undo_last_edit` — because the hashline tools shadow the preset's
+ * Two prompt sections are owned here — `tool:read` and `tool:undo_last_edit`
+ * — because the hashline tools shadow the preset's
  * built-ins and must bring their own brief. The compiled default text IS the
  * pi-side guidance (`prompts/read.md`, `prompts/edit.md`, …) loaded through
  * `src/prompts.ts`, so the dsh and pi hosts cannot drift about the tool
@@ -113,7 +113,7 @@ export function isBlankOverride(content: string): boolean {
 
 /** One overridable tool section. */
 export interface GuidanceSection {
-  /** Registry section name, e.g. `tool:edit`. */
+  /** Registry section name, e.g. `tool:read`. */
   readonly name: string;
   /** Override file name inside a preset directory, e.g. `edit.md`. */
   readonly file: string;
@@ -147,15 +147,6 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
     orderName: "TOOL_READ",
     renderDefault: () =>
       guidanceText(loadP("../prompts/read.md"), loadGuide("../prompts/read-guidelines.md")),
-  },
-  {
-    name: "tool:edit",
-    file: "edit.md",
-    defaultOrder: 1300,
-    orderName: "TOOL_EDIT",
-    // WHY: loadP/loadGuide return the embedded payload-contract text for edit, so the section can never disagree with the tool schema description.
-    renderDefault: () =>
-      guidanceText(loadP("../prompts/edit.md"), loadGuide("../prompts/edit-guidelines.md")),
   },
   {
     name: "tool:undo_last_edit",
@@ -324,7 +315,6 @@ overwritten, so your edits survive.
 Each file is one tool section:
 
 - \`read.md\` -> \`tool:read\`
-- \`edit.md\` -> \`tool:edit\`
 - \`undo_last_edit.md\` -> \`tool:undo_last_edit\`
 
 ## Customize
@@ -364,7 +354,6 @@ const GUIDANCE_HOME_README_ZH = `# dsh-hashline-edit 指引
 每个文件对应一个工具片段：
 
 - \`read.md\` -> \`tool:read\`
-- \`edit.md\` -> \`tool:edit\`
 - \`undo_last_edit.md\` -> \`tool:undo_last_edit\`
 
 ## 自定义

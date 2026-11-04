@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-11-04
+
+### Breaking Changes
+
+* **apply_patch:** `edit` is retired. `apply_patch` is the only file-mutation entry point: Codex patch syntax plus `@@<anchor>` identity hunks, `*** Copy From`/`*** Cut From` reference hunks, and `*** Add File`/`*** Delete File`/`*** Move to` lifecycle actions in one correlated transaction and one undo record. `write` remains for whole-file rewrites.
+* **package:** remove pi host compatibility (`index.ts`, pi-only adapters/tests/scripts and `@earendil-works/pi-*` dependencies); the package is now DSH-only, version 0.2.0, targeting DSH 0.2.2-alpha.3.
+
 ## [Unreleased]
 
 ### Features

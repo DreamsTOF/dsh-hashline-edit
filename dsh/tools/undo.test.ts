@@ -24,7 +24,7 @@ import {
   withTempFile,
 } from "../../test/support/fixtures.js";
 import { createLocalFileIO } from "../fs.js";
-import { buildEditTool } from "./edit.js";
+import { buildEditTool } from "../../test/support/dsh-edit-tool.js";
 import { DshToolError } from "./errors.js";
 import { buildReadTool } from "./read.js";
 import { buildUndoTool, UNDO_DESCRIPTION, UNDO_TOOL_NAME } from "./undo.js";
