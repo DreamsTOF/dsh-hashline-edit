@@ -9,7 +9,7 @@ import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
 import { buildReadTool } from "../../dsh/tools/read.js";
 import { createLocalFileIO } from "../../dsh/fs.js";
 import type { FileIO, SandboxController, ToolDependencies } from "../../dsh/contracts.js";
-import { createEditTool } from "../../src/edit-tool.js";
+import { createEditTool } from "./edit-use-case.js";
 import { executeUndoLastEdit } from "../../src/edit-undo.js";
 import { formatPageHeader } from "../../src/file-content/served-header.js";
 import type { SpanProvider } from "../../src/read-expansion/span-expansion.js";

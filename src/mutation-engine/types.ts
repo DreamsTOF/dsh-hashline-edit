@@ -15,6 +15,8 @@ import type { ServedRow } from "../domain-errors.js";
 // WHY: Re-export pipeline-facing options — validated once at admission (edit.ts),
 // WHY: trusted inside the engine. No `any`.
 export interface PipelineOptions {
+  /** Workspace root used to re-assert lifecycle path boundaries at commit time. */
+  workspaceRoot?: string;
   accessMode?: number;
   signal?: AbortSignal;
   store?: HashStore;
@@ -36,6 +38,11 @@ export interface PipelineOptions {
    * window cannot show that.
    */
   onBeforeFirstCutWrite?: () => void | Promise<void>;
+  /**
+   * TEST-ONLY mid-member fault seam: called after a move's rename is durable and before its
+   * destination content is rewritten, so the rollback of that in-flight member is exercised.
+   */
+  onAfterMoveRename?: (toAbsolutePath: string) => void | Promise<void>;
 }
 
 /**

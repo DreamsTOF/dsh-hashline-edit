@@ -1,5 +1,5 @@
-import { lstat, mkdir, rename, rm, rmdir } from "node:fs/promises";
-import { dirname, parse } from "node:path";
+import { lstat, mkdir, realpath, rename, rm, rmdir } from "node:fs/promises";
+import { dirname, isAbsolute, parse, relative, resolve } from "node:path";
 import { DomainError } from "./domain-errors.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { resolveTarget } from "./fs-write.js";
@@ -34,13 +34,47 @@ export async function pathKind(path: string): Promise<PathKind> {
   }
 }
 
+/**
+ * True when `path` resolves inside `root` once every existing symlink/junction component is
+ * followed. A missing tail is checked against its nearest existing ancestor: an Add File under a
+ * junction ancestor therefore fails before mkdir can create anything outside the workspace.
+ */
+export async function isPathWithinWorkspace(root: string, path: string): Promise<boolean> {
+  const rootReal = await realpath(resolve(root));
+  let cursor = resolve(path);
+  for (;;) {
+    try {
+      const real = await realpath(cursor);
+      const rel = relative(rootReal, real);
+      return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    } catch (error: unknown) {
+      if (errCode(error) !== "ENOENT") throw error;
+      const parent = dirname(cursor);
+      if (parent === cursor) return false;
+      cursor = parent;
+    }
+  }
+}
+
+/** Throw the E_PATCH_SYNTAX boundary refusal for one escaping lifecycle path. */
+async function assertPathWithinWorkspace(root: string, path: string): Promise<void> {
+  if (!(await isPathWithinWorkspace(root, path))) {
+    throw new DomainError("E_PATCH_SYNTAX", {
+      message: `path escapes the workspace through a symlink or junction: ${path}`,
+      path,
+    });
+  }
+}
+
 /** Create one directory (and missing parents), through the symlink-resolving boundary. */
-export async function mkdirp(path: string): Promise<void> {
+export async function mkdirp(path: string, workspaceRoot?: string): Promise<void> {
   if (path.includes("\0")) {
     throw new DomainError("E_INTERNAL_INVARIANT", { message: "Path contains null byte." });
   }
+  if (workspaceRoot !== undefined) await assertPathWithinWorkspace(workspaceRoot, path);
   const targetPath = await resolveTarget(path);
   await mkdir(targetPath, { recursive: true });
+  if (workspaceRoot !== undefined) await assertPathWithinWorkspace(workspaceRoot, path);
 }
 
 /**
@@ -70,8 +104,17 @@ export async function removeFile(path: string, signal?: AbortSignal): Promise<vo
  * Rename one regular file, creating the destination parent first. The destination must not exist:
  * a move never clobbers another file (spec §6: target-exists is a rejection, not an overwrite).
  */
-export async function renameFile(from: string, to: string, signal?: AbortSignal): Promise<void> {
+export async function renameFile(
+  from: string,
+  to: string,
+  signal?: AbortSignal,
+  workspaceRoot?: string,
+): Promise<void> {
   signal?.throwIfAborted();
+  if (workspaceRoot !== undefined) {
+    await assertPathWithinWorkspace(workspaceRoot, from);
+    await assertPathWithinWorkspace(workspaceRoot, to);
+  }
   const fromPath = await resolveTarget(from);
   const toPath = await resolveTarget(to);
   const destinationKind = await pathKind(toPath);
@@ -82,7 +125,8 @@ export async function renameFile(from: string, to: string, signal?: AbortSignal)
     error.code = "EEXIST";
     throw error;
   }
-  await mkdirp(dirname(toPath));
+  await mkdirp(dirname(toPath), workspaceRoot);
+  if (workspaceRoot !== undefined) await assertPathWithinWorkspace(workspaceRoot, to);
   await rename(fromPath, toPath);
 }
 

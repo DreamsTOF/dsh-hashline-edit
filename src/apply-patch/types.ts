@@ -266,6 +266,8 @@ export interface PatchProblem {
   readonly message: string;
   /** Candidate rows when the failure is an ambiguous fragment match. */
   readonly candidates?: readonly PatchCandidate[];
+  /** 1-based target line used to center the rejection serve window when known. */
+  readonly line?: number;
 }
 
 /** One file's current rows rendered `HASH│content` for reject-and-serve. */

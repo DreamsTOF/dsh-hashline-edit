@@ -6,7 +6,7 @@
  * Internal seams (validate, verify, mutate, guard, persist, record) stay
  * private — not exported. The interface is the test surface.
  *
- * Typed boundaries: validate once at admission (edit.ts via payload-contract),
+ * Typed boundaries: validate once at admission (normalized edit-request types),
  * trust inside. Errors fail loud with typed `MutationFailure`.
  */
 
@@ -20,7 +20,7 @@ import { DIFF_PREVIEW_CONTEXT } from "../constants.js";
 import type { PipelineOptions } from "./types.js";
 import type { ProcessedEditFile } from "./types.js";
 import type { MutationResult } from "./types.js";
-import type { NormalizedEditRequest } from "../payload-contract.js";
+import type { NormalizedEditRequest } from "./edit-request.js";
 import { DomainError, badPayloadMessageOf, type DomainErrorCode } from "../domain-errors.js";
 import { readEnvelope, type ErrorEnvelope } from "../error-envelope.js";
 

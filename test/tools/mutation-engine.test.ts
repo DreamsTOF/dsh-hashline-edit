@@ -8,7 +8,7 @@ import {
   isMutationFailure,
 } from "../../src/mutation-engine/index.js";
 import { withTempFile, setupIntegrationTest, TEST_SESSION_ID } from "../support/fixtures.js";
-import { normReq, assertReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
+import { normReq, assertReq, type NormalizedEditRequest } from "../support/payload-contract.js";
 import { genDiff } from "../../src/edit-diff.js";
 import { DIFF_PREVIEW_CONTEXT } from "../../src/constants.js";
 import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";

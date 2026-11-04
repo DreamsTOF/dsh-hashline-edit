@@ -20,7 +20,6 @@
   // this one issue type; duplicates elsewhere in the repo still fail the run.
   "ignoreIssues": {
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
-    "dsh/tools/edit.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
     "src/constants.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
@@ -38,7 +37,6 @@
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
     "src/paths.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
-    "src/payload-contract.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
     "src/read-expansion/audit.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
@@ -62,7 +60,6 @@
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
     "src/undo-store.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
-    "src/edit-tool.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
     "src/read-expansion/qualified-names.ts": ["exports", "types"],
     "src/hashline/hash-identity.ts": ["duplicates", "exports", "types"],

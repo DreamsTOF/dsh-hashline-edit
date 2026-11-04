@@ -16,11 +16,13 @@
  *
  * @module dsh-hashline-edit/apply-patch/commit
  */
+import { SERVED_ROWS_CAP } from "../constants.js";
 import { DomainError } from "../domain-errors.js";
+import { genDiff } from "../edit-diff.js";
 import type { HashStore } from "../hash-store.js";
 import { commitTransaction } from "../mutation-engine/pipeline.js";
 import type { ProcessedEditFile, TransactionRecoveryReport } from "../mutation-engine/types.js";
-import { denseServeRows, fmtServedRows } from "../served-session/serve-render.js";
+import { fmtServedRows, paginationHint } from "../served-session/serve-render.js";
 import { visLines } from "../utils.js";
 import { materializeMember, type MaterializedMember } from "./lifecycle.js";
 import type { ApplyPatchFailure, PatchProblem, PatchPlan, ServedFileBlock } from "./types.js";
@@ -37,6 +39,8 @@ export interface CommitPlanOptions {
   readonly onBeforeFirstWrite?: () => void | Promise<void>;
   /** TEST-ONLY: fires between two member renames, after the earlier one is durable. */
   readonly onBetweenWrites?: (committedAbsolutePath: string) => void | Promise<void>;
+  /** TEST-ONLY: fires after a move rename and before the destination rewrite (mid-member failure). */
+  readonly onAfterMoveRename?: (toAbsolutePath: string) => void | Promise<void>;
 }
 
 /** One committed file's lifecycle status and line accounting. */
@@ -61,11 +65,32 @@ export type CommitPlanResult =
     }
   | { readonly ok: false; readonly failure: ApplyPatchFailure };
 
-/** Build the served block one committed member owes the model. */
+/** Build the served block one committed member owes the model: only its actually changed lines. */
 function servedBlockFor(member: ProcessedEditFile, path: string): ServedFileBlock | undefined {
   if (member.resultHashes.length === 0) return undefined;
-  const rows = denseServeRows(member.resultHashes);
-  return { path, rows, text: fmtServedRows(rows, visLines(member.result)) };
+  // WHY: a success result returns anchors for the changed lines only (§7); the whole-file projection
+  // WHY: made a one-line edit dump every unchanged line back at the model.
+  const diff = genDiff(
+    member.originalNormalized,
+    member.result,
+    0,
+    member.resultHashes,
+    member.originalHashes,
+  );
+  let rows = diff.servedRows;
+  if (rows.length === 0) return undefined;
+  let text: string;
+  if (rows.length > SERVED_ROWS_CAP) {
+    const next = rows[SERVED_ROWS_CAP]!;
+    text =
+      fmtServedRows(rows.slice(0, SERVED_ROWS_CAP), visLines(member.result)) +
+      "\n" +
+      paginationHint(next.position + 1, rows.length - SERVED_ROWS_CAP);
+    rows = rows.slice(0, SERVED_ROWS_CAP);
+  } else {
+    text = fmtServedRows(rows, visLines(member.result));
+  }
+  return { path, rows, text };
 }
 
 /** Map a commit-stage thrown value onto the apply-patch failure shape. */
@@ -125,6 +150,7 @@ export async function commitPlan(
       members,
       {
         sessionKey: options.sessionKey,
+        workspaceRoot: options.cwd,
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
         ...(options.store !== undefined ? { store: options.store } : {}),
         ...(options.accessMode !== undefined ? { accessMode: options.accessMode } : {}),
@@ -133,6 +159,9 @@ export async function commitPlan(
           : {}),
         ...(options.onBetweenWrites !== undefined
           ? { onCutBetweenWrites: options.onBetweenWrites }
+          : {}),
+        ...(options.onAfterMoveRename !== undefined
+          ? { onAfterMoveRename: options.onAfterMoveRename }
           : {}),
       },
       options.sessionKey,

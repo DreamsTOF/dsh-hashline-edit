@@ -2,7 +2,7 @@ import { describe, expect, it, beforeAll } from "vitest";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execute, isMutationSuccess, isMutationFailure } from "../../src/mutation-engine/index.js";
-import { normReq, assertReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
+import { normReq, assertReq, type NormalizedEditRequest } from "../support/payload-contract.js";
 import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";
 import {
   withTempDir,

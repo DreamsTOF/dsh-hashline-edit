@@ -90,7 +90,7 @@ export function fmtServedRows(rows: ServedRow[], fileLines: string[]): string {
 
 // WHY: the one continuation a rejected edit offers (read-chrome): the `windows` offset, not a bare
 // WHY: `offset`, because `offset` alone no longer continues anything a page footer used to name.
-function paginationHint(nextOffset: number, more: number): string {
+export function paginationHint(nextOffset: number, more: number): string {
   return `[... ${more} more — use windows: [{ offset: ${nextOffset} }]]`;
 }
 
@@ -107,7 +107,7 @@ export function servedPositionsOf(served: (string | null)[], hash: string): numb
 // WHY: ---------------------------------------------------------------------------
 
 /** Builds the reject-and-serve served rows + rendered block for a current on-disk range. */
-function buildRangeServeBlock(
+export function buildRangeServeBlock(
   startLine: number,
   endLine: number,
   fileHashes: string[],
