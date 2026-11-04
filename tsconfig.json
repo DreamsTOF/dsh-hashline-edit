@@ -12,7 +12,6 @@
     "isolatedModules": true
   },
   "include": [
-    "index.ts",
     "src/**/*.ts",
     "test/**/*.ts",
     "dsh/**/*.ts",

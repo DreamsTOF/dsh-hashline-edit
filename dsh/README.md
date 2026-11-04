@@ -8,7 +8,7 @@ back into `src/`.
 
 | Area | Owner | Rule |
 | --- | --- | --- |
-| `src/**` | upstream `pi-better-edit` | Semantic source. Port behavior by merging upstream; do not fork logic here. |
+| `src/**` | hashline engine core derived from `pi-better-edit` | Semantic source. Port behavior by merging upstream; do not fork logic here. |
 | `index.ts` | upstream | pi extension entry. Excluded from the dsh build. |
 | `dsh/**` | this repo | dsh wiring only: tool registration, fs bridge, UTF-8-only admission, sandbox, guidance, shell integration, write integration, metrics. |
 
@@ -120,7 +120,7 @@ The multi-encoding governance and the `apply_patch`/`undo_last_edit` staging bri
 gone: no `read({ encoding })` hint, no auto-guess gate, no per-target encoding
 memo, no save-side re-encode and no lossy-degrade warning. The core's own UTF-8
 behavior is the only path for `apply_patch`/`undo_last_edit`; a file whose bytes do not
-round-trip UTF-8 is still refused by the core's text admission (`E_LOSSY_TEXT`).
+round-trip UTF-8 is still refused by the core's mutation admission (`E_LOSSY_TEXT`).
 `iconv-lite` is no longer a dependency.
 
 ## Guidance
@@ -148,7 +148,7 @@ around it with two `tools` listeners:
   declaration), and the refusal serves the current rows.
 - `tools/post-execute` auto-reads the file on the read tool's seam (strict-UTF-8
   admission, snapshot materialization, leases), appends the anchored rows under
-  `--- Auto-read (hashline anchors) ---` so a following apply_patch hunk needs no separate
+  `--- Auto-read (hashline anchors) ---` so a following `apply_patch` needs no separate
   `read`, then publishes `fs/observed` for the post-write version.
 
 The host's `fs-observation-policy` only lets a built-in `write` replace an
@@ -228,11 +228,9 @@ contract:
 
 - `lib/index.js` — one ESM bundle from `dsh/index.ts`. Node builtins,
   `@deepseek-ai/*` and the core's runtime dependencies (`diff`, `file-type`,
-  `typebox`, `unbash`, `web-tree-sitter`, `xxhash-wasm`) stay
-  external; the pi utility package is aliased to `dsh/host-compat.ts` so the
-  bundle neither ships nor imports pi. The build fails on an inlined
-  `node_modules` input, any `@earendil-works` reference, or a bare import
-  outside the allowlist.
+  `unbash`, `web-tree-sitter`, `xxhash-wasm`) stay external; there is no pi
+  runtime dependency. The build fails on an inlined `node_modules` input, any
+  `@earendil-works` reference, or a bare import outside the allowlist.
 - `lib/types/**` — declaration output from `tsconfig.dsh.json`.
 
 The bundle resolves prompt files with `new URL("../prompts/...", import.meta.url)`,
@@ -242,15 +240,13 @@ the sources it names against the published file list.
 
 ### tsconfig split
 
-`tsconfig.json` stays the full upstream program (extension entry, `src/**`,
-`test/**`, `dsh/**`) so the upstream suite keeps its type baseline.
-`tsconfig.dsh.json` is the dsh build program: it includes only
-`dsh/index.ts` + `dsh/host-compat.ts`, excludes the pi extension entry and the
-pi-coupled adapters (`src/read.ts`, `src/edit.ts`, `src/edit-render.ts`,
-`src/tui-presenter.ts`, `src/search-hook.ts`, `src/store-janitor.ts`,
-`src/lifecycle-hooks/**`, `src/write-hook.ts`), and maps
-`@earendil-works/pi-coding-agent` to `dsh/host-compat.ts`. `pnpm run typecheck`
-runs both programs.
+`tsconfig.json` is the full program (`src/**`, `test/**`, `dsh/**`) so the
+engine and host suites keep one type baseline. `tsconfig.dsh.json` is the dsh
+build program: it includes only `dsh/index.ts` + `dsh/host-compat.ts` and
+excludes tests. The pi-coupled adapters have been removed, so no `paths` alias
+is needed; `dsh/host-compat.ts` remains as a thin re-export of
+`src/host-utils.ts` for any historical import. `pnpm run typecheck` runs both
+programs.
 
 ### Install smoke
 

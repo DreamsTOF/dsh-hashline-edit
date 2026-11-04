@@ -1,12 +1,8 @@
 /**
- * TEST-ONLY legacy edit harness — NOT a registered dsh tool.
+ * dsh `edit` — the hashline range edit, registered as a native dsh tool.
  *
- * The v4 surface retires `edit` from the product; several host tests still need
- * to produce genuine edit history (observations, undo, metrics, shell/grep views)
- * through the same core seams the retired adapter exercised. This module is the
- * old dsh adapter kept only for those tests. It is not exported from
- * `dsh/index.ts` and is never bundled into the plugin.
- *
+ * This module is host wiring only: `createEditTool()` owns admission, anchor resolution and the
+ * mutation pipeline (the pi registration in `src/edit.ts` is the other adapter over the same seam).
  * The dsh-specific work is:
  *
  * - the wire payload is the upstream item (`text` / `text_ref` / `at`), admitted through
@@ -25,9 +21,9 @@ import { DomainError } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { createEditTool } from "../../src/edit-tool.js";
-import { EDIT_DESCRIPTION, prepareEditArguments } from "../../src/payload-contract.js";
-import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
-import { stopwatch } from "../metrics/events.js";
+import { prepareEditArguments } from "../../src/payload-contract.js";
+import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../../dsh/contracts.js";
+import { stopwatch } from "../../dsh/metrics/events.js";
 import {
   changedLinesOf,
   contentChars,
@@ -37,18 +33,22 @@ import {
   servedLinesOf,
   warningCodeOf,
   warningsOf,
-} from "../metrics/instrument.js";
+} from "../../dsh/metrics/instrument.js";
 import {
   announcePluginWrites,
   publishPluginWrites,
   resolveToolContext,
   upstreamContext,
-} from "../tools/context.js";
-import { toDshToolError } from "../tools/errors.js";
-import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "../tools/output.js";
+} from "../../dsh/tools/context.js";
+import { toDshToolError } from "../../dsh/tools/errors.js";
+import {
+  diffResultView,
+  HASHLINE_RESULT_OUTPUT,
+  toCanonicalValue,
+} from "../../dsh/tools/output.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `edit`. */
-const EDIT_TOOL_NAME = "edit";
+export const EDIT_TOOL_NAME = "edit";
 
 /**
  * The dsh parameter schema.
@@ -205,13 +205,17 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
  * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
  * @returns a registry-ready dsh tool definition named `edit`.
  */
-export function buildLegacyEditTool(deps: ToolDependencies): ToolDefinition {
+/** Local description for the retired edit tool kept as an internal test seam. */
+const EDIT_TOOL_DESCRIPTION =
+  "Edit a range of lines in a text file via the anchored { file, edits } range payload.";
+
+export function buildEditTool(deps: ToolDependencies): ToolDefinition {
   const tool = createEditTool();
   const sandboxFields = deps.sandbox.escalationModes.length > 0 ? deps.sandbox.schemaFields() : {};
 
   return defineTool({
     name: EDIT_TOOL_NAME,
-    description: EDIT_DESCRIPTION,
+    description: EDIT_TOOL_DESCRIPTION,
     parameters: { ...EDIT_PARAMETERS, ...sandboxFields },
     output: HASHLINE_RESULT_OUTPUT,
     // WHY: the pending card shows the call's INTENT, the only thing a call-time presenter can know:

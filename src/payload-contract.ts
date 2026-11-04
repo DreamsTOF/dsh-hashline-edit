@@ -1,5 +1,3 @@
-import { Type } from "typebox";
-import { EDITS_MAX_ITEMS } from "./constants.js";
 import { DomainError } from "./domain-errors.js";
 import { HASH_LEN } from "./hashline/alphabet.js";
 import type { EditPlacement } from "./hashline/resolve.js";
@@ -105,111 +103,6 @@ function isNormalizedEdit(input: unknown): input is Record<string, unknown> {
   return isRec(input) && (input as Record<string | symbol, unknown>)[normalizedEdit] === true;
 }
 
-export const anchorFromSchema = Type.String({
-  description: `Bare ${HASH_LEN}-char hash anchor of the first range line (inclusive)`,
-});
-
-export const anchorToSchema = Type.String({
-  description: `Bare ${HASH_LEN}-char hash anchor of the last range line (inclusive)`,
-});
-
-export const editFileSchema = Type.String({
-  minLength: 1,
-  description: "Path to the text file to edit (a file, never a directory)",
-});
-
-// WHY: the item-level target file (multi-file edit): an item may name the file it edits instead
-// WHY: of the call's `file`, and every item without one falls back to that top-level file. The
-// WHY: top-level `file` stays REQUIRED — the host's permission and audit surface reads it as the
-// WHY: call's primary target — so this widens which files one call may touch, never the anchor.
-const itemFileSchema = Type.Optional(
-  Type.Union([
-    Type.String({
-      minLength: 1,
-      description:
-        'File THIS item edits; omit it (or null) to edit the call\'s "file". A served file may be named so one call crosses files',
-    }),
-    Type.Null(),
-  ]),
-);
-
-const editAtSchema = Type.Union(
-  [Type.Literal("in-place"), Type.Literal("before"), Type.Literal("after")],
-  {
-    description:
-      'Placement of the payload relative to the resolved target span: "in-place" (default) rewrites the span, "before"/"after" insert at its boundary and require a single-line resolved target',
-  },
-);
-
-const textRefSchema = Type.Object(
-  {
-    anchor_from: anchorFromSchema,
-    anchor_to: anchorToSchema,
-    file: Type.Optional(
-      Type.Union([
-        Type.String({
-          description:
-            'Served file the span is read from; another served file supports both "copy" and "cut" like this file does',
-        }),
-        Type.Null(),
-      ]),
-    ),
-    mode: Type.Union([Type.Literal("copy"), Type.Literal("cut")], {
-      description:
-        '"copy" re-inserts the referenced span bytes; "cut" additionally retires them, in the serving file, foreign-source included',
-    }),
-  },
-  { additionalProperties: false },
-);
-
-export const editModeSchema = Type.Union([Type.Literal("general"), Type.Literal("literal")], {
-  description:
-    'How to treat bytes reproducing served rows: "general" refuses them, "literal" declares them as intended file content',
-});
-
-// WHY: structurally permissive-but-typed (ticket-04): exactly-one-payload and the finite key sets
-// WHY: are owned by the admission analyzer (`itemFrom` + `assertReq`), not by the schema — the
-// WHY: schema's `additionalProperties: false` still refuses unknown keys at the pi seam.
-export const editItemSchema = Type.Object(
-  {
-    anchor_from: anchorFromSchema,
-    anchor_to: anchorToSchema,
-    // WHY: (binary-selection-remediation Option C, ADR-0036) every optional property is declared
-    // WHY: NULLABLE so the served schema agrees with admission: `null` reads as absent
-    // WHY: (`foldAbsentSlots`). TypeBox's natural union-optional form serialises as
-    // WHY: `anyOf: [<schema>, {"type":"null"}]`, the same spelling pi's strict compiler emits
-    // WHY: (`makeJsonSchemaNodeStrict`). Required properties stay non-nullable on purpose.
-    at: Type.Optional(Type.Union([editAtSchema, Type.Null()])),
-    file: itemFileSchema,
-    text: Type.Optional(
-      Type.Union([
-        Type.String({ description: 'Bare file content for the range; use "" to delete' }),
-        Type.Null(),
-      ]),
-    ),
-    text_ref: Type.Optional(Type.Union([textRefSchema, Type.Null()])),
-  },
-  {
-    // WHY: (ticket-67, CORRECTION-1) no oneOf/anyOf union here by trade-off: available today, but it would foreclose a future strict constrained-decoding opt-in; admission-time XOR already enforces the rule.
-    additionalProperties: false,
-    description:
-      'Exactly one payload per item: supply "text" or "text_ref", never both (a null in an optional field reads as absent; every anchor and "text_ref.mode" are required).',
-  },
-);
-
-export const editToolSchema = Type.Object(
-  {
-    file: editFileSchema,
-    edits: Type.Array(editItemSchema, {
-      description: "Ordered list of edit items",
-      minItems: 1,
-      maxItems: EDITS_MAX_ITEMS,
-    }),
-    mode: Type.Optional(Type.Union([editModeSchema, Type.Null()])),
-  },
-  { additionalProperties: false },
-);
-
 const ITEM_SHAPE =
   "an item is exactly { anchor_from, anchor_to, text[, at][, file] } or { anchor_from, anchor_to, text_ref[, at][, file] }";
 
@@ -222,35 +115,6 @@ const EDIT_PAYLOAD_HINT =
   '"file" may name another served file, where both modes apply too; optional "file" on an item names the file THAT item edits, absent meaning the call\'s own "file"; optional "at" is "in-place" (default), ' +
   '"before" or "after" (single-line resolved target only); optional "mode" is "general" (default, reproduced ' +
   'served rows are refused) or "literal" (declared literal content).';
-export const EDIT_DESCRIPTION = `Edit a range of lines in a text file via \`edit\`: \`{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }\` (one file per call, or one per item \`file\`). Use rows this session served for the file: \`read\`, a diff, or a bash view. \`anchor_from\`/\`anchor_to\` are bare ${HASH_LEN}-char HASH anchors. Copy the ${HASH_LEN} chars before \`│\` in this file's served rows (lease (session, file, anchor)). One payload per item: \`text\` (\`\\n\` joins lines, \`""\` deletes) or \`text_ref\` \`{anchor_from, anchor_to, mode (required), file?}\`, the bytes of a served span (\`mode\` \`"copy"\` keeps it, \`"cut"\` removes it). \`file\` names another served file. \`at\`: "in-place" (default), "before", "after". A null optional field reads as absent. \`[MODEL] [E_*]\` is your retry instruction. \`[W_*]\` is informational.`;
-export const EDIT_SNIPPET = `Edit a file range via \`edit\`: \`{"file":file,"edits":[{"anchor_from":a,"anchor_to":b,"text":text}]}\` — anchors are bare ${HASH_LEN}-char hashes copied from served \`HASH│content\` from rows this file served this session. One payload per item: \`text\` is bare content (\`""\` deletes) or \`text_ref\` writes a served span (\`"copy"\` keeps source, \`"cut"\` removes it from this file or \`file\`). \`at\`: "in-place" (default), "before", "after". Chain from diff anchors.`;
-export const EDIT_GUIDELINES: string[] = [
-  `edit: an \`anchor\` is the bare ${HASH_LEN}-char hash (for example "wUpX"). A \`HASH│content\` line (for example \`wUpX│    pass\`) is a served row, and \`│\` separates the two. Copy only the ${HASH_LEN} chars before \`│\` into \`anchor_from\`/\`anchor_to\`.`,
-  "edit: give each item two anchors and exactly one payload. `file` is the text file. One item is one edit. Several items batch to that one file. Choose one payload field: `text` or `text_ref`. `at` is optional. A null in an optional field (`text`, `text_ref`, `at`, the top-level `mode`, `text_ref.file`) reads as absent. A null in a required field (`file`, `edits`, any anchor, `text_ref.mode`) is refused.",
-  "edit: `anchor_from`/`anchor_to` bound an inclusive range. In-place replaces both boundary lines. `before`/`after` insert at the boundary instead. Out-of-band writes (bash, scripts, formatters) bypass serve recording. When a served line changes, the refusal serves the current rows. Copy fresh anchors from it.",
-  'edit: `text` is plain file content. Join lines with `\\n`. Use `""` to delete the range. The tool refuses a line that copies a served hash echo. `text` is verbatim, so include the indentation you want.',
-  'edit: place the payload with `at`. `"in-place"` (default) rewrites the range. `"before"`/`"after"` insert at its boundary and need a single-line resolved target. `text: ""` with before/after writes nothing (noop).',
-  'edit: `text_ref` `{anchor_from, anchor_to, mode}` writes the bytes of a served span into the target. `mode: "copy"` keeps the source. `mode: "cut"` removes those lines from the source. When `file` names another served file, both modes apply to that file\'s rows. A `cut` then removes the span there in the same call. `mode` is required. Prefer `text_ref` to reproduce served bytes exactly or to move them. Use `text` for content you author.',
-  "edit: an anchor is bound to the file that served it. The lease is (session, file, anchor). Copy `anchor_from`/`anchor_to` only from the served rows of the file the payload names. That is this file by default, or `text_ref.file` when it names another file.",
-  "edit: after success the diff serves fresh `HASH│content` rows: context rows and `+` rows. Copy new anchors from the diff for your next call. Verify that the diff matches your intended mutation.",
-  "edit: a `[MODEL] [W_*]` line in `content` is informational. The mutation was applied. A `[MODEL] [E_*]` line is your retry instruction or a rejection: follow it from the message alone. A `[MODEL]` line that presents `Current range (fresh read):` shows the current rows. Decide from them. A dimmed `[USER]` line in `details` is human info.",
-  "edit: batch independent ranges in one `edits` array. Inside it, every edit validates BEFORE the first rename, and any failure there writes nothing. A foreign `cut` writes its files in a fixed order, and a defeated rollback restores captured bytes or is repaired on the next run.",
-];
-
-function _getPayloadPromptFragments(): {
-  description: string;
-  snippet: string;
-  guidelines: string[];
-  hint: string;
-} {
-  return {
-    description: EDIT_DESCRIPTION,
-    snippet: EDIT_SNIPPET,
-    guidelines: [...EDIT_GUIDELINES],
-    hint: EDIT_PAYLOAD_HINT,
-  };
-}
-
 function describeReceived(input: unknown): string {
   if (input === undefined) return "Received no arguments.";
   if (input === null) return "Received null.";
@@ -585,12 +449,6 @@ export function prepareEditArguments(args: unknown): Record<string, unknown> {
     return admitted.request as unknown as Record<string, unknown>;
   }
   throw new DomainError("E_BAD_PAYLOAD", { message: admitted.message });
-}
-
-export function getPreviewInput(args: unknown): { file: string; edits: EditItem[] } | null {
-  const req = editRequestFrom(args);
-  if (!req) return null;
-  return req;
 }
 
 const ROOT_KS = new Set(["file", "edits", "mode"]);

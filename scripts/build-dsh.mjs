@@ -39,7 +39,6 @@ const EXTERNALS = [
   "@deepseek-ai/*",
   "diff",
   "file-type",
-  "typebox",
   "unbash",
   "web-tree-sitter",
   "xxhash-wasm",

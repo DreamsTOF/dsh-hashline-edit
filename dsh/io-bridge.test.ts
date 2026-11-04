@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FileIO, SandboxController, ToolDependencies } from "./contracts.js";
 import { createCoreReadIo, createCtxFsCoreReadIo, createLocalFileIO } from "./fs.js";
 import { DshToolError } from "./tools/errors.js";
-import { buildLegacyEditTool as buildEditTool } from "./test-support/legacy-edit.js";
+import { buildEditTool } from "../test/support/dsh-edit-tool.js";
 import { buildUndoTool } from "./tools/undo.js";
 import { buildReadTool } from "./tools/read.js";
 import { prepareFile } from "../src/file-content/index.js";

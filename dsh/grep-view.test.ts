@@ -39,7 +39,7 @@ import {
   registerShellHook,
   type ShellHookDeps,
 } from "./shell-hook.js";
-import { buildLegacyEditTool as buildEditTool } from "./test-support/legacy-edit.js";
+import { buildEditTool } from "../test/support/dsh-edit-tool.js";
 
 const roots: string[] = [];
 const TEST_SESSION = "grep-view-session";

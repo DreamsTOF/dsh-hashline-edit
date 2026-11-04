@@ -3,11 +3,15 @@ import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import { beforeAll, afterAll, vi } from "vitest";
 import { initHasher } from "../../src/hashline/hash-identity.js";
-import { Compile } from "typebox/compile";
-import register from "../../index";
-import { regEdit } from "../../src/edit";
 import { shutdownHashStore } from "../../src/hash-store";
 import { diagnosticsLogPath } from "../../src/diagnostics";
+import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
+import { buildReadTool } from "../../dsh/tools/read.js";
+import { createLocalFileIO } from "../../dsh/fs.js";
+import type { FileIO, SandboxController, ToolDependencies } from "../../dsh/contracts.js";
+import { createEditTool } from "../../src/edit-tool.js";
+import { executeUndoLastEdit } from "../../src/edit-undo.js";
+import { formatPageHeader } from "../../src/file-content/served-header.js";
 
 /** The shape `diagnostics.log` writes: one JSON object per line (see src/diagnostics.ts). */
 export type DiagnosticRecord = {
@@ -203,35 +207,174 @@ export async function makeTempDir(prefix: string): Promise<string> {
 export const TEST_SESSION_ID = "fixture-session";
 export const testSessionManager = { getSessionId: () => TEST_SESSION_ID };
 
+const fixtureIo: FileIO = createLocalFileIO();
+const fixtureSandbox: SandboxController = {
+  escalationModes: [],
+  schemaFields: () => ({
+    sandbox_permissions: { type: "string" },
+    justification: { type: "string" },
+  }),
+  resolve: async () => ({ kind: "unconfined" }),
+  mapError: (error) => error,
+};
+const fixtureDeps: ToolDependencies = { io: fixtureIo, sandbox: fixtureSandbox };
+
+/** Translate the historical pi-shaped fixture context into a dsh ToolRunContext. */
+function dshExec(
+  ctx: { cwd: string; sessionManager?: { getSessionId(): string } },
+  signal?: AbortSignal,
+): ToolRunContext {
+  const sessionKey = ctx.sessionManager?.getSessionId() ?? TEST_SESSION_ID;
+  const agent = {
+    id: sessionKey,
+    session: { header: { cwd: ctx.cwd } },
+    ctx: {
+      get: (name: string) => (name === "workingDirectory" ? { get: () => ctx.cwd } : undefined),
+    },
+  };
+  return {
+    callId: "fixture-call",
+    name: "fixture",
+    arguments: {},
+    signal: signal ?? new AbortController().signal,
+    agent,
+  } as unknown as ToolRunContext;
+}
+
+/** The historical read result envelope, rebuilt from the dsh read tool's canonical output. */
+function readEnvelope(
+  params: { file?: unknown; path?: unknown; mode?: unknown },
+  raw: {
+    text: string;
+    presentation?: {
+      path?: string;
+      offset?: number;
+      lines?: Array<{ number: number; text: string }>;
+      totalLines?: number;
+    };
+  },
+): { content: Array<{ type: "text"; text: string }>; details: Record<string, unknown> } {
+  const presentation = raw.presentation;
+  const rows = presentation?.lines ?? [];
+  const totalLines = presentation?.totalLines ?? rows.length;
+  const startLine = presentation?.offset ?? 1;
+  const file =
+    typeof params.file === "string"
+      ? params.file
+      : typeof params.path === "string"
+        ? params.path
+        : (presentation?.path ?? "");
+  const alreadyHasSectionHeader = raw.text.startsWith("[Lines ");
+  let text = raw.text;
+  if (!alreadyHasSectionHeader && rows.length > 0) {
+    const wholeFile = startLine === 1 && rows.length === totalLines;
+    const header = formatPageHeader({
+      file,
+      totalLines,
+      ...(wholeFile ? {} : { shownRange: { startLine, endLine: startLine + rows.length - 1 } }),
+      ...(params.mode === "verbatim" ? { verbatim: true } : {}),
+    });
+    text = `${header}\n${raw.text}`;
+  }
+  return {
+    content: [{ type: "text", text }],
+    details: {
+      ...presentation,
+      ...(rows.length > 0 && startLine + rows.length - 1 < totalLines
+        ? { nextOffset: startLine + rows.length }
+        : {}),
+    },
+  };
+}
+
+function buildFixtureReadTool(): { name: string; execute: (...args: any[]) => Promise<unknown> } {
+  const definition = buildReadTool(fixtureDeps);
+  return {
+    name: "read",
+    async execute(
+      _toolCallId: string,
+      params: any,
+      signal?: AbortSignal,
+      _onUpdate?: unknown,
+      ctx?: any,
+    ) {
+      const request = { ...params };
+      if (request.path === undefined && request.file !== undefined) request.path = request.file;
+      const raw = (await definition.execute(request, dshExec(ctx, signal))) as {
+        text: string;
+        presentation?: {
+          path?: string;
+          offset?: number;
+          lines?: Array<{ number: number; text: string }>;
+          totalLines?: number;
+        };
+      };
+      return readEnvelope(params, raw);
+    },
+  };
+}
+
+function buildFixtureEditTool(): {
+  name: string;
+  execute: (...args: any[]) => Promise<unknown>;
+  preview: (...args: any[]) => Promise<unknown>;
+} {
+  const tool = createEditTool();
+  return {
+    name: "edit",
+    async execute(
+      _toolCallId: string,
+      params: any,
+      signal?: AbortSignal,
+      _onUpdate?: unknown,
+      ctx?: any,
+    ) {
+      return tool.execute(params, signal, { cwd: ctx.cwd, sessionManager: ctx.sessionManager });
+    },
+    async preview(
+      request: unknown,
+      cwd: string,
+      ctx: { sessionManager?: { getSessionId(): string } },
+    ) {
+      return tool.preview(request, cwd, ctx);
+    },
+  };
+}
+
+function buildFixtureUndoTool(): { name: string; execute: (...args: any[]) => Promise<unknown> } {
+  return {
+    name: "undo_last_edit",
+    async execute(
+      _toolCallId: string,
+      params: any,
+      _signal?: AbortSignal,
+      _onUpdate?: unknown,
+      ctx?: any,
+    ) {
+      return executeUndoLastEdit(
+        params,
+        { cwd: ctx.cwd, sessionManager: ctx.sessionManager },
+        {
+          withFileMutationQueue: (_path, run) => run(),
+        },
+      );
+    },
+  };
+}
+
+/** Register the three hashline tools into a pi-shaped fake registry (test harness only). */
+export function register(pi: { registerTool(tool: any): void }): void {
+  pi.registerTool(buildFixtureReadTool());
+  pi.registerTool(buildFixtureEditTool());
+  pi.registerTool(buildFixtureUndoTool());
+}
+
 export function makeFakePiRegistry() {
   const tools = new Map<string, any>();
   const sessionStartHandlers: Array<(event: unknown, ctx: unknown) => unknown> = [];
   return {
     pi: {
       registerTool(tool: any) {
-        const originalExecute = tool.execute;
-        const validator = Compile(tool.parameters);
-        tool.execute = async function (
-          toolCallId: string,
-          params: unknown,
-          signal: AbortSignal | undefined,
-          onUpdate: unknown,
-          ctx: unknown,
-        ) {
-          const prepared = tool.prepareArguments ? tool.prepareArguments(params) : params;
-          if (!validator.Check(prepared)) {
-            const errors = [...validator.Errors(prepared)]
-              .map((e: any) => `  - ${e.message}`)
-              .join("\n");
-            const msg =
-              '[E_BAD_PAYLOAD] Schema validation failed for tool "' +
-              tool.name +
-              '" after prepareArguments. The prepareArguments return value does not match the registered schema.\n' +
-              errors;
-            throw new Error(msg);
-          }
-          return originalExecute.call(this, toolCallId, prepared, signal, onUpdate, ctx);
-        };
         tools.set(tool.name, tool);
       },
       registerCommand() {},
@@ -253,16 +396,7 @@ export function makeFakePiRegistry() {
 }
 
 export function makeFakeEditRegistry() {
-  const tools = new Map<string, any>();
-  const pi = {
-    registerTool(tool: any) {
-      tools.set(tool.name, tool);
-    },
-    on() {},
-  } as any;
-  regEdit(pi);
-  const tool = tools.get("edit");
-  if (!tool) throw new Error("Tool not registered: edit");
+  const tool = buildFixtureEditTool();
   return { tool };
 }
 

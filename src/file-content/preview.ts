@@ -4,7 +4,7 @@ import {
   DEFAULT_MAX_LINES,
   DEFAULT_MAX_BYTES,
   type TruncationResult,
-} from "@earendil-works/pi-coding-agent";
+} from "../host-utils.js";
 import { MAX_READ_WINDOWS, MAX_READ_WINDOWS_MESSAGE } from "../constants.js";
 import { DomainError } from "../domain-errors.js";
 import {
