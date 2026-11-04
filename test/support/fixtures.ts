@@ -12,6 +12,7 @@ import type { FileIO, SandboxController, ToolDependencies } from "../../dsh/cont
 import { createEditTool } from "../../src/edit-tool.js";
 import { executeUndoLastEdit } from "../../src/edit-undo.js";
 import { formatPageHeader } from "../../src/file-content/served-header.js";
+import type { SpanProvider } from "../../src/read-expansion/span-expansion.js";
 
 /** The shape `diagnostics.log` writes: one JSON object per line (see src/diagnostics.ts). */
 export type DiagnosticRecord = {
@@ -287,8 +288,11 @@ function readEnvelope(
   };
 }
 
-function buildFixtureReadTool(): { name: string; execute: (...args: any[]) => Promise<unknown> } {
-  const definition = buildReadTool(fixtureDeps);
+export function buildFixtureReadTool(spanProvider?: SpanProvider): {
+  name: string;
+  execute: (...args: any[]) => Promise<unknown>;
+} {
+  const definition = buildReadTool(fixtureDeps, spanProvider === undefined ? {} : { spanProvider });
   return {
     name: "read",
     async execute(

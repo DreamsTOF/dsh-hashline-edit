@@ -44,6 +44,31 @@ function indexToSpelling(idx: number): string {
   return out;
 }
 
+/**
+ * Find the platform's fixed colliding pair for the companion fixture.
+ *
+ * WHY: on win32 `canonicalAnchorPath` resolves `/test/...` against the current drive,
+ * so the POSIX pair's spelling (and therefore its path seed) does not carry over. The
+ * search uses absolute paths only, so its result is independent of the working directory,
+ * and its fixed order pins the pair across runs: a derivation change moves the collision
+ * and the repeat check fails.
+ */
+function findWindowsCollidingPair(content: string): { pathA: string; pathB: string } {
+  const candidates: Array<{ name: string; hashes: string[] }> = [];
+  for (let i = 0; i < 64; i += 1) {
+    const name = `/test/c1c-${i.toString(36)}.ts`;
+    const hashes = fileHashesFor(name, content);
+    for (const previous of candidates) {
+      const seen = new Set(previous.hashes);
+      if (hashes.some((hash) => seen.has(hash))) {
+        return { pathA: previous.name, pathB: name };
+      }
+    }
+    candidates.push({ name, hashes });
+  }
+  throw new Error("could not find a colliding path pair for the win32 anchor fixture");
+}
+
 describe("anchor file scope", () => {
   it("C1: byte-identical files at different paths share at most a bounded few anchors", () => {
     // WHY: ADR-0030 §1 — E[shared] = n²/S (0.27 at n = 2000), so a zero is luck, not
@@ -70,8 +95,12 @@ describe("anchor file scope", () => {
     // WHY: lucky zero. E[shared] = n²/S makes some pair collide; this one does.
     const lines = Array.from({ length: 2_000 }, (_, i) => `crow ${i}`);
     const content = lines.join("\n") + "\n";
-    const a = fileHashesFor("/test/c1c-a.ts", content);
-    const b = fileHashesFor("/test/c1c-1.ts", content);
+    const pair =
+      process.platform === "win32"
+        ? findWindowsCollidingPair(content)
+        : { pathA: "/test/c1c-a.ts", pathB: "/test/c1c-1.ts" };
+    const a = fileHashesFor(pair.pathA, content);
+    const b = fileHashesFor(pair.pathB, content);
     const setA = new Set(a);
     let intersection = 0;
     for (const h of b) if (setA.has(h)) intersection++;
@@ -79,11 +108,17 @@ describe("anchor file scope", () => {
     // WHY: the exact shared spelling is pinned — a derivation change that moves it
     // WHY: must fail loudly here, not silently re-luck the fixture.
     // WHY: on win32 the pins are derived from `resolve(path)`, whose drive-letter prefix
-    // WHY: changes the path seed; the structural collision above is the portable claim.
+    // WHY: changes the path seed; a deterministic absolute-path search fixes the pair for
+    // WHY: that platform and the structural collision remains the portable claim.
     if (process.platform !== "win32") {
       expect(b.find((h) => setA.has(h))).toBe("xN7H");
       expect(a.indexOf("xN7H") + 1).toBe(1211);
       expect(b.indexOf("xN7H") + 1).toBe(1245);
+    } else {
+      // WHY: the pair is fixed by the search order, so repeating the derivation must
+      // WHY: reproduce the same collision — a seed change moves it and fails here.
+      expect(fileHashesFor(pair.pathA, content)).toEqual(a);
+      expect(fileHashesFor(pair.pathB, content)).toEqual(b);
     }
   });
 

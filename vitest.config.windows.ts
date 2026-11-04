@@ -37,5 +37,23 @@ export default defineConfig({
       "test/arch/terminology-foreign-source.test.ts",
       "test/arch/terminology-synonyms.test.ts",
     ],
+    // WHY: coverage measures product code, not the test harness itself.
+    // WHY: the retired pi edit engine wrappers below are not reachable from dsh/index.ts
+    // WHY: or src/apply-patch/index.ts (the dsh bundle): they survive only as legacy test
+    // WHY: seams after the pi host and the old edit tool were removed, so their unexecuted
+    // WHY: error paths must not drag the product coverage gate down.
+    coverage: {
+      exclude: [
+        ...(configDefaults.coverage?.exclude ?? []),
+        "test/support/**",
+        "test/apply-patch/acceptance-helpers.ts",
+        "test/apply-patch/helpers.ts",
+        "src/edit-tool.ts",
+        "src/mutation-engine/engine.ts",
+        "src/mutation-engine/index.ts",
+        "src/store.ts",
+        "src/payload-contract.ts",
+      ],
+    },
   },
 });
