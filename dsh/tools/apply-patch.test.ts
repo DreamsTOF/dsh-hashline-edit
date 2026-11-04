@@ -83,7 +83,7 @@ function fakeUseCase(): ApplyPatchTool & { inputs: string[] } {
       return OK_RESULT;
     },
     async plan() {
-      return { ok: false, problems: [] };
+      return { ok: false, problems: [], served: [] };
     },
   };
 }
@@ -332,7 +332,7 @@ describe("apply_patch tool definition", () => {
         });
       },
       async plan() {
-        return { ok: false, problems: [] };
+        return { ok: false, problems: [], served: [] };
       },
     };
     const tool = buildApplyPatchTool(dependencies(), { create: () => refused });
