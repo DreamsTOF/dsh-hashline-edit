@@ -70,6 +70,9 @@
     // factory takes a span provider since the read-expansion lane, so no module imports the
     // type by name. The export stays part of the host-core contract, so the finding is exempted.
     "dsh/contracts.ts": ["types"],
+    // APPLY_PATCH_TOOL_NAME is the documented public name of the single mutation tool;
+    // the acceptance test pins it through a dynamic import that knip cannot follow.
+    "dsh/tools/apply-patch.ts": ["exports"],
   },
   "ignoreDependencies": [
     // knip DOES read .releaserc.json — its semantic-release plugin maps config.plugins
