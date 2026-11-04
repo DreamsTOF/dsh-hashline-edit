@@ -1,5 +1,5 @@
 /**
- * apply_patch v4 — renderer (stub).
+ * apply_patch v4 — renderer.
  *
  * One renderer owns both surfaces:
  *
@@ -17,9 +17,17 @@ import type {
   ApplyPatchSuccess,
   ApplyPatchToolResult,
   AppliedFileSummary,
+  PatchMetrics,
   PatchProblem,
   ServedFileBlock,
 } from "./types.js";
+
+const ZERO_METRICS: PatchMetrics = {
+  files: 0,
+  hunks: 0,
+  addedLines: 0,
+  removedLines: 0,
+};
 
 /**
  * Render one apply_patch outcome into the model-facing tool envelope.
@@ -27,8 +35,7 @@ import type {
  * @returns `{ content, details }` ready for the dsh tool registry.
  */
 export function renderApplyPatchResult(result: ApplyPatchResult): ApplyPatchToolResult {
-  void result;
-  throw new Error("apply_patch: renderApplyPatchResult is not implemented (A0 contract stub)");
+  return result.ok ? renderSuccess(result) : renderFailure(result);
 }
 
 /**
@@ -37,8 +44,20 @@ export function renderApplyPatchResult(result: ApplyPatchResult): ApplyPatchTool
  * @returns the model-facing envelope.
  */
 export function renderSuccess(success: ApplyPatchSuccess): ApplyPatchToolResult {
-  void success;
-  throw new Error("apply_patch: renderSuccess is not implemented (A0 contract stub)");
+  const summary = renderFileSummary(success.files);
+  const servedText = renderServedBlocks(success.served);
+  const text = servedText === "" ? summary : `${summary}\n\n${servedText}`;
+  return {
+    content: [{ type: "text", text }],
+    details: {
+      summary,
+      diff: success.diff,
+      files: success.files,
+      servedByPath: success.served,
+      warnings: success.warnings,
+      metrics: success.metrics,
+    },
+  };
 }
 
 /**
@@ -47,8 +66,30 @@ export function renderSuccess(success: ApplyPatchSuccess): ApplyPatchToolResult 
  * @returns the model-facing envelope (as an `isError` tool result at the host seam).
  */
 export function renderFailure(failure: ApplyPatchFailure): ApplyPatchToolResult {
-  void failure;
-  throw new Error("apply_patch: renderFailure is not implemented (A0 contract stub)");
+  const count = failure.problems.length;
+  const headline =
+    count === 0
+      ? failure.message
+      : `Error: nothing changed (${count} problem${count === 1 ? "" : "s"})`;
+  const problemLines = failure.problems.map((problem) => formatPatchProblem(problem));
+  const problemText = problemLines.join("\n");
+  const servedText = renderServedBlocks(failure.served);
+  const head = [headline, problemText].filter((section) => section !== "").join("\n");
+  const text = servedText === "" ? head : `${head}\n\n${servedText}`;
+  return {
+    content: [{ type: "text", text }],
+    details: {
+      summary:
+        count === 0
+          ? failure.message
+          : `Nothing changed (${count} problem${count === 1 ? "" : "s"})`,
+      diff: "",
+      files: [],
+      servedByPath: failure.served,
+      warnings: [],
+      metrics: ZERO_METRICS,
+    },
+  };
 }
 
 /**
@@ -58,8 +99,15 @@ export function renderFailure(failure: ApplyPatchFailure): ApplyPatchToolResult 
  * @returns the summary text.
  */
 export function renderFileSummary(files: readonly AppliedFileSummary[]): string {
-  void files;
-  throw new Error("apply_patch: renderFileSummary is not implemented (A0 contract stub)");
+  const count = files.length;
+  const header = `Updated ${count} file${count === 1 ? "" : "s"}:`;
+  const lines = files.map((file) => {
+    if (file.status === "R") {
+      return `R ${file.fromPath ?? ""} -> ${file.path}`;
+    }
+    return `${file.status} ${file.path}`;
+  });
+  return [header, ...lines].join("\n");
 }
 
 /**
@@ -68,8 +116,10 @@ export function renderFileSummary(files: readonly AppliedFileSummary[]): string 
  * @returns one `<path>\nHASH│content` section per block.
  */
 export function renderServedBlocks(blocks: readonly ServedFileBlock[]): string {
-  void blocks;
-  throw new Error("apply_patch: renderServedBlocks is not implemented (A0 contract stub)");
+  return blocks
+    .filter((block) => block.text !== "")
+    .map((block) => `${block.path}\n${block.text}`)
+    .join("\n\n");
 }
 
 /**
@@ -78,6 +128,6 @@ export function renderServedBlocks(blocks: readonly ServedFileBlock[]): string {
  * @returns the single-line rendering, without a trailing newline.
  */
 export function formatPatchProblem(problem: PatchProblem): string {
-  void problem;
-  throw new Error("apply_patch: formatPatchProblem is not implemented (A0 contract stub)");
+  const location = problem.path === undefined ? "" : `, ${problem.path}`;
+  return `- patch line ${problem.patchLine} ([${problem.code}]${location}): ${problem.message}`;
 }
