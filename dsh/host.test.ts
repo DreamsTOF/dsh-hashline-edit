@@ -2,7 +2,7 @@
  * Host-plugin acceptance test.
  *
  * Proves the Cordis wiring without booting a real harness: `apply()` listens
- * for `agent/created`, installs exactly `read` / `edit` / `undo_last_edit` on
+ * for `agent/created`, installs exactly `read` / `apply_patch` / `undo_last_edit` on
  * the fake agent's own scope, installs once per agent, and unwinds every
  * registration when the agent effect is disposed.
  */
@@ -119,14 +119,14 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(inject).toEqual(["tools", "systemPrompt"]);
   });
 
-  it("registers exactly read/edit/undo_last_edit on agent creation and disposes them", () => {
+  it("registers exactly read/apply_patch/undo_last_edit on agent creation and disposes them", () => {
     const root = createFakeRoot();
     apply(root.context);
 
     const fake = createFakeAgent();
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "edit", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
     expect(root.warnings).toEqual([]);
 
     fake.dispose();
@@ -143,7 +143,7 @@ describe("dsh-hashline-edit host plugin", () => {
     root.fire(fake.agent);
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "edit", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
@@ -154,7 +154,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent("agent-direct");
 
     installAgentTools(root.context, fake.agent);
-    expect(fake.toolNames()).toEqual(["read", "edit", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);

@@ -3,7 +3,7 @@
  *
  * Mirrors the built-in `@deepseek-ai/dsh-tool-fs` controller (same
  * vocabulary, same fail-closed approval sequence, shared
- * `@deepseek-ai/dsh-sandbox` pieces) so `edit`/`undo_last_edit` ask for wider
+ * `@deepseek-ai/dsh-sandbox` pieces) so `apply_patch`/`undo_last_edit` ask for wider
  * access exactly like the built-in `write`/`edit`. The differences are
  * deliberate M1 facts:
  *
@@ -55,7 +55,7 @@ function getService<T>(ctx: Context, name: string): T | undefined {
 }
 
 /**
- * The filesystem escalation controller shared by `edit` and `undo_last_edit`
+ * The filesystem escalation controller shared by `apply_patch` and `undo_last_edit`
  * for one agent install.
  */
 export class FsSandboxController implements SandboxController {

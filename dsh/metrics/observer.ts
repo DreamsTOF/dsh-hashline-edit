@@ -2,7 +2,7 @@
  * Global tool-call telemetry for the dsh host layer.
  *
  * Before this observer the adapter measured only its own surface: `read`,
- * `edit` and `undo_last_edit` from the tool boundaries, plus `shell_view` from
+ * `apply_patch` and `undo_last_edit` from the tool boundaries, plus `shell_view` from
  * the shell hook when it rewrites a result. Every other call the host
  * dispatched — the built-in `write` that sits next to this plugin's shadowed
  * tools, `pwsh`, `grep`, … — left no event at all, so no baseline could say
@@ -27,7 +27,7 @@ import { contentChars, pathOf, resultCodeOf, type ToolMetrics } from "./instrume
  * rows, changed lines, drift warnings). Recording them here as well would double
  * every count the summarizer reports.
  */
-const SELF_MEASURED: readonly string[] = ["read", "edit", "undo_last_edit"];
+const SELF_MEASURED: readonly string[] = ["read", "apply_patch", "undo_last_edit"];
 
 /**
  * Install the global observer for one agent.

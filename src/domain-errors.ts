@@ -61,12 +61,17 @@ export type DomainErrorCode =
  * reads the tool list, so `undo_last_edit` names the call it must repair and a short form would
  * name nothing. A tool belongs here only after a live path is measured, never by assumption.
  */
-export type PayloadSubject = "read" | "edit" | "undo_last_edit";
+export type PayloadSubject = "read" | "edit" | "apply_patch" | "undo_last_edit";
 
 // WHY: this is the runtime companion of the `PayloadSubject` union, like `isDomainErrorCode`.
 // WHY: Only a member may name a tool.
 // WHY: A non-member renders the neutral wording instead.
-const PAYLOAD_SUBJECTS: readonly PayloadSubject[] = ["read", "edit", "undo_last_edit"];
+const PAYLOAD_SUBJECTS: readonly PayloadSubject[] = [
+  "read",
+  "edit",
+  "apply_patch",
+  "undo_last_edit",
+];
 
 export function isPayloadSubject(value: unknown): value is PayloadSubject {
   return typeof value === "string" && (PAYLOAD_SUBJECTS as readonly string[]).includes(value);

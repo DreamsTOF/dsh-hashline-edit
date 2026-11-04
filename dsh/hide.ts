@@ -1,0 +1,339 @@
+/**
+ * Hide the native edit-class tools so every precise text change goes through
+ * `apply_patch` — the one mutation entry point of the v4 surface.
+ *
+ * DSH 0.2.2-alpha.3 owns tool declarations in the tool registry, not in the
+ * `system-prompt/assemble` waterfall: the waterfall receives sections, contexts
+ * and variables only. The authoritative schema filter is therefore the
+ * per-agent registry restriction (`tools.restrict({ deny })`), which removes a
+ * global tool from both the native schema list and the PTC `tools:sdk` section
+ * because both are rendered from `tools.definitions(scope, toolSet)`.
+ *
+ * Three seams still back that up, because a restriction only governs the
+ * registry view and a stale session or a hand-rolled section could carry a
+ * residual binding:
+ *
+ * 1. `tools.restrict({ deny })` drops the hidden schemas for this agent;
+ * 2. `system-prompt/assemble` empties the `tool:edit` guidance section (its
+ *    text is prose, never a tool mention) and deletes the hidden tools' member
+ *    blocks from any rendered PTC `tools:sdk` section;
+ * 3. `tools.guard` is the monotonic execution backstop for a stale schema or
+ *    any residual binding.
+ *
+ * `write` stays visible on purpose: whole-file replacement has no operation in
+ * `apply_patch` (`*** Add File:` refuses to overwrite), so hiding it would leave
+ * a rewrite with nowhere to go. Callers that want it gone can list it in
+ * `hiddenToolNames`.
+ *
+ * The layer is installed only when `apply_patch` actually registered: hiding
+ * the native editors while owning no replacement would leave the profile with
+ * no way to change a file.
+ *
+ * @module dsh-hashline-edit/hide
+ */
+
+/** Native edit-class tools this plugin replaces: precise in-place text edits. */
+const NATIVE_WRITE_TOOLS: readonly string[] = ["edit", "str_replace_editor"];
+
+/** Guidance sections owned by the hidden tools. */
+const GUIDANCE_SECTIONS: ReadonlySet<string> = new Set(["tool:edit"]);
+
+/** A boolean config value, or a live getter (used when a host exposes volatile config). */
+type BooleanSource = boolean | (() => boolean);
+
+/** The hide-layer configuration after the plugin-level defaults are applied. */
+export interface NativeHideConfig {
+  /** The registered replacement tool name, protected from `hiddenToolNames`. */
+  readonly toolName: string;
+  /** Hide `edit`/`str_replace_editor`; defaults to true. */
+  readonly hideNativeWriteTools?: BooleanSource;
+  /** Extra global tool names to hide alongside the native set. */
+  readonly hiddenToolNames?: readonly string[];
+  /** The Agent scope key used for the agent-view probe; absent keeps the global probe. */
+  readonly scope?: unknown;
+}
+
+/** Read a boolean source with a fallback (mirrors a `.volatile()` config field). */
+function readBooleanSource(value: BooleanSource | undefined, fallback: boolean): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "function") {
+    try {
+      return Boolean(value());
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+/** True when the hide layer has anything to do for this config. */
+function hideLayerEnabled(config: NativeHideConfig): boolean {
+  return (
+    readBooleanSource(config.hideNativeWriteTools, true) ||
+    sanitizeHiddenToolNames(config).length > 0
+  );
+}
+
+/** Keep only meaningful extra hidden names, deduplicated, never the plugin's own tool. */
+function sanitizeHiddenToolNames(config: NativeHideConfig): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const name of config.hiddenToolNames ?? []) {
+    if (typeof name !== "string" || name.trim() === "") continue;
+    if (name === config.toolName || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+/**
+ * The hidden tool names for one config snapshot: the native write set when
+ * hiding is on, always plus the configured extras (deduplicated, first
+ * occurrence wins). The name this plugin actually registered is removed.
+ */
+function hiddenNames(config: NativeHideConfig): string[] {
+  const names = readBooleanSource(config.hideNativeWriteTools, true) ? [...NATIVE_WRITE_TOOLS] : [];
+  const seen = new Set(names);
+  for (const name of sanitizeHiddenToolNames(config)) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      names.push(name);
+    }
+  }
+  return names.filter((name) => name !== config.toolName);
+}
+
+/**
+ * Model-facing denial naming the replacement path for a residual call. It is a
+ * tool error, not a prompt rewrite: the caller must be able to read why the
+ * name it bound no longer resolves.
+ */
+function nativeWriteDenial(toolName: string, name: string): string {
+  return (
+    `\`${name}\` is disabled in this profile: precise and batch text changes go through \`${toolName}\` operations. ` +
+    "Collect every planned file change into one call. Reading stays with `read`, `glob`, and `grep`; " +
+    "whole-file replacement stays with `write`."
+  );
+}
+
+/** Minimal prompt-assembly shape this module transforms. */
+interface AssemblyLike {
+  /** Pre-0.2.2 assemblies carried tool declarations through the waterfall; 0.2.2 does not. */
+  tools?: { name: string }[];
+  sections?: { name?: string; text?: string }[];
+}
+
+/**
+ * One assembly's transform: filter a legacy tool list when present, retire the
+ * `tool:edit` guidance text, strip SDK member blocks. Mutates nothing it does
+ * not replace.
+ * @param assembly - the assembled prompt.
+ * @param hidden - the tool names to remove.
+ */
+function transformAssembly(assembly: AssemblyLike, hidden: ReadonlySet<string>): void {
+  if (hidden.size === 0) return;
+  if (Array.isArray(assembly.tools)) {
+    assembly.tools = assembly.tools.filter((tool) => !hidden.has(tool.name));
+  }
+  if (Array.isArray(assembly.sections)) {
+    assembly.sections = assembly.sections.map((section) => {
+      if (GUIDANCE_SECTIONS.has(String(section.name))) return { ...section, text: "" };
+      if (section?.name === "tools:sdk" && typeof section.text === "string") {
+        return { ...section, text: stripSdkMembers(section.text, hidden) };
+      }
+      return section;
+    });
+  }
+}
+
+/** Net `{` minus `}` on one line. */
+function braceDelta(line: string): number {
+  let depth = 0;
+  for (const character of line) {
+    if (character === "{") depth += 1;
+    else if (character === "}") depth -= 1;
+  }
+  return depth;
+}
+
+/**
+ * Delete the hidden tools' member blocks from one rendered `tools:sdk` text.
+ *
+ * Structural, renderer-specific parsing — never a mention match:
+ * - TypeScript: a member starts at `  name: type` (2-space indent) inside
+ *   `ToolArgsMap`/`ToolOutputMap`, may open braces on the same line, and ends
+ *   at the first line that closes every opened brace and ends with `;`. Its
+ *   optional single-line JSDoc comment directly above goes with it.
+ * - Python: a `Tools` protocol member starts at an indented `async def` line
+ *   and spans until the next line at that member indent or shallower.
+ * @param text - the rendered SDK section text.
+ * @param hidden - the tool names to remove.
+ * @returns the text with every hidden member block removed.
+ */
+export function stripSdkMembers(text: string, hidden: ReadonlySet<string>): string {
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index] ?? "";
+
+    // WHY: the TS renderer starts every member at exactly 2 spaces with `name: `.
+    const tsMember = /^ {2}([A-Za-z_$][\w$]*|"[^"]+"):(?:\s|$)/u.exec(line);
+    if (tsMember !== null && isHiddenKey(tsMember[1], hidden)) {
+      // WHY: the renderer emits an optional single-line doc directly above the member.
+      if (kept.length > 0 && /^ {2}\/\*\*.*\*\/$/u.test(kept[kept.length - 1] ?? "")) kept.pop();
+      index = skipTsMember(lines, index);
+      continue;
+    }
+
+    // WHY: the Python renderer starts protocol members at 4-space `async def name(`.
+    const pyMember = /^ {4}async def ([A-Za-z_]\w*)\(/u.exec(line);
+    if (pyMember !== null && hidden.has(pyMember[1] ?? "")) {
+      index = skipPythonMember(lines, index);
+      continue;
+    }
+
+    kept.push(line);
+    index += 1;
+  }
+  return kept.join("\n");
+}
+
+/** Unquote a rendered TS key back to the tool name it encodes. */
+function isHiddenKey(renderedKey: string | undefined, hidden: ReadonlySet<string>): boolean {
+  if (renderedKey === undefined) return false;
+  const key = renderedKey.startsWith('"') ? renderedKey.slice(1, -1) : renderedKey;
+  return hidden.has(key);
+}
+
+/**
+ * Consume one TypeScript member block starting at `start` (the `  name:` line)
+ * through the line that returns its brace depth to zero ending in `;`.
+ * @returns the index of the first line AFTER the block.
+ */
+function skipTsMember(lines: readonly string[], start: number): number {
+  let depth = 0;
+  let index = start;
+  do {
+    depth += braceDelta(lines[index] ?? "");
+    const closed = depth <= 0;
+    const terminated = /;\s*$/u.test(lines[index] ?? "");
+    index += 1;
+    if (closed && terminated) break;
+  } while (index < lines.length);
+  return index;
+}
+
+/**
+ * Consume one Python protocol member starting at `start` (the `    async def`
+ * line) through its docstring/`...` body — every deeper-indented line.
+ * @returns the index of the first line AFTER the block.
+ */
+function skipPythonMember(lines: readonly string[], start: number): number {
+  let index = start + 1;
+  while (index < lines.length && /^ {8,}\S/u.test(lines[index] ?? "")) index += 1;
+  return index;
+}
+
+/** Structural slice of the agent-scoped context this layer touches. */
+interface AgentHideContext {
+  tools?: {
+    restrict?(filter: { deny: readonly string[] }): () => void;
+    guard?(guard: (execution: { name: string }) => string | undefined): () => void;
+  };
+  on?(
+    event: string,
+    handler: (
+      assembly: AssemblyLike,
+      context: unknown,
+      next: () => Promise<AssemblyLike>,
+    ) => Promise<AssemblyLike>,
+  ): () => void;
+}
+
+interface LoggerLike {
+  warn?(message: string): void;
+}
+
+function warn(rootCtx: { logger?: LoggerLike }, message: string): void {
+  try {
+    rootCtx.logger?.warn?.(`dsh-hashline-edit: ${message}`);
+  } catch {
+    // WHY: diagnostics must never fail the install they describe.
+  }
+}
+
+/** Whether the agent view (or the global view) currently exposes a name to deny. */
+function toolExists(rootCtx: unknown, agentCtx: unknown, name: string, scope: unknown): boolean {
+  const visible = (context: unknown): boolean => {
+    try {
+      const tools = (context as { tools?: { get?(toolName: string, scope?: unknown): unknown } })
+        .tools;
+      if (typeof tools?.get !== "function") return false;
+      return (scope === undefined ? tools.get(name) : tools.get(name, scope)) !== undefined;
+    } catch {
+      return false;
+    }
+  };
+  return visible(agentCtx) || visible(rootCtx);
+}
+
+/**
+ * Install the hide layer for one agent. Only call this after `apply_patch`
+ * registered successfully.
+ *
+ * @param rootCtx - the plugin/root scope, used for the global-name probe and warnings.
+ * @param agentCtx - the agent scope whose tool view is restricted.
+ * @param config - the resolved hide configuration.
+ * @returns the exact disposer; disposing lifts the restriction and every listener.
+ */
+export function registerNativeToolHiding(
+  rootCtx: Parameters<typeof warn>[0],
+  agentCtx: unknown,
+  config: NativeHideConfig,
+): () => void {
+  if (!hideLayerEnabled(config)) return () => {};
+  const agent = agentCtx as AgentHideContext;
+  const configured = hiddenNames(config);
+  const hidden = new Set(configured);
+  // WHY: 0.2.2's restrict() refuses unknown names, so name only what the
+  // WHY: registry actually advertises; the assembly transform and guard use the
+  // WHY: full configured set and stay correct on a legacy/minimal fake.
+  const restrictable = new Set(
+    configured.filter((name) => toolExists(rootCtx, agentCtx, name, config.scope)),
+  );
+  const disposers: Array<() => void> = [];
+
+  if (restrictable.size > 0) {
+    try {
+      const dispose = agent.tools?.restrict?.({ deny: [...restrictable] });
+      if (dispose !== undefined) disposers.push(dispose);
+    } catch (error) {
+      // WHY: the guard and the guidance blanking still hold the contract finite;
+      // WHY: a registry that cannot compile the deny filter must not kill the tools.
+      warn(
+        rootCtx,
+        `could not restrict native tools (${restrictable.size}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  const disposeAssemble = agent.on?.("system-prompt/assemble", async (assembly, _context, next) => {
+    const result = await next();
+    transformAssembly(result, hidden);
+    return result;
+  });
+  if (disposeAssemble !== undefined) disposers.push(disposeAssemble);
+
+  const disposeGuard = agent.tools?.guard?.((execution) =>
+    hidden.has(execution.name) ? nativeWriteDenial(config.toolName, execution.name) : undefined,
+  );
+  if (disposeGuard !== undefined) disposers.push(disposeGuard);
+
+  return () => {
+    for (const dispose of disposers.reverse()) dispose();
+  };
+}

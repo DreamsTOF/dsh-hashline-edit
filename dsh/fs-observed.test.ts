@@ -44,7 +44,7 @@ import { withTempDir, withTempFile } from "../test/support/fixtures.js";
 import type { FsObservationChannel, SandboxController, ToolDependencies } from "./contracts.js";
 import { createCtxFsBridge, createLocalFileIO } from "./fs.js";
 import { createShellHooks, defaultShellHookDeps } from "./shell-hook.js";
-import { buildEditTool } from "./tools/edit.js";
+import { buildLegacyEditTool as buildEditTool } from "./test-support/legacy-edit.js";
 import { buildReadTool } from "./tools/read.js";
 import { buildUndoTool } from "./tools/undo.js";
 import { createWriteHooks, defaultWriteHookDeps } from "./write-hook.js";

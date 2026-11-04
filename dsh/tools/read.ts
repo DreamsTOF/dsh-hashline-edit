@@ -1,7 +1,7 @@
 /**
  * The dsh `read` tool: hash-anchored reads (`HASH│content` rows) that shadow
  * the built-in `read` on the agent's own scope layer. In the default `served`
- * mode every shown row is recorded as served, so a later `edit` can verify the
+ * mode every shown row is recorded as served, so a later `apply_patch` identity hunk can verify the
  * model was actually shown the lines it targets; `verbatim` mode is a plain
  * reference read that grants no anchor and leaves served state untouched.
  *
@@ -109,7 +109,7 @@ const READ_TOOL_NAME = "read";
 
 const READ_DESCRIPTION =
   "Read a file as hash-anchored rows (`HASH│content`). In the default `served` mode the 4-character " +
-  "anchor before each line is the line identity an `edit` call must use, and every row shown is " +
+  "anchor before each line is the line identity an `apply_patch` identity hunk must use, and every row shown is " +
   "recorded as served for this session. `verbatim` mode returns the same page as plain text with " +
   "no anchors, so nothing is served. Supports a single offset/limit page, several line windows " +
   "(offset/limit or around_anchor ± radius). UTF-8 only: a file whose bytes are not valid UTF-8 " +
@@ -519,7 +519,7 @@ async function recordServed(
 export interface ServedFileLine {
   /** 1-based line number the anchor addresses. */
   readonly line: number;
-  /** The line's 4-character anchor, usable by `edit`. */
+  /** The line's 4-character anchor, usable by `apply_patch`. */
   readonly hash: string;
   /** The line's decoded text, without the anchor prefix. */
   readonly text: string;
@@ -579,7 +579,7 @@ function lineWindows(lineNumbers: readonly number[]): Array<{ offset: number; li
  *
  * WHY a separate seam: the shell view must turn already-aligned disk lines into
  * editable anchors without re-implementing the read pipeline, and those anchors
- * must be leased to the session the following `edit` uses.
+ * must be leased to the session the following `apply_patch` hunk uses.
  */
 export async function serveFileLines(
   deps: ToolDependencies,

@@ -1,8 +1,12 @@
 /**
- * dsh `edit` — the hashline range edit, registered as a native dsh tool.
+ * TEST-ONLY legacy edit harness — NOT a registered dsh tool.
  *
- * This module is host wiring only: `createEditTool()` owns admission, anchor resolution and the
- * mutation pipeline (the pi registration in `src/edit.ts` is the other adapter over the same seam).
+ * The v4 surface retires `edit` from the product; several host tests still need
+ * to produce genuine edit history (observations, undo, metrics, shell/grep views)
+ * through the same core seams the retired adapter exercised. This module is the
+ * old dsh adapter kept only for those tests. It is not exported from
+ * `dsh/index.ts` and is never bundled into the plugin.
+ *
  * The dsh-specific work is:
  *
  * - the wire payload is the upstream item (`text` / `text_ref` / `at`), admitted through
@@ -39,12 +43,12 @@ import {
   publishPluginWrites,
   resolveToolContext,
   upstreamContext,
-} from "./context.js";
-import { toDshToolError } from "./errors.js";
-import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
+} from "../tools/context.js";
+import { toDshToolError } from "../tools/errors.js";
+import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "../tools/output.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `edit`. */
-export const EDIT_TOOL_NAME = "edit";
+const EDIT_TOOL_NAME = "edit";
 
 /**
  * The dsh parameter schema.
@@ -201,7 +205,7 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
  * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
  * @returns a registry-ready dsh tool definition named `edit`.
  */
-export function buildEditTool(deps: ToolDependencies): ToolDefinition {
+export function buildLegacyEditTool(deps: ToolDependencies): ToolDefinition {
   const tool = createEditTool();
   const sandboxFields = deps.sandbox.escalationModes.length > 0 ? deps.sandbox.schemaFields() : {};
 

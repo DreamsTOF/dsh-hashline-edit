@@ -3,7 +3,7 @@
  * seam, plus the M5 read-only `CoreReadIo` bridges (local and `ctx.fs`).
  *
  * Read calls take the `ctx.fs` provider when one is mounted and fall back to
- * local `node:fs`; mutation seams (`writeAtomic`, edit/undo) stay local-only
+ * local `node:fs`; mutation seams (`writeAtomic`, apply_patch/undo) stay local-only
  * until the M6 target-keyed state and versioned-write work.
  *
  * The `ctx.fs` bridge also carries the host observation channel
