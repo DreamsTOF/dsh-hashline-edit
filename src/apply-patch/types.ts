@@ -333,7 +333,12 @@ export type ParsePatchResult =
 /** The planner seam's total result. */
 export type PlanPatchResult =
   | { readonly ok: true; readonly plan: PatchPlan }
-  | { readonly ok: false; readonly problems: readonly PatchProblem[] };
+  | {
+      readonly ok: false;
+      readonly problems: readonly PatchProblem[];
+      /** Current rows for every problem file, so the rejection needs no read to retry. */
+      readonly served: readonly ServedFileBlock[];
+    };
 
 /** The model-facing tool envelope returned by the renderer / tool use case. */
 export interface ApplyPatchToolResult {
