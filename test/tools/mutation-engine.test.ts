@@ -1,12 +1,7 @@
 import { describe, expect, it, beforeAll } from "vitest";
 import { join } from "path";
 import { readFile } from "node:fs/promises";
-import {
-  execute,
-  preview,
-  isMutationSuccess,
-  isMutationFailure,
-} from "../../src/mutation-engine/index.js";
+import { execute, preview, isMutationSuccess, isMutationFailure } from "../support/engine-index.js";
 import { withTempFile, setupIntegrationTest, TEST_SESSION_ID } from "../support/fixtures.js";
 import { normReq, assertReq, type NormalizedEditRequest } from "../support/payload-contract.js";
 import { genDiff } from "../../src/edit-diff.js";

@@ -1,5 +1,5 @@
 import { lstat, mkdir, realpath, rename, rm, rmdir } from "node:fs/promises";
-import { dirname, isAbsolute, parse, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { DomainError } from "./domain-errors.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { resolveTarget } from "./fs-write.js";
@@ -40,24 +40,43 @@ export async function pathKind(path: string): Promise<PathKind> {
  * junction ancestor therefore fails before mkdir can create anything outside the workspace.
  */
 export async function isPathWithinWorkspace(root: string, path: string): Promise<boolean> {
+  const absolutePath = resolve(path);
+  const { root: fsRoot } = parse(absolutePath);
+  let cursor = fsRoot;
+  for (const part of absolutePath
+    .slice(fsRoot.length)
+    .split(sep)
+    .filter((value) => value.length > 0)) {
+    cursor = join(cursor, part);
+    try {
+      const info = await lstat(cursor);
+      if (info.isSymbolicLink()) return false;
+      // WHY: Windows junctions are reparse points that some Node builds do not classify as
+      // WHY: symlinks; a realpath that differs from the lexical path proves a link component.
+      if ((await realpath(cursor)) !== cursor) return false;
+    } catch (error: unknown) {
+      if (errCode(error) === "ENOENT") break;
+      throw error;
+    }
+  }
   const rootReal = await realpath(resolve(root));
-  let cursor = resolve(path);
+  let ancestor = absolutePath;
   for (;;) {
     try {
-      const real = await realpath(cursor);
+      const real = await realpath(ancestor);
       const rel = relative(rootReal, real);
       return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
     } catch (error: unknown) {
       if (errCode(error) !== "ENOENT") throw error;
-      const parent = dirname(cursor);
-      if (parent === cursor) return false;
-      cursor = parent;
+      const parent = dirname(ancestor);
+      if (parent === ancestor) return false;
+      ancestor = parent;
     }
   }
 }
 
 /** Throw the E_PATCH_SYNTAX boundary refusal for one escaping lifecycle path. */
-async function assertPathWithinWorkspace(root: string, path: string): Promise<void> {
+export async function assertPathWithinWorkspace(root: string, path: string): Promise<void> {
   if (!(await isPathWithinWorkspace(root, path))) {
     throw new DomainError("E_PATCH_SYNTAX", {
       message: `path escapes the workspace through a symlink or junction: ${path}`,

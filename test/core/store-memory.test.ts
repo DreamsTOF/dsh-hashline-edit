@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeAll } from "vitest";
-import { MemorySnapshotStore, SQLiteSnapshotStore } from "../../src/store";
+import { MemorySnapshotStore, SQLiteSnapshotStore } from "../support/store-memory.js";
 import { initHasher, contentChecksum } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
 import { mkdtemp, rm } from "fs/promises";

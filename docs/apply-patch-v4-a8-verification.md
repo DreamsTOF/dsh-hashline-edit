@@ -52,7 +52,7 @@ pnpm exec vitest run --config vitest.config.windows.ts test/apply-patch dsh/tool
 | 6 | 事务：失败零变化、undo 全成员、移动无半状态 | **PASS** | A5 transaction 4/4（递归逐字节快照）；A3 lifecycle-transaction 6/6；adversarial 混合批 + Cut undo 均 PASS |
 | 7 | 回吐：成功含新锚点，二次调用无需 read | **PASS** | A5 serve-chain 1/1；adversarial「continues editing a file created by apply_patch…」PASS |
 | 8 | 版本控制：engines.dsh 与 peer 区间 | **PASS** | package.json version 0.2.0；engines.dsh `>=0.2.2-alpha.3 <0.2.3-0`；dsh devDeps 0.2.2-alpha.3；cordis 4.0.6-alpha.2；release-contract 5/5 |
-| 9 | 删除完成：edit 不再注册、无 prompt/悬挂测试 | **PASS（带已批准例外）** | 工具表 A4 测试：read/apply_patch/undo_last_edit + write，edit/str_replace_editor 隐藏；`prompts/edit.md` 等 3 个 edit prompt 不存在；`dsh/tools/edit.ts` 不存在；`src`/生产 `dsh` 无 `buildEditTool|EDIT_TOOL_NAME`。注：`test/support/dsh-edit-tool.ts` 作为 test-only seam 保留，被旧 hook/undo 测试使用，不注册到生产。A9 修复后 src/edit-tool.ts 与 src/payload-contract.ts 已删除，release-contract 新增 src 旧 payload/wire 扫描。 |
+| 9 | 删除完成：edit 不再注册、无 prompt/悬挂测试 | **PASS（带已批准例外）** | 工具表 A4 测试：read/apply_patch/undo_last_edit + write，edit/str_replace_editor 隐藏；`prompts/edit.md` 等 3 个 edit prompt 不存在；`dsh/tools/edit.ts` 不存在；`src`/生产 `dsh` 无 `buildEditTool|EDIT_TOOL_NAME`。注：`test/support/dsh-edit-tool.ts` 作为 test-only seam 保留，被旧 hook/undo 测试使用，不注册到生产。A9 修复后 src/edit-tool.ts 与 src/payload-contract.ts 已删除，release-contract 新增 src 旧 payload/wire 扫描；round3 迁移 src/mutation-engine/engine.ts、index.ts、src/store.ts 至 test/support 并移除对应 coverage exclude。 |
 | 10 | 文档：README/GLOSSARY/prompt 与文档一致 | **PASS** | release-contract 5/5；README/GLOSSARY 含 apply_patch；`prompts/apply-patch.md` 存在；A5 矩阵文档存在 |
 
 ## 4. 对抗性验证（补充阶段）

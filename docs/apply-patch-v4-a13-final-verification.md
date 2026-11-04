@@ -42,7 +42,7 @@ pnpm run build
 | 6 | 事务：失败零变化、undo 全成员、移动无半状态 | **PASS** | A5 transaction 4/4（递归逐字节快照）；A3 lifecycle-transaction 6/6；adversarial mixed batch+Cut undo PASS |
 | 7 | 回吐：成功含新锚点，二次调用无需 read | **PASS** | A5 serve-chain 1/1；adversarial new-file continue PASS |
 | 8 | 版本控制：engines.dsh/peer 区间 | **PASS** | package.json 0.2.0；engines.dsh `>=0.2.2-alpha.3 <0.2.3-0`；dsh devDeps 0.2.2-alpha.3；cordis 4.0.6-alpha.2；release-contract 5/5 |
-| 9 | 删除完成：edit 不注册、无 prompt/悬挂测试 | **PASS（带已批准例外）** | A4 apply-patch-surface 15/15：read/apply_patch/undo_last_edit + write，edit/str_replace_editor 隐藏；`dsh/tools/edit.ts` 与 3 个 edit prompt 不存在；`src` 无 `buildEditTool/EDIT_TOOL_NAME`。注：`test/support/dsh-edit-tool.ts` 仅为 test-only seam，未注册进生产；A9 修复后 src/edit-tool.ts 与 src/payload-contract.ts 已删除，release-contract 新增 src 旧 payload/wire 扫描。 |
+| 9 | 删除完成：edit 不注册、无 prompt/悬挂测试 | **PASS（带已批准例外）** | A4 apply-patch-surface 15/15：read/apply_patch/undo_last_edit + write，edit/str_replace_editor 隐藏；`dsh/tools/edit.ts` 与 3 个 edit prompt 不存在；`src` 无 `buildEditTool/EDIT_TOOL_NAME`。注：`test/support/dsh-edit-tool.ts` 仅为 test-only seam，未注册进生产；A9 修复后 src/edit-tool.ts 与 src/payload-contract.ts 已删除，release-contract 新增 src 旧 payload/wire 扫描；round3 迁移 src/mutation-engine/engine.ts、index.ts、src/store.ts 至 test/support 并移除对应 coverage exclude。 |
 | 10 | 文档：README/GLOSSARY/prompt 与文档一致 | **PASS** | A5 release-contract 5/5；README/GLOSSARY 含 apply_patch；`prompts/apply-patch.md` 与 `docs/apply-patch-v4-acceptance-matrix.md` 存在 |
 
 A5 矩阵单独执行：**8 files passed / 40 tests passed**（命令见 A8 报告同名脚本，当前最终 HEAD）。全部 apply_patch 专项（A1+A2+A3+A4+A5+A10）：**15 files / 156 tests passed**，exit 0。

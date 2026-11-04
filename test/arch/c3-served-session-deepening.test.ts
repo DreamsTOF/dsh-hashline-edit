@@ -75,7 +75,7 @@ describe("C3 — Deepen ServedSession: facade deleted, handle is sole seam", () 
   });
 
   it("Memory adapter still justifies the seam (store can be injected)", async () => {
-    const { MemorySnapshotStore } = await import("../../src/store.js");
+    const { MemorySnapshotStore } = await import("../support/store-memory.js");
     const { DatabaseSync } = await import("node:sqlite");
     // MemorySnapshotStore is the test adapter; handle injection is verified by existing integration tests
     const mem = new MemorySnapshotStore();
