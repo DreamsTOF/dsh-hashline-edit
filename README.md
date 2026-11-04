@@ -191,6 +191,7 @@ Every refusal carries a bracketed code; `src/domain-errors.ts` is the source of 
 | `[E_MALFORMED_ANCHOR]` | The anchor token cannot be parsed. |
 | `[E_NOOP_LOOP]` | Repeated identical no-op edits; refused with the current range served. |
 | `[E_NOT_FOUND]` | The target file does not exist or is unreachable. |
+| `[E_PATCH_SYNTAX]` | The apply_patch text is not valid syntax; nothing is written. |
 | `[E_STALE_ANCHOR]` | A boundary anchor no longer resolves against the file. |
 | `[E_STALE_RANGE]` | The served range changed between serve and edit. |
 | `[E_SUSPICIOUS_TEXT]` | The replacement reproduces served anchor text (a copied `HASH│` echo). |
@@ -198,6 +199,7 @@ Every refusal carries a bracketed code; `src/domain-errors.ts` is the source of 
 | `[E_UNDO_REVERT_FAILED]` | A correlated revert failed mid-way; a repair run finishes it. |
 | `[E_UNDO_STALE]` | The undo record is stale relative to the file. |
 | `[E_UNDO_UNAVAILABLE]` | There is no undo history for the path. |
+| `[E_UNIQUE_MATCH]` | A fragment hunk matched zero or multiple places; candidates are served back. |
 | `[E_UNKNOWN]` | An unclassified failure; the message carries the cause. |
 | `[E_UNKNOWN_ANCHOR]` | The anchor was never served in this session. |
 | `[E_UNSUPPORTED_FILE]` | Binary, image or directory targets are not editable text; a non-UTF-8 file is refused with its path and an instruction to ask the user how to handle it. |
