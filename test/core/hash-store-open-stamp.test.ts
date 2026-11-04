@@ -101,7 +101,8 @@ async function withStoreDir(run: (dir: string) => Promise<void>): Promise<void> 
  */
 async function aliasStoreDir(dir: string): Promise<string> {
   const alias = join(dir, "alias");
-  await symlink(dir, alias);
+  // WHY: win32 creates directory junctions without SeCreateSymbolicLinkPrivilege.
+  await symlink(dir, alias, process.platform === "win32" ? "junction" : "dir");
   return alias;
 }
 
