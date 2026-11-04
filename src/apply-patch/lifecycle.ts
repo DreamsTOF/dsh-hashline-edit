@@ -3,7 +3,8 @@ import { lineHashes } from "../hashline/hash-identity.js";
 import { snapshotIOFor } from "../snapshot-store";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import type { ProcessedEditFile, MemberLifecycle } from "../mutation-engine/types.js";
-import type { FileBaseline, LineRange, PatchPath, PlannedFile, PlannedMutation } from "./types.js";
+import type { FileBaseline, PatchPath, PlannedFile, PlannedMutation } from "./types.js";
+import { applyPlannedMutations, mutationDelta } from "./plan.js";
 
 /**
  * apply_patch lifecycle materialization — the plan-to-engine adapter.
@@ -28,57 +29,6 @@ export interface MaterializedMember {
   readonly fromPath?: PatchPath;
 }
 
-/** True when two inclusive ranges intersect. Zero-width insertions never intersect. */
-function rangesIntersect(a: LineRange, b: LineRange): boolean {
-  if (a.startLine > a.endLine || b.startLine > b.endLine) return false;
-  return a.startLine <= b.endLine && b.startLine <= a.endLine;
-}
-
-/**
- * Apply every planned mutation to the baseline text, in baseline coordinates.
- *
- * Mutations are applied highest-coordinate first so each remaining mutation's coordinates still
- * name the baseline lines it was resolved against. The hunk resolver guarantees they do not
- * overlap; a defensive check here refuses an invalid plan rather than silently corrupting text.
- */
-function applyPlannedMutations(
-  baseline: FileBaseline,
-  mutations: readonly PlannedMutation[],
-): string {
-  const sorted = [...mutations].sort((left, right) => {
-    if (left.range.startLine !== right.range.startLine) {
-      return right.range.startLine - left.range.startLine;
-    }
-    return right.range.endLine - left.range.endLine;
-  });
-  for (let index = 1; index < sorted.length; index++) {
-    if (rangesIntersect(sorted[index - 1]!.range, sorted[index]!.range)) {
-      throw new Error("apply_patch: overlapping mutations reached the lifecycle adapter");
-    }
-  }
-  const isEmptyBaseline = baseline.text === "" && baseline.hashes.length === 0;
-  let lines = isEmptyBaseline ? [] : splitLines(baseline.text);
-  for (const mutation of sorted) {
-    const { startLine, endLine } = mutation.range;
-    if (startLine > endLine) {
-      // WHY: inverted convention — insert AFTER `point = startLine - 1` (0 = start of file).
-      const point = Math.max(0, Math.min(startLine - 1, lines.length));
-      lines.splice(point, 0, ...mutation.lines);
-      continue;
-    }
-    const start = Math.max(0, startLine - 1);
-    const count = Math.max(0, endLine - startLine + 1);
-    lines.splice(start, count, ...mutation.lines);
-  }
-  if (isEmptyBaseline) {
-    return lines.length === 0 ? "" : lines.join("\n") + "\n";
-  }
-  // WHY: preserve the baseline's own trailing-newline shape. A file that ended with a newline
-  // WHY: keeps one; a file that did not must not gain one merely because a hunk was applied.
-  const terminator = baseline.text.endsWith("\n") ? "\n" : "";
-  return lines.join("\n") + terminator;
-}
-
 /** The union of baseline anchors whose lines this file's mutations retire. */
 function removedHashesOf(
   baseline: FileBaseline,
@@ -95,18 +45,20 @@ function removedHashesOf(
   return removed;
 }
 
-/** Sum the semantic line counts one materialized member reports (insertions + replacements). */
-function countMutationLines(mutations: readonly PlannedMutation[]): {
+/** Sum the semantic line counts one materialized member reports (context lines excluded). */
+function countMutationLines(
+  baselineLines: readonly string[],
+  mutations: readonly PlannedMutation[],
+): {
   added: number;
   removed: number;
 } {
   let added = 0;
   let removed = 0;
   for (const mutation of mutations) {
-    added += mutation.lines.length;
-    if (mutation.range.startLine <= mutation.range.endLine) {
-      removed += mutation.range.endLine - mutation.range.startLine + 1;
-    }
+    const delta = mutationDelta(baselineLines, mutation);
+    added += delta.added;
+    removed += delta.removed;
   }
   return { added, removed };
 }
@@ -195,11 +147,20 @@ export async function materializeMember(
 ): Promise<MaterializedMember> {
   const lifecycle = planned.lifecycle;
   const isDelete = lifecycle.kind === "delete";
-  const result = isDelete ? "" : applyPlannedMutations(planned.baseline, planned.mutations);
+  const isEmptyBaseline = planned.baseline.text === "" && planned.baseline.hashes.length === 0;
+  const baselineLines = isEmptyBaseline ? [] : splitLines(planned.baseline.text);
+  const resultLines = isDelete ? [] : applyPlannedMutations(baselineLines, planned.mutations);
+  const result = isDelete
+    ? ""
+    : isEmptyBaseline
+      ? resultLines.length === 0
+        ? ""
+        : resultLines.join("\n") + "\n"
+      : resultLines.join("\n") + (planned.baseline.text.endsWith("\n") ? "\n" : "");
   const resultHashes = isDelete ? [] : await resultHashesFor(planned, result, store);
   const { added, removed } = isDelete
-    ? { added: 0, removed: splitLines(planned.baseline.text).length }
-    : countMutationLines(planned.mutations);
+    ? { added: 0, removed: baselineLines.length }
+    : countMutationLines(baselineLines, planned.mutations);
   const member: ProcessedEditFile = {
     path: planned.path,
     absolutePath: committedAbsolutePath(planned),

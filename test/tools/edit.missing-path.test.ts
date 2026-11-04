@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFile } from "fs/promises";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
-import { createEditTool } from "../../src/edit-tool.js";
+import { createEditTool } from "../support/edit-use-case.js";
 import { withTempFile, setupIntegrationTest, getText } from "../support/fixtures";
 
 describe("edit — missing file fails closed", () => {

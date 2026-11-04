@@ -14,11 +14,12 @@ import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative as relativePath, resolve as resolvePath } from "node:path";
 import { DomainError, type DomainErrorCode } from "../domain-errors.js";
 import { decodeNormText } from "../file-content/index.js";
+import { isPathWithinWorkspace } from "../fs-lifecycle.js";
 import { defaultHashIdentity } from "../hashline/hash-identity.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import { leaseSpanSource } from "../mutation-engine/edit-source.js";
-import { buildRangeServeRows, fmtServedRows } from "../served-session/serve-render.js";
+import { buildRangeServeBlock } from "../served-session/serve-render.js";
 import { createSessionHandle } from "../served-session/session.js";
 import { errCode } from "../utils.js";
 import {
@@ -165,6 +166,23 @@ function resolveRequestPath(
   return { ok: true, value: { path, absolutePath } };
 }
 
+/**
+ * Reject a target whose fully-resolved location escapes the workspace. The check runs before any
+ * baseline load or mkdir, so an Add/Move destination under a symlink/junction ancestor can never
+ * be created outside `cwd`.
+ */
+async function workspaceEscapeMessage(
+  cwd: string,
+  absolutePath: string,
+): Promise<string | undefined> {
+  try {
+    if (await isPathWithinWorkspace(cwd, absolutePath)) return undefined;
+  } catch (error) {
+    return `path boundary could not be checked: ${messageOf(error)}`;
+  }
+  return "path escapes the workspace through a symlink or junction";
+}
+
 function messageOf(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   return raw.replace(/^\[(?:MODEL|USER)\] \[[EW]_[A-Z0-9_]+\] /u, "");
@@ -180,9 +198,24 @@ export function applyPlannedMutations(
   mutations: readonly PlannedMutation[],
 ): string[] {
   const result = [...lines];
-  const ordered = [...mutations].sort(
-    (left, right) => right.range.startLine - left.range.startLine,
-  );
+  const ordered = mutations
+    .map((mutation, index) => ({ mutation, index }))
+    .sort((left, right) => {
+      const a = left.mutation.range;
+      const b = right.mutation.range;
+      if (a.startLine !== b.startLine) return b.startLine - a.startLine;
+      const aInsert = a.startLine > a.endLine;
+      const bInsert = b.startLine > b.endLine;
+      // WHY: a replacement owns the line at this coordinate; it must land before zero-width
+      // WHY: insertions that name the position immediately before it.
+      if (aInsert !== bInsert) return aInsert ? 1 : -1;
+      // WHY: equal-point insertions are applied in reverse submission order so splice() leaves
+      // WHY: them in submission order in the final text.
+      if (aInsert && bInsert) return right.index - left.index;
+      const endDiff = b.endLine - a.endLine;
+      return endDiff !== 0 ? endDiff : right.index - left.index;
+    })
+    .map((entry) => entry.mutation);
   for (const mutation of ordered) {
     const insertAt = Math.max(0, mutation.range.startLine - 1);
     const removeCount = Math.max(0, mutation.range.endLine - mutation.range.startLine + 1);
@@ -191,7 +224,7 @@ export function applyPlannedMutations(
   return result;
 }
 
-function mutationDelta(
+export function mutationDelta(
   baselineLines: readonly string[],
   mutation: PlannedMutation,
 ): { added: number; removed: number } {
@@ -402,6 +435,16 @@ export async function planApplyPatch(
       });
       continue;
     }
+    const escapedTarget = await workspaceEscapeMessage(options.cwd, resolved.value.absolutePath);
+    if (escapedTarget !== undefined) {
+      problems.push({
+        code: "E_PATCH_SYNTAX",
+        patchLine: op.headerLine,
+        path: op.path,
+        message: escapedTarget,
+      });
+      continue;
+    }
     documentPaths.add(resolved.value.absolutePath);
 
     if (op.kind === "add") {
@@ -462,12 +505,22 @@ export async function planApplyPatch(
     let lifecycle: LifecyclePlan = { kind: "keep" };
     if (op.moveTo !== undefined) {
       const destination = resolveRequestPath(op.moveTo.path, options.cwd);
+      const destEscape = destination.ok
+        ? await workspaceEscapeMessage(options.cwd, destination.value.absolutePath)
+        : undefined;
       if (!destination.ok) {
         problems.push({
           code: "E_PATCH_SYNTAX",
           patchLine: op.moveTo.line,
           path: op.moveTo.path,
           message: destination.message,
+        });
+      } else if (destEscape !== undefined) {
+        problems.push({
+          code: "E_PATCH_SYNTAX",
+          patchLine: op.moveTo.line,
+          path: op.moveTo.path,
+          message: destEscape,
         });
       } else if (destination.value.absolutePath === resolved.value.absolutePath) {
         problems.push({
@@ -593,6 +646,16 @@ export async function planApplyPatch(
         });
         continue;
       }
+      const sourceEscape = await workspaceEscapeMessage(options.cwd, sourcePath.value.absolutePath);
+      if (sourceEscape !== undefined) {
+        problems.push({
+          code: "E_PATCH_SYNTAX",
+          patchLine: hunk.source.line,
+          path: hunk.source.path,
+          message: sourceEscape,
+        });
+        continue;
+      }
       const sourceBaseline = await loadBaseline(
         hunk.source.path,
         sourcePath.value.absolutePath,
@@ -685,19 +748,34 @@ function buildServedBlocks(
     const baseline = absolutePath === undefined ? undefined : baselines.get(absolutePath);
     if (baseline === undefined || !baseline.exists) continue;
     const lines = baselineLinesOf(baseline);
+    if (lines.length === 0) continue;
     const candidateRows = list.flatMap((problem) => problem.candidates ?? []);
-    let rows: import("../domain-errors.js").ServedRow[];
+    const hintLine = list
+      .map((problem) => problem.line)
+      .filter((line): line is number => typeof line === "number")
+      .sort((left, right) => left - right)[0];
+    let startLine = 1;
+    let endLine = lines.length;
     if (candidateRows.length > 0) {
-      const byLine = new Map<number, import("../domain-errors.js").ServedRow>();
-      for (const candidate of candidateRows) {
-        byLine.set(candidate.line, { position: candidate.line - 1, hash: candidate.hash });
-      }
-      rows = [...byLine.values()].sort((left, right) => left.position - right.position);
-    } else {
-      rows = buildRangeServeRows(1, Math.max(1, lines.length), [...baseline.hashes]);
+      const positions = candidateRows
+        .map((row) => row.line - 1)
+        .sort((left, right) => left - right);
+      startLine = Math.max(1, (positions[0] ?? 0) + 1);
+      endLine = Math.max(startLine, (positions.at(-1) ?? 0) + 1);
+    } else if (hintLine !== undefined) {
+      // WHY: a stale anchor can sit anywhere in a large file; serve a local window that contains
+      // WHY: the offending line so retrying needs no read, instead of the first 150 rows only.
+      startLine = Math.max(1, hintLine - 2);
+      endLine = Math.max(startLine, lines.length);
     }
-    if (rows.length === 0) continue;
-    blocks.push({ path, rows, text: fmtServedRows(rows, lines) });
+    const { servedRows, rendered } = buildRangeServeBlock(
+      startLine,
+      endLine,
+      [...baseline.hashes],
+      lines,
+    );
+    if (servedRows.length === 0) continue;
+    blocks.push({ path, rows: servedRows, text: rendered });
   }
   return blocks;
 }

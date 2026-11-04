@@ -1,1 +1,1 @@
-Undo the last edit on the file at `path`
+Undo the last `apply_patch` batch on the file at `path`

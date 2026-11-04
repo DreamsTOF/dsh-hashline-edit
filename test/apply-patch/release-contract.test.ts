@@ -9,7 +9,7 @@
  *
  * @module dsh-hashline-edit/test/apply-patch/release-contract
  */
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -63,5 +63,38 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
     const index = await readFile(join(repoRoot, "dsh", "index.ts"), "utf-8");
     expect(index).not.toContain("buildEditTool");
     expect(index).toContain("buildApplyPatchTool");
+  });
+  it("keeps the retired edit use case and payload contract out of production source", async () => {
+    expect(await pathExists(join(repoRoot, "src", "edit-tool.ts"))).toBe(false);
+    expect(await pathExists(join(repoRoot, "src", "payload-contract.ts"))).toBe(false);
+    const srcRoot = join(repoRoot, "src");
+    const forbidden = [
+      "editToolSchema",
+      "EDIT_DESCRIPTION",
+      "EDIT_SNIPPET",
+      "prepareEditArguments",
+      "payload-contract",
+    ];
+    for (const file of (await readdir(srcRoot, { recursive: true })).filter((name) =>
+      name.endsWith(".ts"),
+    )) {
+      const text = await readFile(join(srcRoot, file), "utf-8");
+      for (const token of forbidden) {
+        expect(text, file + " still references " + token).not.toContain(token);
+      }
+    }
+  });
+
+  it("keeps the legacy edit seam test-only", async () => {
+    expect(await pathExists(join(repoRoot, "test", "support", "dsh-edit-tool.ts"))).toBe(true);
+    const index = await readFile(join(repoRoot, "dsh", "index.ts"), "utf-8");
+    expect(index).not.toContain("dsh-edit-tool");
+    const srcRoot = join(repoRoot, "src");
+    for (const file of (await readdir(srcRoot, { recursive: true })).filter((name) =>
+      name.endsWith(".ts"),
+    )) {
+      const text = await readFile(join(srcRoot, file), "utf-8");
+      expect(text).not.toContain("dsh-edit-tool");
+    }
   });
 });

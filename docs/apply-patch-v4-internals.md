@@ -127,9 +127,12 @@ collide with a real Codex patch. Both forms may appear in one patch.
 | reference | no body lines at all |
 
 **Paths**: workspace-relative or workspace-absolute *inside the workspace*.
-`..`, any path segment `.git`, and symlink targets are rejected. Two spellings
-of one resolved path are one member (the plan keys on the resolved absolute
-path).
+`..`, any path segment `.git`, and any symlink/junction ancestor are rejected.
+The plan resolves the nearest existing ancestor of every target (including a
+non-existent Add/Move destination) and compares its realpath with
+`realpath(cwd)`; `fs-lifecycle.mkdirp` and `renameFile` re-assert the same
+boundary before touching the namespace. Two spellings of one resolved path are
+one member (the plan keys on the resolved absolute path).
 
 ## 5. Resolution rules
 
@@ -151,9 +154,9 @@ path).
 
 - `from` and `to` must both belong to the served set for this exact
   `(session, file)`; `to` must not precede `from` in file order.
-- A missing/retired anchor rejects with `E_STALE_ANCHOR`; an anchor never served
-  for this session rejects with `E_UNKNOWN_ANCHOR`; an anchor served only for
-  another file rejects with `E_FOREIGN_ANCHOR`. All three serve the file's
+- A missing, retired, or foreign anchor rejects with `E_STALE_ANCHOR`; the
+  message distinguishes never served for this file, a dead line identity, and an
+  anchor served only for another file. Every such rejection serves the file's
   current rows.
 - The lines inside the span are **not content-verified before commit** (spec
   §5.4): identity is the authority, which is exactly the point of the mode.
@@ -276,11 +279,14 @@ existing `runMutations` path.
 
 ### 6.5 New-anchor serving
 
-On success the response carries the changed lines' new anchors, per file. That
-is produced where every existing edit produces served rows: after the write,
-`finishCommittedFile` records the diff rows as serves and returns
-`servedRows`; `render.ts` formats them as `HASH│content`. The second call
-uses those anchors directly — no `read` in between.
+On success the response carries the changed lines' new anchors, per file — never
+the whole file. The commit adapter projects the replaced/added lines from
+`genDiff`, applies `SERVED_ROWS_CAP`, and appends an explicit
+`[... N more — use windows: [{ offset: X }]]` continuation when a changed set
+is larger than one page; `render.ts` formats the rows as `HASH│content`. The
+second call uses those anchors directly — no `read` in between. The store-side
+lease write still records every result line, so unchanged rows stay addressable
+after a later read.
 
 ## 7. Undo and lifecycle — required schema addition
 
@@ -346,11 +352,11 @@ field remain ordinary edits.
   is untouched). `@deepseek-ai/cordis` must be **4.0.6-alpha.2** — the
   0.2.2-alpha.3 packages declare `~4.0.6-alpha.2` as a peer; the old
   `^4.0.5` produces a peer warning.
-- `read` keeps its output contract unchanged. `edit`, its wire payload and its
-  prompt files are removed by the surface lane, not here.
-- The existing `edit` use case stays untouched in this branch until the
-  surface lane switches registration: both paths share `mutation-engine` and
-  `served-session`, so no data migration is needed.
+- `read` keeps its output contract unchanged. `edit`, its wire payload, its
+  production use case and its prompt files are removed; `src/edit-tool.ts` and
+  `src/payload-contract.ts` were deleted in A9. The only retained edit code is the
+  captain-approved TEST-ONLY seam `test/support/dsh-edit-tool.ts` (never imported by
+  production `src/` or `dsh/`).
 
 ## 10. Verification expectations for downstream lanes
 

@@ -27,7 +27,11 @@ import { buildEditTool } from "../../test/support/dsh-edit-tool.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { apply } from "../../src/mutation-engine/pipeline.js";
-import { assertReq, normReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
+import {
+  assertReq,
+  normReq,
+  type NormalizedEditRequest,
+} from "../../test/support/payload-contract.js";
 import { getServed, loadLeases } from "../../src/served-session/index.js";
 import { resolveTarget } from "../../src/fs-write.js";
 

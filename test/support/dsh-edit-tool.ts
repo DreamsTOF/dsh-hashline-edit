@@ -20,8 +20,8 @@ import { EDITS_MAX_ITEMS } from "../../src/constants.js";
 import { DomainError } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
-import { createEditTool } from "../../src/edit-tool.js";
-import { prepareEditArguments } from "../../src/payload-contract.js";
+import { createEditTool } from "./edit-use-case.js";
+import { prepareEditArguments } from "./payload-contract.js";
 import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../../dsh/contracts.js";
 import { stopwatch } from "../../dsh/metrics/events.js";
 import {

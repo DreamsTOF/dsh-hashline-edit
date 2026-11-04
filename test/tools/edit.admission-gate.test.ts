@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFile } from "fs/promises";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
-import { createEditTool } from "../../src/edit-tool.js";
-import { assertReq, normReq } from "../../src/payload-contract.js";
+import { createEditTool } from "../support/edit-use-case.js";
+import { assertReq, normReq } from "../support/payload-contract.js";
 import { withTempFile, setupIntegrationTest } from "../support/fixtures";
 
 // WHY: (ticket-04 §3) the admission analyzer now names the per-class failure reason, so the old

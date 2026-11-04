@@ -93,11 +93,7 @@ import {
   renameFile,
 } from "../fs-lifecycle.js";
 import { toCwd } from "../paths.js";
-import type {
-  DesiredContent,
-  NormalizedEditItem,
-  NormalizedEditRequest,
-} from "../payload-contract.js";
+import type { DesiredContent, NormalizedEditItem, NormalizedEditRequest } from "./edit-request.js";
 import {
   batchAbortFor,
   batchAbortForMany,
@@ -1337,20 +1333,34 @@ function memberPostBytes(plan: ProcessedEditFile): Buffer {
 async function commitMember(
   plan: ProcessedEditFile,
   rawPreBytes: ReadonlyMap<string, Buffer>,
+  onPublished: (plan: ProcessedEditFile) => void,
+  workspaceRoot: string | undefined,
+  onAfterMoveRename?: (toAbsolutePath: string) => void | Promise<void>,
 ): Promise<void> {
   const lifecycle = memberLifecycleOf(plan);
   switch (lifecycle.kind) {
     case "keep":
     case "add":
       await writeAtomic(plan.absolutePath, memberPostBytes(plan));
+      onPublished(plan);
       return;
     case "delete":
       await removeFile(plan.absolutePath);
+      onPublished(plan);
       return;
     case "move": {
       // WHY: rename first, then (only for an edited move) rewrite the destination. A pure move
       // WHY: must stay a rename: re-serializing would launder the file's raw line endings.
-      await renameFile(lifecycle.fromAbsolutePath, lifecycle.toAbsolutePath);
+      await renameFile(
+        lifecycle.fromAbsolutePath,
+        lifecycle.toAbsolutePath,
+        undefined,
+        workspaceRoot,
+      );
+      // WHY: the rename is already a publication: a later content-write failure must roll this
+      // WHY: member back or the source disappears while the failure claims nothing changed.
+      onPublished(plan);
+      if (onAfterMoveRename !== undefined) await onAfterMoveRename(lifecycle.toAbsolutePath);
       const post = memberPostBytes(plan);
       // WHY: a pure rename must not re-serialize: the normalized text equals the baseline text,
       // WHY: so the destination keeps the exact bytes the OS rename carried.
@@ -1373,6 +1383,7 @@ async function commitMember(
 async function rollbackMember(
   plan: ProcessedEditFile,
   rawPreBytes: ReadonlyMap<string, Buffer>,
+  workspaceRoot: string | undefined,
 ): Promise<void> {
   const lifecycle = memberLifecycleOf(plan);
   const pre = rawPreBytes.get(plan.absolutePath)!;
@@ -1384,13 +1395,23 @@ async function rollbackMember(
     case "delete":
       await writeAtomic(plan.absolutePath, pre);
       return;
-    case "move":
+    case "move": {
       if ((await pathKind(lifecycle.toAbsolutePath)) !== "absent") {
-        await renameFile(lifecycle.toAbsolutePath, lifecycle.fromAbsolutePath);
+        await renameFile(
+          lifecycle.toAbsolutePath,
+          lifecycle.fromAbsolutePath,
+          undefined,
+          workspaceRoot,
+        );
       }
-      await writeAtomic(lifecycle.fromAbsolutePath, pre);
+      // WHY: the rename carries the pre bytes for a pure move and for a failed content write; only
+      // WHY: rewrite when the destination really holds different bytes (a completed edit rolled back).
+      if (!(await readBytes(lifecycle.fromAbsolutePath)).equals(pre)) {
+        await writeAtomic(lifecycle.fromAbsolutePath, pre);
+      }
       await pruneEmptyDirs(lifecycle.createdDirs);
       return;
+    }
     case "keep":
       await writeAtomic(plan.absolutePath, pre);
   }
@@ -1503,8 +1524,16 @@ async function runCorrelatedTransaction(
         await options.onCutBetweenWrites(written[written.length - 1]!.absolutePath);
       }
       abortIf(options?.signal);
-      await commitMember(plan, rawPreBytes);
-      written.push(plan);
+      const publish = (member: ProcessedEditFile): void => {
+        written.push(member);
+      };
+      await commitMember(
+        plan,
+        rawPreBytes,
+        publish,
+        options?.workspaceRoot,
+        options?.onAfterMoveRename,
+      );
     }
   } catch (error) {
     // WHY: the recovery report is the honest three-way split the contract requires: restored =
@@ -1513,7 +1542,7 @@ async function runCorrelatedTransaction(
     const report: TransactionRecoveryReport = { restored: [], remaining: [], uncertain: [] };
     for (const plan of written) {
       try {
-        await rollbackMember(plan, rawPreBytes);
+        await rollbackMember(plan, rawPreBytes, options?.workspaceRoot);
         report.restored.push(plan.path);
       } catch (rollbackError) {
         report.remaining.push(plan.path);

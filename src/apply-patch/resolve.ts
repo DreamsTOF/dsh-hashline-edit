@@ -171,10 +171,13 @@ export function matchFragmentHunk(
 
   const oldLines = oldLinesOf(hunk);
   if (oldLines.length === 0) {
+    // WHY: `*** End of File` with no removable lines means append at the real end of the file;
+    // WHY: the plain window start would insert at the beginning and silently change the patch.
+    const point = hunk.endOfFile !== undefined ? fileLines.length : startLine - 1;
     return {
       ok: true,
       match: {
-        range: { startLine, endLine: startLine - 1 },
+        range: { startLine: point + 1, endLine: point },
         windowStart: startLine,
       },
     };
@@ -268,6 +271,7 @@ function anchorProblem(
     patchLine,
     path,
     message: `anchor "${anchor}" is stale: its line identity was retired or no longer resolves`,
+    ...(location.kind === "stale" ? { line: location.servedLine } : {}),
   };
 }
 
@@ -310,6 +314,7 @@ export function resolveIdentityHunk(
           patchLine: hunk.headerLine,
           path: context.baseline.path,
           message: `identity span is reversed: anchor "${hunk.span.from}" resolves after "${hunk.span.to}"`,
+          line: fromLine,
         },
       ],
     };

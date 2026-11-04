@@ -1,7 +1,7 @@
-import { DomainError } from "./domain-errors.js";
-import { HASH_LEN } from "./hashline/alphabet.js";
-import type { EditPlacement } from "./hashline/resolve.js";
-import { rejectUnknownFields } from "./utils.js";
+import { DomainError } from "../../src/domain-errors.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
+import type { EditPlacement } from "../../src/hashline/resolve.js";
+import { rejectUnknownFields } from "../../src/utils.js";
 
 const normalizedEdit = Symbol("normalizedEdit");
 

@@ -68,9 +68,11 @@ export function renderSuccess(success: ApplyPatchSuccess): ApplyPatchToolResult 
 export function renderFailure(failure: ApplyPatchFailure): ApplyPatchToolResult {
   const count = failure.problems.length;
   const headline =
-    count === 0
-      ? failure.message
-      : `Error: nothing changed (${count} problem${count === 1 ? "" : "s"})`;
+    failure.changedNothing && failure.recovery === undefined
+      ? count === 0
+        ? failure.message
+        : `Error: nothing changed (${count} problem${count === 1 ? "" : "s"})`
+      : failure.message;
   const problemLines = failure.problems.map((problem) => formatPatchProblem(problem));
   const problemText = problemLines.join("\n");
   const servedText = renderServedBlocks(failure.served);
@@ -80,9 +82,11 @@ export function renderFailure(failure: ApplyPatchFailure): ApplyPatchToolResult 
     content: [{ type: "text", text }],
     details: {
       summary:
-        count === 0
-          ? failure.message
-          : `Nothing changed (${count} problem${count === 1 ? "" : "s"})`,
+        failure.changedNothing && failure.recovery === undefined
+          ? count === 0
+            ? failure.message
+            : `Nothing changed (${count} problem${count === 1 ? "" : "s"})`
+          : failure.message,
       diff: "",
       files: [],
       servedByPath: failure.served,
