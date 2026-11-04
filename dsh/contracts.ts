@@ -70,6 +70,15 @@ export interface FileIO {
   stat(path: string, signal?: AbortSignal): Promise<FileStat | undefined>;
   /** Direct child names of a directory, sorted lexicographically. */
   readdir(path: string, signal?: AbortSignal): Promise<string[]>;
+  /**
+   * Delete one regular file. A lifecycle delete targets a file; a directory at the same path is
+   * a caller bug that must surface (never a recursive removal).
+   */
+  remove?(path: string, signal?: AbortSignal): Promise<void>;
+  /** Rename one regular file. The destination must not exist and its parent is created first. */
+  rename?(from: string, to: string, signal?: AbortSignal): Promise<void>;
+  /** Create one directory and missing parents. */
+  mkdir?(path: string, signal?: AbortSignal): Promise<void>;
 }
 
 /** The two sandbox-escalation arguments a mutating tool may carry. */

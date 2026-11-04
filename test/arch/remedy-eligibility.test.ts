@@ -180,6 +180,8 @@ const FACT_ONLY_FIXTURES: { [K in FreeCode]: ErrorPayloadMap[K][] } = {
     { message: "Path contains null byte" },
     { message: "Path contains null byte", subject: "read" },
   ],
+  E_PATCH_SYNTAX: [{ message: "patch line 4: unexpected '*** End Patch'." }],
+  E_UNIQUE_MATCH: [{ message: 'patch line 4: "retries: 3" matches 2 places' }],
 };
 
 const FREE_CODES = Object.keys(FACT_ONLY_FIXTURES) as FreeCode[];
@@ -547,7 +549,7 @@ describe("fact-only producers carry no imperative", () => {
   const codes = new Set<string>(FACT_ONLY_CODES);
 
   it("scans every code the registry declares fact-only", () => {
-    expect(FACT_ONLY_CODES).toHaveLength(19);
+    expect(FACT_ONLY_CODES).toHaveLength(21);
     expect(FACT_ONLY_CODES).not.toContain("E_SUSPICIOUS_TEXT");
     expect(FACT_ONLY_CODES).not.toContain("E_BATCH_ABORT");
     expect(FACT_ONLY_CODES).not.toContain("E_UNDO_UNAVAILABLE");

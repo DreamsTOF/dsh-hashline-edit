@@ -54,7 +54,10 @@ export type DomainErrorCode =
   | "E_UNDO_REVERT_FAILED"
   | "E_UNKNOWN"
   | "E_LARGE_FILE"
-  | "E_INTERNAL_INVARIANT";
+  | "E_INTERNAL_INVARIANT"
+  // WHY: apply_patch's two genuinely new codes (E_STALE_ANCHOR already exists above).
+  | "E_PATCH_SYNTAX"
+  | "E_UNIQUE_MATCH";
 
 /**
  * The registered tool whose call produced an `E_BAD_PAYLOAD`. WHY the registered name: the model
@@ -251,6 +254,20 @@ export interface ErrorPayloadMap {
      * claim a writer it cannot prove.
      */
     subject?: PayloadSubject;
+  };
+  E_PATCH_SYNTAX: {
+    message: string;
+    path?: string;
+    patchLine?: number;
+    servedRows?: ServedRow[];
+    servedBlock?: string;
+  };
+  E_UNIQUE_MATCH: {
+    message: string;
+    path?: string;
+    patchLine?: number;
+    servedRows?: ServedRow[];
+    servedBlock?: string;
   };
 }
 
@@ -577,6 +594,16 @@ export const ERROR_REGISTRY: { [K in DomainErrorCode]: CodeSpec<ErrorPayloadMap[
     format: largeFileFormat,
     // WHY: no options — read needs `mode: "verbatim"` and edit needs a split, but the payload
     // WHY: names neither tool. Add `subject` before serving advice (ADR-0047).
+  },
+  E_PATCH_SYNTAX: {
+    audience: "MODEL",
+    // WHY: the parser already rendered every problem with its patch line; the envelope carries
+    // WHY: that aggregate so one resubmission can fix every syntax problem.
+    format: ({ message }) => message,
+  },
+  E_UNIQUE_MATCH: {
+    audience: "MODEL",
+    format: ({ message }) => message,
   },
 };
 

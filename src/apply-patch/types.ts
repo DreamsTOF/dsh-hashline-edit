@@ -21,6 +21,7 @@
 import type { DomainErrorCode, ServedRow } from "../domain-errors.js";
 import type { LineEnding } from "../edit-diff.js";
 import type { HashStore } from "../hash-store.js";
+import type { TransactionRecoveryReport } from "../mutation-engine/types.js";
 
 /** Patch AST (grammar layer output). */
 
@@ -320,7 +321,14 @@ export interface ApplyPatchFailure {
   /** Current rows for every file named by a problem (reject-and-serve). */
   readonly served: readonly ServedFileBlock[];
   /** A rejection is pre-commit: the disk is unchanged by construction. */
-  readonly changedNothing: true;
+  /**
+   * True when the commit left the disk byte-identical (every written member rolled back). A
+   * mid-commit failure that could not be rolled back sets this false and reports exactly which
+   * members were restored, remain, or are uncertain.
+   */
+  readonly changedNothing: boolean;
+  /** The rollback's three-way outcome, when the failure happened after a member was written. */
+  readonly recovery?: TransactionRecoveryReport;
 }
 
 export type ApplyPatchResult = ApplyPatchSuccess | ApplyPatchFailure;
@@ -333,12 +341,19 @@ export type ParsePatchResult =
 /** The planner seam's total result. */
 export type PlanPatchResult =
   | { readonly ok: true; readonly plan: PatchPlan }
-  | { readonly ok: false; readonly problems: readonly PatchProblem[] };
+  | {
+      readonly ok: false;
+      readonly problems: readonly PatchProblem[];
+      /** Reject-and-serve blocks the planner loaded for the problem files. */
+      readonly served?: readonly ServedFileBlock[];
+    };
 
 /** The model-facing tool envelope returned by the renderer / tool use case. */
 export interface ApplyPatchToolResult {
   readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>;
   readonly details: ApplyPatchDetails;
+  /** True when this envelope renders a rejection (nothing was written). */
+  readonly isError?: boolean;
 }
 
 /** The structured details half of {@link ApplyPatchToolResult}. */

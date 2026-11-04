@@ -39,6 +39,17 @@ export interface PipelineOptions {
 }
 
 /**
+ * The honest outcome of a failed multi-member commit's rollback attempt. `restored` members are
+ * proven back at their pre-images; `remaining` members were not rolled back; `uncertain` members
+ * are those whose rollback attempt itself threw, so neither state can be claimed for them.
+ */
+export interface TransactionRecoveryReport {
+  restored: string[];
+  remaining: string[];
+  uncertain: string[];
+}
+
+/**
  * (ticket-04b) One foreign `mode: "cut"` item as seen by the pre-pass: the submitted span anchors
  * in the named file. The target call materializes the span bytes to a literal; the matching
  * retirement runs as a first-class edit against THIS file (its own load, lease verification,
@@ -50,6 +61,24 @@ export interface ForeignCutRecord {
   spanFrom: string;
   spanTo: string;
 }
+
+/**
+ * The file-lifecycle action one transaction member carries.
+ *
+ * This is the engine-local vocabulary: apply_patch's plan IR maps onto it in
+ * `src/apply-patch/commit.ts` so the mutation engine never imports the apply-patch layer.
+ * Absent is an ordinary in-place edit.
+ */
+export type MemberLifecycle =
+  | { kind: "keep" }
+  | { kind: "add"; createdDirs: readonly string[] }
+  | { kind: "delete" }
+  | {
+      kind: "move";
+      fromAbsolutePath: string;
+      toAbsolutePath: string;
+      createdDirs: readonly string[];
+    };
 
 // WHY: Internal: the engine's view of one file's mutation outcome.
 // WHY: Mirrors `ProcessedEditFile` from the old pipeline — kept here as the engine's owned fact.
@@ -96,6 +125,11 @@ export interface ProcessedEditFile {
    * correlated two-file transaction; the in-memory buffer itself never touches these files.
    */
   foreignCuts: ForeignCutRecord[];
+  /**
+   * apply_patch lifecycle action for this member; absent is an ordinary edit. The correlated
+   * transaction reads it for pre-image capture, commit ordering, rollback and undo-row shape.
+   */
+  lifecycle?: MemberLifecycle;
 }
 
 // WHY: Discriminated success/failure for the deep seam.

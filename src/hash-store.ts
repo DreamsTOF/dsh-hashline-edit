@@ -156,7 +156,16 @@ function openDb(storePath: string, budget?: BusyBudget): OpenedDb {
 const MIGRATION_COLUMNS = {
   cut_intent: { direction: "TEXT" },
   file_snapshots: { stat_key: "TEXT" },
-  file_undo: { snapshot_hash: "TEXT", transaction_id: "TEXT", raw_pre: "TEXT" },
+  file_undo: {
+    snapshot_hash: "TEXT",
+    transaction_id: "TEXT",
+    raw_pre: "TEXT",
+    lifecycle: "TEXT",
+    from_path: "TEXT",
+    to_path: "TEXT",
+    raw_post: "TEXT",
+    created_dirs: "TEXT",
+  },
   served: { retired: "TEXT", canons: "TEXT", snapshotId: "TEXT" },
   undo: { result_content: "TEXT NOT NULL DEFAULT ''" },
 } as const;
@@ -625,6 +634,14 @@ export function ensureFileUndoSchema(db: DatabaseSync): void {
   addColumnIfMissing(db, "file_undo", "snapshot_hash");
   addColumnIfMissing(db, "file_undo", "transaction_id");
   addColumnIfMissing(db, "file_undo", "raw_pre");
+  // WHY: apply_patch lifecycle rows are still edit-shaped rows: one file_undo row per member,
+  // WHY: one shared transaction id. These columns only widen what a row can describe — an
+  // WHY: existing row (all NULL) stays an ordinary edit, so the addition is back-compatible.
+  addColumnIfMissing(db, "file_undo", "lifecycle");
+  addColumnIfMissing(db, "file_undo", "from_path");
+  addColumnIfMissing(db, "file_undo", "to_path");
+  addColumnIfMissing(db, "file_undo", "raw_post");
+  addColumnIfMissing(db, "file_undo", "created_dirs");
   // WHY: versions the persisted anchor set — existing rows keep 0 (never current),
   // WHY: so a pre-bump store is refused, not migrated, on first open after upgrade.
   // WHY: `canon_version` (pre-rename builds) is renamed in place, preserving stamped values.

@@ -85,6 +85,13 @@ import { saveCutIntent, dropCutIntent } from "../undo-store.js";
 import { repairCutIntents } from "../cut-repair.js";
 import { withSortedMutationQueues } from "../mutation-queue.js";
 import { resolveTarget, writeAtomic, readBytes } from "../fs-write.js";
+import {
+  missingAncestorDirs,
+  pathKind,
+  pruneEmptyDirs,
+  removeFile,
+  renameFile,
+} from "../fs-lifecycle.js";
 import { toCwd } from "../paths.js";
 import type {
   DesiredContent,
@@ -99,7 +106,13 @@ import {
   wrapParseFailure,
 } from "../edit-response.js";
 import { DEFERRED_STORE_SYNC_WARNING } from "../constants.js";
-import type { PipelineOptions, ProcessedEditFile, ForeignCutRecord } from "./types.js";
+import type {
+  PipelineOptions,
+  ProcessedEditFile,
+  ForeignCutRecord,
+  MemberLifecycle,
+  TransactionRecoveryReport,
+} from "./types.js";
 import {
   loadEditFile,
   loadForeignServedView,
@@ -1308,6 +1321,80 @@ async function runCutTransaction(
  *   (those are reported and never committed).
  * @returns the batch outcome, anchored on the primary file.
  */
+function memberLifecycleOf(plan: ProcessedEditFile): MemberLifecycle {
+  return plan.lifecycle ?? { kind: "keep" };
+}
+
+function memberPostBytes(plan: ProcessedEditFile): Buffer {
+  return Buffer.from(plan.bom + restoreEndings(plan.result, plan.originalEnding), "utf-8");
+}
+
+/**
+ * Publish one already-validated member. This is the only place a lifecycle action reaches the
+ * filesystem: content writes keep using writeAtomic (one serializer); add/delete/move use the
+ * fs-lifecycle primitives that writeAtomic deliberately does not express.
+ */
+async function commitMember(
+  plan: ProcessedEditFile,
+  rawPreBytes: ReadonlyMap<string, Buffer>,
+): Promise<void> {
+  const lifecycle = memberLifecycleOf(plan);
+  switch (lifecycle.kind) {
+    case "keep":
+    case "add":
+      await writeAtomic(plan.absolutePath, memberPostBytes(plan));
+      return;
+    case "delete":
+      await removeFile(plan.absolutePath);
+      return;
+    case "move": {
+      // WHY: rename first, then (only for an edited move) rewrite the destination. A pure move
+      // WHY: must stay a rename: re-serializing would launder the file's raw line endings.
+      await renameFile(lifecycle.fromAbsolutePath, lifecycle.toAbsolutePath);
+      const post = memberPostBytes(plan);
+      // WHY: a pure rename must not re-serialize: the normalized text equals the baseline text,
+      // WHY: so the destination keeps the exact bytes the OS rename carried.
+      if (
+        plan.originalNormalized !== plan.result &&
+        !post.equals(rawPreBytes.get(plan.absolutePath)!)
+      ) {
+        await writeAtomic(lifecycle.toAbsolutePath, post);
+      }
+      return;
+    }
+  }
+}
+
+/**
+ * Restore one member that the commit had already published. A rollback is a BYTE restore, never
+ * a re-serialization: keep/delete write the captured pre-image buffer back; add removes what it
+ * created (and the empty directories it made); move renames back first, then restores the bytes.
+ */
+async function rollbackMember(
+  plan: ProcessedEditFile,
+  rawPreBytes: ReadonlyMap<string, Buffer>,
+): Promise<void> {
+  const lifecycle = memberLifecycleOf(plan);
+  const pre = rawPreBytes.get(plan.absolutePath)!;
+  switch (lifecycle.kind) {
+    case "add":
+      if ((await pathKind(plan.absolutePath)) !== "absent") await removeFile(plan.absolutePath);
+      await pruneEmptyDirs(lifecycle.createdDirs);
+      return;
+    case "delete":
+      await writeAtomic(plan.absolutePath, pre);
+      return;
+    case "move":
+      if ((await pathKind(lifecycle.toAbsolutePath)) !== "absent") {
+        await renameFile(lifecycle.toAbsolutePath, lifecycle.fromAbsolutePath);
+      }
+      await writeAtomic(lifecycle.fromAbsolutePath, pre);
+      await pruneEmptyDirs(lifecycle.createdDirs);
+      return;
+    case "keep":
+      await writeAtomic(plan.absolutePath, pre);
+  }
+}
 async function runCorrelatedTransaction(
   writePlans: ProcessedEditFile[],
   sectionPlans: ProcessedEditFile[],
@@ -1327,18 +1414,60 @@ async function runCorrelatedTransaction(
   // WHY: (ticket-04b §11: after an abort EVERY file is byte-identical to its pre bytes).
   const rawPreBytes = new Map<string, Buffer>();
   for (const plan of writePlans) {
+    const lifecycle = plan.lifecycle;
+    if (lifecycle?.kind === "add") {
+      // WHY: an add has no pre-image by construction. A dry buffer keeps every consumer of the
+      // WHY: map total (rollback reads it, undo carries it as NULL through its lifecycle arm).
+      rawPreBytes.set(plan.absolutePath, Buffer.alloc(0));
+      plan.lifecycle = { ...lifecycle, createdDirs: await missingAncestorDirs(plan.absolutePath) };
+      continue;
+    }
+    if (lifecycle?.kind === "move") {
+      rawPreBytes.set(plan.absolutePath, await readBytes(lifecycle.fromAbsolutePath));
+      plan.lifecycle = {
+        ...lifecycle,
+        createdDirs: await missingAncestorDirs(lifecycle.toAbsolutePath),
+      };
+      continue;
+    }
     rawPreBytes.set(plan.absolutePath, await readBytes(plan.absolutePath));
   }
   const saved: { restore: () => Promise<void> }[] = [];
   for (const plan of writePlans) {
+    const lifecycle = plan.lifecycle;
+    const isAdd = lifecycle?.kind === "add";
+    const isDelete = lifecycle?.kind === "delete";
+    const isMove = lifecycle?.kind === "move";
+    const rawPost = Buffer.from(
+      plan.bom + restoreEndings(plan.result, plan.originalEnding),
+      "utf-8",
+    );
+    // WHY: a pure move carries the raw pre bytes to the destination; recording the canonical
+    // WHY: fold as its post image would make undo's byte oracle reject a legal mixed-ending file.
+    const storedRawPost =
+      isMove && plan.originalNormalized === plan.result
+        ? rawPreBytes.get(plan.absolutePath)!
+        : rawPost;
     const undo = await saveUndo(plan.absolutePath, {
-      content: plan.originalNormalized,
+      content: isAdd ? "" : plan.originalNormalized,
       bom: plan.bom,
       originalEnding: plan.originalEnding,
       hashes: plan.originalHashes,
-      resultContent: plan.result,
+      resultContent: isDelete ? "" : plan.result,
       transactionId: txnId,
-      rawPre: rawPreBytes.get(plan.absolutePath)!.toString("utf-8"),
+      rawPre: isAdd ? null : rawPreBytes.get(plan.absolutePath)!.toString("utf-8"),
+      ...(isMove
+        ? {
+            lifecycle: "move" as const,
+            fromPath: lifecycle.fromAbsolutePath,
+            toPath: lifecycle.toAbsolutePath,
+            rawPost: storedRawPost.toString("utf-8"),
+          }
+        : isAdd
+          ? { lifecycle: "add" as const, createdDirs: lifecycle.createdDirs }
+          : isDelete
+            ? { lifecycle: "delete" as const }
+            : { lifecycle: "edit" as const }),
     });
     if (!undo.persisted) {
       for (const prior of saved) await prior.restore();
@@ -1366,38 +1495,37 @@ async function runCorrelatedTransaction(
       await options.onBeforeFirstCutWrite();
     }
     abortIf(options?.signal);
-    await writeAtomic(
-      primary.absolutePath,
-      primary.bom + restoreEndings(primary.result, primary.originalEnding),
-    );
-    written.push(primary);
-    for (const plan of writePlans.slice(1)) {
-      if (options?.onCutBetweenWrites) {
+    for (let index = 0; index < writePlans.length; index++) {
+      const plan = writePlans[index]!;
+      if (index > 0 && options?.onCutBetweenWrites) {
         // WHY: test-only fault-injection seam (ticket-04b §3): fires INSIDE the two-rename
         // WHY: window, after the previous file's rename is durable.
         await options.onCutBetweenWrites(written[written.length - 1]!.absolutePath);
       }
       abortIf(options?.signal);
-      await writeAtomic(
-        plan.absolutePath,
-        plan.bom + restoreEndings(plan.result, plan.originalEnding),
-      );
+      await commitMember(plan, rawPreBytes);
       written.push(plan);
     }
   } catch (error) {
-    let rolledBack = true;
+    // WHY: the recovery report is the honest three-way split the contract requires: restored =
+    // WHY: proven back at its pre-image, remaining = rollback did not run / did not hold,
+    // WHY: uncertain = the rollback attempt itself threw (we cannot claim either state).
+    const report: TransactionRecoveryReport = { restored: [], remaining: [], uncertain: [] };
     for (const plan of written) {
       try {
-        await writeAtomic(plan.absolutePath, rawPreBytes.get(plan.absolutePath)!);
+        await rollbackMember(plan, rawPreBytes);
+        report.restored.push(plan.path);
       } catch (rollbackError) {
-        rolledBack = false;
+        report.remaining.push(plan.path);
+        report.uncertain.push(plan.path);
         reportDiagnostic(
           "mutation-engine",
-          "Failed to roll back a cut-transaction file:",
+          "Failed to roll back a transaction member:",
           rollbackError,
         );
       }
     }
+    const rolledBack = report.remaining.length === 0;
     if (rolledBack) {
       for (const prior of saved) await prior.restore();
       try {
@@ -1411,8 +1539,8 @@ async function runCorrelatedTransaction(
       }
     }
     // WHY: a rollback that did not hold LEAVES the intent row and the transaction-tagged undo
-    // WHY: rows: next-run repair resolves to complete-the-cut or restore-both from the stored
-    // WHY: pre/post bytes (ADR-0028) — never a silent loss, never a fake atomicity claim.
+    // WHY: rows: next-run repair resolves to complete-the-transaction or restore-from-rows.
+    (error as Error & { recovery?: TransactionRecoveryReport }).recovery = report;
     throw error;
   }
 
@@ -1429,10 +1557,13 @@ async function runCorrelatedTransaction(
   // WHY: is REPORTED but never committed: its bytes did not move, so it owns no store write.
   const sections = [];
   for (const plan of sectionPlans) {
+    // WHY: a deleted file has no post-image to snapshot or serve; every other member commits its
+    // WHY: new anchors through the same finishCommittedFile the single-file edit uses.
+    const materializes = plan.appliedCount > 0 && memberLifecycleOf(plan).kind !== "delete";
     sections.push(
       toSection(
         plan,
-        plan.appliedCount > 0 ? await finishCommittedFile(plan, options, sessionKey) : undefined,
+        materializes ? await finishCommittedFile(plan, options, sessionKey) : undefined,
       ),
     );
   }
@@ -1817,3 +1948,10 @@ export async function execEdits(
 ): Promise<ProcessedEditFile> {
   return runMutations(request, cwd, options);
 }
+
+/**
+ * Visibility-only export of the correlated transaction for apply_patch's commit seam. The
+ * function body is the one the cut path already uses; apply_patch members carry an optional
+ * lifecycle action read by that body. No engine semantics change.
+ */
+export { runCorrelatedTransaction as commitTransaction };

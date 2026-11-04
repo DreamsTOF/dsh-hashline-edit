@@ -1,8 +1,7 @@
 /**
- * apply_patch v4 — commit seam (stub).
+ * apply_patch v4 — commit seam.
  *
- * Commits a `PatchPlan` as ONE correlated transaction through the existing
- * hashline machinery:
+ * Commits a `PatchPlan` as ONE correlated transaction through the existing hashline machinery:
  *
  * - pre-mirror every written member (durable pre-images),
  * - one undo row per member carrying the shared transaction id,
@@ -12,13 +11,19 @@
  * - the per-file store commit and the new-anchor served rows.
  *
  * This module is deliberately thin: it maps `PlannedFile` onto the engine's
- * `ProcessedEditFile`/transaction skeleton and never re-implements hashing,
- * leasing, snapshots or undo storage.
+ * `ProcessedEditFile`/`commitTransaction` skeleton and never re-implements hashing, leasing,
+ * snapshots or undo storage.
  *
  * @module dsh-hashline-edit/apply-patch/commit
  */
+import { DomainError } from "../domain-errors.js";
 import type { HashStore } from "../hash-store.js";
-import type { ApplyPatchFailure, PatchPlan, ServedFileBlock } from "./types.js";
+import { commitTransaction } from "../mutation-engine/pipeline.js";
+import type { ProcessedEditFile, TransactionRecoveryReport } from "../mutation-engine/types.js";
+import { denseServeRows, fmtServedRows } from "../served-session/serve-render.js";
+import { visLines } from "../utils.js";
+import { materializeMember, type MaterializedMember } from "./lifecycle.js";
+import type { ApplyPatchFailure, PatchProblem, PatchPlan, ServedFileBlock } from "./types.js";
 
 /** Options for {@link commitPlan}. */
 export interface CommitPlanOptions {
@@ -56,23 +61,101 @@ export type CommitPlanResult =
     }
   | { readonly ok: false; readonly failure: ApplyPatchFailure };
 
+/** Build the served block one committed member owes the model. */
+function servedBlockFor(member: ProcessedEditFile, path: string): ServedFileBlock | undefined {
+  if (member.resultHashes.length === 0) return undefined;
+  const rows = denseServeRows(member.resultHashes);
+  return { path, rows, text: fmtServedRows(rows, visLines(member.result)) };
+}
+
+/** Map a commit-stage thrown value onto the apply-patch failure shape. */
+function failureOf(
+  error: unknown,
+  plan: PatchPlan,
+  recovery: TransactionRecoveryReport | undefined,
+): ApplyPatchFailure {
+  const code = error instanceof DomainError ? error.code : "E_UNKNOWN";
+  const baseMessage = error instanceof Error ? error.message : String(error);
+  const patchLine = plan.files[0]?.mutations[0]?.patchLine ?? 1;
+  const recoveryText =
+    recovery === undefined
+      ? ""
+      : "\nRecovery: restored [" +
+        recovery.restored.join(", ") +
+        "], remaining [" +
+        recovery.remaining.join(", ") +
+        "], uncertain [" +
+        recovery.uncertain.join(", ") +
+        "].";
+  const problem: PatchProblem = { code, patchLine, message: baseMessage + recoveryText };
+  return {
+    ok: false,
+    code,
+    message: "apply_patch commit failed: " + baseMessage + recoveryText,
+    problems: [problem],
+    served: [],
+    changedNothing: recovery === undefined || recovery.remaining.length === 0,
+    ...(recovery !== undefined ? { recovery } : {}),
+  };
+}
+
 /**
  * Commit one plan atomically (one correlated transaction, one undo record set).
  *
- * The implementation must reuse `runCorrelatedTransaction`'s skeleton from
- * `src/mutation-engine/pipeline.ts`; lifecycle members extend `ProcessedEditFile`
- * with the plan's `lifecycle` field and the undo schema gains the matching
- * action (see docs/apply-patch-v4-internals.md §5).
+ * The implementation reuses `commitTransaction` — the existing correlated skeleton — and extends
+ * its member shape with the plan's lifecycle action; the undo schema gains the matching action.
  *
  * @param plan - the fully resolved plan.
  * @param options - cwd/session/store, cancellation and the test fault seams.
- * @returns the committed facts, or a failure whose `changedNothing` holds.
+ * @returns the committed facts, or a failure whose `changedNothing` reflects the rollback.
  */
 export async function commitPlan(
   plan: PatchPlan,
   options: CommitPlanOptions,
 ): Promise<CommitPlanResult> {
-  void plan;
-  void options;
-  throw new Error("apply_patch: commitPlan is not implemented (A0 contract stub)");
+  const entries: MaterializedMember[] = [];
+  for (const planned of plan.files) {
+    if (planned.writes) entries.push(await materializeMember(planned, options.store));
+  }
+  if (entries.length === 0) return { ok: true, files: [], diff: "", warnings: [] };
+  const members = entries.map((entry) => entry.member);
+  try {
+    const outcome = await commitTransaction(
+      members,
+      members,
+      {
+        sessionKey: options.sessionKey,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        ...(options.store !== undefined ? { store: options.store } : {}),
+        ...(options.accessMode !== undefined ? { accessMode: options.accessMode } : {}),
+        ...(options.onBeforeFirstWrite !== undefined
+          ? { onBeforeFirstCutWrite: options.onBeforeFirstWrite }
+          : {}),
+        ...(options.onBetweenWrites !== undefined
+          ? { onCutBetweenWrites: options.onBetweenWrites }
+          : {}),
+      },
+      options.sessionKey,
+    );
+    const files: CommittedFile[] = entries.map((entry) => {
+      const served = servedBlockFor(entry.member, entry.committedPath);
+      return {
+        path: entry.committedPath,
+        status: entry.status,
+        ...(entry.fromPath !== undefined ? { fromPath: entry.fromPath } : {}),
+        addedLines: entry.member.totalAddedLines,
+        removedLines: entry.member.totalRemovedLines,
+        ...(served !== undefined ? { served } : {}),
+      };
+    });
+    return {
+      ok: true,
+      files,
+      diff: outcome.toolResult.details.diff ?? "",
+      warnings: outcome.toolResult.details.warnings ?? [],
+    };
+  } catch (error) {
+    const recovery = (error as Error & { recovery?: TransactionRecoveryReport }).recovery;
+    return { ok: false, failure: failureOf(error, plan, recovery) };
+  }
 }

@@ -1,19 +1,37 @@
 /**
- * apply_patch v4 — tool use case (stub).
+ * apply_patch v4 — tool use case.
  *
- * The deep module the dsh host adapter calls. One `execute` owns the whole
- * pipeline for one call:
+ * The deep module the dsh host adapter calls. One `execute` owns the whole pipeline for one call:
  *
  *   grammar.parseApplyPatch → plan.planApplyPatch → commit.commitPlan → render
  *
- * and returns the model-facing `{ content, details }` envelope. Rejections
- * throw a `DomainError` carrying the shared `[E_*]` envelope (code, served
- * rows, served block) exactly like the existing edit use case, so the host
- * adapter only maps the throw to `DshToolError`.
+ * and returns the model-facing `{ content, details }` envelope. A rejection carries the rendered
+ * `[E_*]` envelope and is marked `isError`; nothing was written because plan/grammar own every
+ * pre-commit check and commit rolls back or reports its recovery report.
+ *
+ * The orchestration deps are injectable so the transaction lane can test the complete
+ * parse→plan→commit→render path before the grammar/resolve lanes merge into this branch.
  *
  * @module dsh-hashline-edit/apply-patch/tool
  */
-import type { ApplyPatchContext, ApplyPatchToolResult, PlanPatchResult } from "./types.js";
+import { parseApplyPatch, type ParsePatchOptions } from "./grammar.js";
+import { planApplyPatch, type PlanApplyPatchOptions } from "./plan.js";
+import { commitPlan, type CommitPlanOptions, type CommitPlanResult } from "./commit.js";
+import { renderFailure, renderSuccess } from "./render.js";
+import type {
+  ApplyPatchContext,
+  ApplyPatchFailure,
+  ApplyPatchSuccess,
+  ApplyPatchToolResult,
+  AppliedFileSummary,
+  PatchPlan,
+  PatchProblem,
+  PlanPatchResult,
+  ServedFileBlock,
+} from "./types.js";
+import { attachEnvelope } from "../error-envelope.js";
+import type { DomainErrorCode } from "../domain-errors.js";
+import { DomainError } from "../domain-errors.js";
 
 /** The registered tool name; `apply_patch` is the only mutation entry point. */
 export const APPLY_PATCH_TOOL_NAME = "apply_patch";
@@ -24,8 +42,7 @@ export interface ApplyPatchTool {
    * Execute one apply_patch call.
    * @param input - the raw patch text.
    * @param ctx - live cwd, session identity and cancellation.
-   * @returns the model-facing envelope for a committed call.
-   * @throws DomainError with the shared envelope on any rejection (nothing written).
+   * @returns the model-facing envelope; `isError` marks a rejection (nothing written).
    */
   execute(input: string, ctx: ApplyPatchContext): Promise<ApplyPatchToolResult>;
 
@@ -38,10 +55,150 @@ export interface ApplyPatchTool {
   plan(input: string, ctx: ApplyPatchContext): Promise<PlanPatchResult>;
 }
 
+/** The injectable seams of the pipeline; production uses the real modules. */
+export interface ApplyPatchToolDeps {
+  readonly parse?: (
+    input: string,
+    options?: ParsePatchOptions,
+  ) => ReturnType<typeof parseApplyPatch>;
+  readonly plan?: (
+    document: Parameters<typeof planApplyPatch>[0],
+    options: PlanApplyPatchOptions,
+  ) => ReturnType<typeof planApplyPatch>;
+  readonly commit?: (plan: PatchPlan, options: CommitPlanOptions) => Promise<CommitPlanResult>;
+  readonly renderSuccess?: typeof renderSuccess;
+  readonly renderFailure?: typeof renderFailure;
+}
+
+/** Aggregate a pre-commit rejection into the shared failure shape (no served rows at this seam). */
+function failureFromProblems(
+  problems: readonly PatchProblem[],
+  served: readonly ServedFileBlock[] = [],
+): ApplyPatchFailure {
+  const first = problems[0];
+  return {
+    ok: false,
+    code: first?.code ?? "E_PATCH_SYNTAX",
+    message:
+      "nothing changed (" + problems.length + " problem" + (problems.length === 1 ? "" : "s") + ")",
+    problems,
+    served,
+    changedNothing: true,
+  };
+}
+
+/**
+ * Throw the shared rejection envelope: rendered text in the message, code/servedRows/servedBlock
+ * on the error object. This is the exact shape `dsh/tools/errors.ts` reads to build DshToolError —
+ * the host adapter has one failure path (throw), never an in-band isError branch.
+ */
+function throwRejection(failure: ApplyPatchFailure, rendered: ApplyPatchToolResult): never {
+  const text = rendered.content.map((entry) => entry.text).join("\n");
+  const servedRows = failure.served.flatMap((block) => [...block.rows]);
+  const servedBlock = failure.served.map((block) => block.text).join("\n");
+  // WHY: the two apply_patch codes are registered in the shared domain registry, so the tool can
+  // WHY: throw the real DomainError (rendered [MODEL] [E_*] header + envelope fields) exactly like
+  // WHY: every other refusal. Other registry codes fall through to the envelope-only throw below
+  // WHY: because their payload shapes are owned by their producers.
+  if (failure.code === "E_PATCH_SYNTAX") {
+    throw new DomainError("E_PATCH_SYNTAX", {
+      message: text,
+      ...(servedRows.length > 0 ? { servedRows } : {}),
+      ...(servedBlock !== "" ? { servedBlock } : {}),
+    });
+  }
+  if (failure.code === "E_UNIQUE_MATCH") {
+    throw new DomainError("E_UNIQUE_MATCH", {
+      message: text,
+      ...(servedRows.length > 0 ? { servedRows } : {}),
+      ...(servedBlock !== "" ? { servedBlock } : {}),
+    });
+  }
+  if (failure.code === "E_STALE_ANCHOR") {
+    throw new DomainError("E_STALE_ANCHOR", {
+      headline: text,
+      cause: "anchor staleness",
+      ...(servedRows.length > 0 ? { servedRows } : {}),
+      ...(servedBlock !== "" ? { servedBlock } : {}),
+    });
+  }
+  const error = new Error(text);
+  attachEnvelope(error, {
+    code: failure.code as DomainErrorCode,
+    ...(servedRows.length > 0 ? { servedRows } : {}),
+    ...(servedBlock !== "" ? { servedBlock } : {}),
+  });
+  throw error;
+}
+
+/** Project the committed facts plus plan stats into the success result the renderer formats. */
+function successFrom(
+  plan: PatchPlan,
+  committed: Extract<CommitPlanResult, { ok: true }>,
+): ApplyPatchSuccess {
+  const files: AppliedFileSummary[] = committed.files.map((file) => ({
+    status: file.status,
+    path: file.path,
+    ...(file.fromPath !== undefined ? { fromPath: file.fromPath } : {}),
+    addedLines: file.addedLines,
+    removedLines: file.removedLines,
+  }));
+  const addedLines = files.reduce((total, file) => total + file.addedLines, 0);
+  const removedLines = files.reduce((total, file) => total + file.removedLines, 0);
+  const hunks = plan.files.reduce((total, file) => total + file.mutations.length, 0);
+  return {
+    ok: true,
+    summary: "Updated " + files.length + " file" + (files.length === 1 ? "" : "s") + ":",
+    diff: committed.diff,
+    files,
+    served: committed.files.flatMap((file) => (file.served !== undefined ? [file.served] : [])),
+    warnings: committed.warnings,
+    metrics: {
+      files: files.length,
+      hunks,
+      addedLines,
+      removedLines,
+    },
+  };
+}
+
 /**
  * Build the apply_patch use case.
+ * @param deps - optional seam overrides; production binds the real modules.
  * @returns the tool seam bound to the real hashline engine and store.
  */
-export function createApplyPatchTool(): ApplyPatchTool {
-  throw new Error("apply_patch: createApplyPatchTool is not implemented (A0 contract stub)");
+export function createApplyPatchTool(deps: ApplyPatchToolDeps = {}): ApplyPatchTool {
+  const parse = deps.parse ?? parseApplyPatch;
+  const plan = deps.plan ?? planApplyPatch;
+  const commit = deps.commit ?? commitPlan;
+  const renderOk = deps.renderSuccess ?? renderSuccess;
+  const renderBad = deps.renderFailure ?? renderFailure;
+
+  const planOnly: ApplyPatchTool["plan"] = async (input, ctx) => {
+    const parsed = parse(input);
+    if (!parsed.ok) return { ok: false, problems: parsed.problems };
+    return plan(parsed.document, {
+      cwd: ctx.cwd,
+      sessionKey: ctx.sessionKey,
+      ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+    });
+  };
+
+  return {
+    plan: planOnly,
+    async execute(input, ctx) {
+      const planned = await planOnly(input, ctx);
+      if (!planned.ok) {
+        const failure = failureFromProblems(planned.problems, planned.served ?? []);
+        throwRejection(failure, renderBad(failure));
+      }
+      const committed = await commit(planned.plan, {
+        cwd: ctx.cwd,
+        sessionKey: ctx.sessionKey,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+      });
+      if (!committed.ok) throwRejection(committed.failure, renderBad(committed.failure));
+      return renderOk(successFrom(planned.plan, committed));
+    },
+  };
 }
