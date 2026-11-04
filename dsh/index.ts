@@ -1,17 +1,16 @@
 /**
  * dsh-hashline-edit host plugin entry.
  *
- * On every `agent/created`, install the three hashline tools on the AGENT's
- * own scope layer so they shadow the preset's built-in `read`/`edit` for that
+ * On every `agent/created`, install the hashline tools on the AGENT's
+ * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
  * when the agent is disposed. The built-in `write` stays in place; the
  * platform lane's write hook integrates with it.
  *
- * `inject` deliberately lists only `tools` and `systemPrompt`: M1 has no
  * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
  * `ctx.fs` bridge is optional and resolved with `ctx.get`, so a minimal
- * composition still loads with the local `node:fs` fallback. Edit/undo stay
- * local-only (the M5 bridge covers reads; M6 owns mutation).
+ * composition still loads with the local `node:fs` fallback. apply_patch and
+ * undo stay local-only (the M5 bridge covers reads; M6 owns mutation).
  * @module dsh-hashline-edit
  */
 import type { Context } from "@deepseek-ai/cordis";
@@ -20,13 +19,14 @@ import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import type { ToolDependencies } from "./contracts.js";
 import type { FileSystem } from "@deepseek-ai/dsh-fs";
 import { createCoreReadIo, createCtxFsBridge, createLocalFileIO } from "./fs.js";
+import { registerNativeToolHiding } from "./hide.js";
 import { metricSinkFromEnv } from "./metrics/events.js";
 import { registerToolObserver } from "./metrics/observer.js";
 import { createToolMetrics, type ToolMetrics } from "./metrics/instrument.js";
 import { registerGuidanceSections } from "./guidance.js";
 import { FsSandboxController } from "./sandbox.js";
 import { registerShellHook } from "./shell-hook.js";
-import { buildEditTool } from "./tools/edit.js";
+import { buildApplyPatchTool } from "./tools/apply-patch.js";
 import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
 import { buildUndoTool } from "./tools/undo.js";
 import { registerWriteHook } from "./write-hook.js";
@@ -40,6 +40,18 @@ export const name = "dsh-hashline-edit";
  */
 export const inject = ["tools", "systemPrompt"];
 
+/** The plugin configuration the loader passes as the second `apply` argument. */
+export interface PluginConfig {
+  /**
+   * Hide the native `edit`/`str_replace_editor` tools so every precise text
+   * change goes through `apply_patch`. Defaults to true. `write` is not in
+   * that set on purpose: whole-file replacement has no apply_patch operation.
+   */
+  hideNativeWriteTools?: boolean;
+  /** Extra global tool names to hide alongside the native write set. */
+  hiddenToolNames?: readonly string[];
+}
+
 /**
  * Install the hashline toolset for one agent inside its own effect, so the
  * registrations are disposed in reverse order when the agent scope unwinds.
@@ -47,12 +59,17 @@ export const inject = ["tools", "systemPrompt"];
  * Exported separately from {@link apply} so the host test can drive one fake
  * agent directly and integration probes can reuse the exact install path.
  */
-export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: ToolMetrics): void {
+export function installAgentTools(
+  rootCtx: Context,
+  agent: Agent,
+  metrics?: ToolMetrics,
+  config: PluginConfig = {},
+): void {
   agent.ctx.effect(() => {
     const io = createLocalFileIO();
     const sandbox = new FsSandboxController(rootCtx);
     // WHY: read through ctx.fs when the deployment mounts it; the local FileIO
-    // WHY: adapter is the fallback and edit/undo remain local-only by design.
+    // WHY: adapter is the fallback and apply_patch/undo remain local-only by design.
     // WHY: the same provider that carries the read port also carries the
     // WHY: observation channel — the host's read-before-write guard is filled
     // WHY: only by fs/observed, which a shadowed read never sent before.
@@ -74,14 +91,26 @@ export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: Tool
       // WHY: one read-expansion provider per agent install, so that agent's reads
       // WHY: share the provider's grammar handle cache and first-use fetch budget.
       const spanProvider = createDefaultReadSpanProvider(coreIo);
-      const definitions: ToolDefinition[] = [
-        buildReadTool(deps, { spanProvider }),
-        buildEditTool(deps),
-        buildUndoTool(deps),
-      ];
-      for (const definition of definitions) {
-        disposers.push(agent.ctx.tools.register(definition));
+      const readDefinition: ToolDefinition = buildReadTool(deps, { spanProvider });
+      const undoDefinition: ToolDefinition = buildUndoTool(deps);
+      disposers.push(agent.ctx.tools.register(readDefinition));
+      const applyPatch = registerApplyPatchTool(rootCtx, agent, deps);
+      if (applyPatch !== null) {
+        disposers.push(applyPatch.dispose);
+        // WHY: the hide layer is installed only here — never before the
+        // WHY: replacement exists, and never when registration was skipped.
+        disposers.push(
+          registerNativeToolHiding(rootCtx, agent.ctx, {
+            toolName: applyPatch.name,
+            scope: agent,
+            hideNativeWriteTools: config.hideNativeWriteTools ?? true,
+            ...(config.hiddenToolNames === undefined
+              ? {}
+              : { hiddenToolNames: config.hiddenToolNames }),
+          }),
+        );
       }
+      disposers.push(agent.ctx.tools.register(undoDefinition));
       disposers.push(registerGuidanceSections(rootCtx, agent.ctx));
       disposers.push(registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations));
       // WHY: registered last: the observer then sits closest to the tool body, so
@@ -96,6 +125,32 @@ export function installAgentTools(rootCtx: Context, agent: Agent, metrics?: Tool
       disposeReverse(disposers);
     };
   });
+}
+
+/**
+ * Register the apply_patch definition, keeping the rest of the toolset alive
+ * when its name is already taken. A scoped registration collision is a
+ * composition fault, not a reason to leave the agent with no read/undo tools;
+ * hiding the native editors without the replacement would be worse, so the
+ * caller skips the hide layer when this returns null.
+ */
+function registerApplyPatchTool(
+  rootCtx: Context,
+  agent: Agent,
+  deps: ToolDependencies,
+): { readonly name: string; readonly dispose: () => void } | null {
+  try {
+    const definition = buildApplyPatchTool(deps);
+    return { name: definition.name, dispose: agent.ctx.tools.register(definition) };
+  } catch (error) {
+    warnVia(
+      rootCtx,
+      `apply_patch registration failed for agent ${agent.id}: ${
+        error instanceof Error ? error.message : String(error)
+      }; the tool and the native-tool hide layer stay off for this agent`,
+    );
+    return null;
+  }
 }
 
 /** Run disposers in reverse registration order, once each. */
@@ -118,7 +173,7 @@ function warnVia(rootCtx: Context, message: string): void {
 }
 
 /** Mount the plugin: install the hashline toolset on every new agent. */
-export function apply(rootCtx: Context): void {
+export function apply(rootCtx: Context, config: PluginConfig = {}): void {
   // WHY: one sink per plugin install; `undefined` keeps every tool path allocation-free.
   const metrics = createToolMetrics(
     metricSinkFromEnv(process.env, (error) => {
@@ -134,7 +189,7 @@ export function apply(rootCtx: Context): void {
     if (installed.has(agent)) return;
     installed.add(agent);
     try {
-      installAgentTools(rootCtx, agent, metrics);
+      installAgentTools(rootCtx, agent, metrics, config);
     } catch (error) {
       rootCtx.logger.warn(
         `dsh-hashline-edit: failed to install tools for agent ${agent.id}: ${

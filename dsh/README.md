@@ -24,7 +24,7 @@ services, it belongs here.
 | `fs.ts` | Local `node:fs/promises` implementation of `FileIO` with boundary validation (absolute path, null byte, access-mode bitmask), the two M5 `CoreReadIo` bridges (`createCoreReadIo(io)` over the local seam and `createCtxFsCoreReadIo(fs)` over a mounted `ctx.fs`), and the observation channel (`createCtxFsObservations`): `fs/observed` publication plus `fs/write-intent` dispatch, both fail-open. |
 | `sandbox.ts` | `FsSandboxController`: the `sandbox_permissions`/`justification` escalation fields, per-call policy resolution, approval choreography and denial-marker mapping. |
 | `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the three tools plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
-| `tools/` | `read` / `edit` / `undo_last_edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses and the per-agent read-expansion provider; `edit.ts` resolves the call's member list and delegates the correlated multi-file transaction; `undo.ts` resolves correlated-cut members before the core undo. |
+| `tools/` | `read` / `apply_patch` / `undo_last_edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses and the per-agent read-expansion provider; `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `undo.ts` resolves correlated-cut members before the core undo. |
 | `guidance.ts` | Per-preset prompt sections for the three tools: resolves a preset, materializes `<DSH_HOME>/plugins/dsh-hashline-edit/guidance/<preset>/<section>.md`, applies overrides, and falls back to the stable `default` preset when no `agentPresets` service is mounted. Override files are read through an `(mtime, size)` cache, so a change takes effect at the next section assembly without a restart; missing, blank, malformed and unreadable files fall back to the compiled default. |
 | `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row auto-read over the strict-UTF-8 read seam, and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
 | `shell-view.ts` | The pwsh/bash shell-view planner: parse a whitelisted read-only file command, align its stdout to disk lines, then serve the aligned lines through the read tool's seam. |
@@ -41,16 +41,18 @@ services, it belongs here.
 - `inject = ["tools", "systemPrompt"]` — the registries the per-agent install
   touches. Optional services (`fs`, `sandboxPolicy`, `approval`) are read with
   `ctx.get(...)` so a composition without them still loads.
-- `apply(rootCtx)` — subscribes to `agent/created`; each agent is installed at
-  most once and every registration lives in that agent's own effect, so the
-  built-in `read`/`edit` are shadowed for that agent only and unwind on
-  disposal.
+- `apply(rootCtx, config?)` — subscribes to `agent/created`; each agent is
+  installed at most once and every registration lives in that agent's own
+  effect. The built-in `read` is shadowed; the native `edit`/`str_replace_editor`
+  schemas are hidden for that agent only, unless `hideNativeWriteTools: false`
+  turns that off or `hiddenToolNames` extends the set. `write` stays visible.
+  Every registration unwinds on disposal.
 
 The lane module contract is fixed by `contracts.ts`:
-`dsh/tools/read.ts` exports `buildReadTool`, `dsh/tools/edit.ts` exports
-`buildEditTool`, and `dsh/tools/undo.ts` exports `buildUndoTool`; each is a
-`ToolDefinitionFactory` returning one `defineTool` definition named `read`,
-`edit`, or `undo_last_edit`. `dsh/host.test.ts` pins the registration names
+`dsh/tools/read.ts` exports `buildReadTool`, `dsh/tools/apply-patch.ts`
+exports `buildApplyPatchTool`, and `dsh/tools/undo.ts` exports
+`buildUndoTool`; each is a `ToolDefinitionFactory` returning one `defineTool`
+definition named `read`, `apply_patch`, or `undo_last_edit`. `dsh/host.test.ts` pins the registration names
 against a fake agent context.
 
 ## Presentation descriptors
@@ -59,7 +61,7 @@ The three tool definitions declare `presentCall`, `presentResult` and
 `output.presentationMeta`, so a host-local presentation consumer can render a
 file card or a diff card without re-reading the tool payload. The read window
 descriptor covers 400 lines and its line numbers are the plugin's own served
-rows. The edit/undo hunk descriptors are capped at 24 hunks and 8 KiB per side;
+rows. The apply_patch/undo hunk descriptors are capped at 24 hunks and 8 KiB per side;
 an over-budget block is dropped whole (never truncated mid-hunk), and a single
 side longer than 2048 characters ends in `… (truncated)`.
 
@@ -96,7 +98,7 @@ supplies the same four stat fields and keeps today's adoption behaviour.
 
 Mutation seams remain local-only. `writeAtomic`, the mutation engine and undo
 are not bridged (M6 needs target-keyed store state and versioned writes), and
-when a `ctx.fs` bridge is mounted `edit`/`undo_last_edit` fail closed with
+when a `ctx.fs` bridge is mounted `apply_patch`/`undo_last_edit` fail closed with
 `E_NOT_FOUND` when the target is not reachable through the local `FileIO`
 (`dsh/io-bridge.test.ts` covers both). The dsh read factory passes a
 bridge-backed `readTextFile` into the read-expansion providers; the grammar
@@ -114,11 +116,11 @@ the model to ask the user how to handle the file. UTF-16/UTF-32 BOMs are still
 classified by kind detection and named in that refusal (`UTF-16LE encoded
 text`, …) rather than decoded.
 
-The multi-encoding governance and the `edit`/`undo_last_edit` staging bridge are
+The multi-encoding governance and the `apply_patch`/`undo_last_edit` staging bridge are
 gone: no `read({ encoding })` hint, no auto-guess gate, no per-target encoding
 memo, no save-side re-encode and no lossy-degrade warning. The core's own UTF-8
-behavior is the only path for `edit`/`undo_last_edit`; a file whose bytes do not
-round-trip UTF-8 is still refused by the core's edit admission (`E_LOSSY_TEXT`).
+behavior is the only path for `apply_patch`/`undo_last_edit`; a file whose bytes do not
+round-trip UTF-8 is still refused by the core's text admission (`E_LOSSY_TEXT`).
 `iconv-lite` is no longer a dependency.
 
 ## Guidance
@@ -146,14 +148,14 @@ around it with two `tools` listeners:
   declaration), and the refusal serves the current rows.
 - `tools/post-execute` auto-reads the file on the read tool's seam (strict-UTF-8
   admission, snapshot materialization, leases), appends the anchored rows under
-  `--- Auto-read (hashline anchors) ---` so a following `edit` needs no separate
+  `--- Auto-read (hashline anchors) ---` so a following apply_patch hunk needs no separate
   `read`, then publishes `fs/observed` for the post-write version.
 
 The host's `fs-observation-policy` only lets a built-in `write` replace an
 existing file after this session has observed it. The plugin therefore publishes
-`fs/observed` after every successful `read`, `edit`, `undo_last_edit`, bash/grep
+`fs/observed` after every successful `read`, `apply_patch`, `undo_last_edit`, bash/grep
 view and built-in write, and dispatches `fs/write-intent` before its own
-mutations (`edit`/`undo_last_edit`; the built-in write dispatches the host's own
+mutations (`apply_patch`/`undo_last_edit`; the built-in write dispatches the host's own
 intent). Both paths are fail-open: a provider round-trip or listener that throws
 only logs a warning and never changes the tool result.
 ## Shell view and hook
@@ -282,7 +284,7 @@ failure, platform-aware test expectations) are listed in `dsh/UPSTREAM.md`.
 ## ctx.fs deferral (M6)
 
 The M5 bridge deliberately covers reads only. Mutation seams (`writeAtomic`,
-the mutation engine, `edit`, `undo_last_edit`) stay on the local `node:fs` seam
+the mutation engine, `apply_patch`, `undo_last_edit`) stay on the local `node:fs` seam
 until M6, because a remote or sandboxed backend needs target-keyed store state
 and versioned writes that the read-only `CoreReadIo` port does not provide
 (`src/io-port.ts`). When a `ctx.fs` bridge is mounted, a mutation target that

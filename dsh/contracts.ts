@@ -2,7 +2,7 @@
  * Shared host contracts for the dsh adapter.
  *
  * The `dsh/` tree is the DeepSeek Harness host layer over the host-agnostic
- * hashline core in `src/`. Every lane (host, read, edit, platform) compiles
+ * hashline core in `src/`. Every lane (host, read, apply-patch, platform) compiles
  * against this file; renaming or reshaping an export here is a cross-lane
  * breaking change.
  *
@@ -137,7 +137,7 @@ export interface SandboxController {
  *
  * The host's observation policy fills its per-session state exclusively from
  * `fs/observed`, and that state is what lets a built-in `write` replace an
- * existing file. Shadowed `read`/`edit` calls never touch the provider's own
+ * existing file. Shadowed `read`/`apply_patch` calls never touch the provider's own
  * write path, so without this channel a file this plugin served stays
  * "unobserved" and the built-in overwrite is refused forever.
  *
@@ -206,7 +206,7 @@ export interface ToolDependencies {
  * factories at registration time. The fixed names are part of the lane
  * contract:
  * - `dsh/tools/read.ts` → `buildReadTool` (tool name `read`)
- * - `dsh/tools/edit.ts` → `buildEditTool` (tool name `edit`)
+ * - `dsh/tools/apply-patch.ts` → `buildApplyPatchTool` (tool name `apply_patch`)
  * - `dsh/tools/undo.ts` → `buildUndoTool` (tool name `undo_last_edit`)
  */
 export type ToolDefinitionFactory = (deps: ToolDependencies) => ToolDefinition;

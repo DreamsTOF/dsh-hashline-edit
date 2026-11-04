@@ -7,7 +7,7 @@
  * foreground stdout channel, or a shell view that refuses (not whitelisted /
  * ambiguous alignment) all pass the decision through untouched. Only a
  * successful, uniquely aligned view is rewritten, and its rows are served
- * through the read tool's seam so a following `edit` resolves the anchors.
+ * through the read tool's seam so a following `apply_patch` hunk resolves the anchors.
  *
  * Both foreground value shapes the host may project are understood:
  * `{ kind: "foreground", stdout: { text, truncated } }` (the canonical

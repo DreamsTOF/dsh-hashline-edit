@@ -23,7 +23,7 @@ import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
 
 import type { FileIO, SandboxController, ToolDependencies } from "../contracts.js";
 import { buildReadTool } from "./read.js";
-import { buildEditTool } from "./edit.js";
+import { buildLegacyEditTool as buildEditTool } from "../test-support/legacy-edit.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { apply } from "../../src/mutation-engine/pipeline.js";

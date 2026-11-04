@@ -1,5 +1,5 @@
 /**
- * dsh `undo_last_edit` — revert the previous hashline edit of one file.
+ * dsh `undo_last_edit` — revert the previous hashline mutation of one file.
  *
  * The use case is core (`executeUndoLastEdit` in `src/edit-undo.ts`); this module is the dsh
  * adapter. Two host differences matter:

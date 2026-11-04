@@ -1,10 +1,11 @@
 /**
  * Per-preset hashline guidance sections for the dsh host layer.
  *
- * Three prompt sections are owned here — `tool:read`, `tool:edit` and
+ * Three prompt sections are owned here — `tool:read`, `tool:apply_patch` and
  * `tool:undo_last_edit` — because the hashline tools shadow the preset's
  * built-ins and must bring their own brief. The compiled default text IS the
- * pi-side guidance (`prompts/read.md`, `prompts/edit.md`, …) loaded through
+ * pi-side guidance (`prompts/read.md`, `prompts/undo-last-edit.md`, …) and the
+ * v4 `prompts/apply-patch.md` loaded through
  * `src/prompts.ts`, so the dsh and pi hosts cannot drift about the tool
  * contract; a user override lives under the plugin home:
  *
@@ -113,14 +114,14 @@ export function isBlankOverride(content: string): boolean {
 
 /** One overridable tool section. */
 export interface GuidanceSection {
-  /** Registry section name, e.g. `tool:edit`. */
+  /** Registry section name, e.g. `tool:apply_patch`. */
   readonly name: string;
-  /** Override file name inside a preset directory, e.g. `edit.md`. */
+  /** Override file name inside a preset directory, e.g. `apply-patch.md`. */
   readonly file: string;
   /** Order used when the harness registry names no slot for this section. */
   readonly defaultOrder: number;
   /** The `systemPrompt.getSectionOrder` slot this section shadows, when one exists. */
-  readonly orderName?: "TOOL_READ" | "TOOL_EDIT";
+  readonly orderName?: "TOOL_READ" | "TOOL_EDIT" | "TOOL_APPLY_PATCH";
   /** The compiled default text. */
   renderDefault(): string;
 }
@@ -136,8 +137,8 @@ function guidanceText(intro: string, lines: readonly string[]): string {
 }
 
 /**
- * The three sections, in default-order sequence. Defaults are byte-identical to
- * the pi host's guidance because they come from the same prompt sources.
+ * The three sections, in default-order sequence. Read and undo reuse the pi
+ * host's prompt sources; apply_patch owns the v4 mutation guidance.
  */
 export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
   {
@@ -149,19 +150,22 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
       guidanceText(loadP("../prompts/read.md"), loadGuide("../prompts/read-guidelines.md")),
   },
   {
-    name: "tool:edit",
-    file: "edit.md",
-    defaultOrder: 1300,
-    orderName: "TOOL_EDIT",
-    // WHY: loadP/loadGuide return the embedded payload-contract text for edit, so the section can never disagree with the tool schema description.
+    name: "tool:apply_patch",
+    file: "apply-patch.md",
+    defaultOrder: 1350,
+    orderName: "TOOL_APPLY_PATCH",
+    // WHY: the description and bullets are the compiled prompt sources, so the section can never disagree with the tool schema description.
     renderDefault: () =>
-      guidanceText(loadP("../prompts/edit.md"), loadGuide("../prompts/edit-guidelines.md")),
+      guidanceText(
+        loadP("../prompts/apply-patch.md"),
+        loadGuide("../prompts/apply-patch-guidelines.md"),
+      ),
   },
   {
     name: "tool:undo_last_edit",
     file: "undo_last_edit.md",
-    // WHY: this section sits immediately after the edit slot it annotates; there is no TOOL_UNDO slot.
-    defaultOrder: 1310,
+    // WHY: this section sits immediately after the apply_patch slot it annotates; there is no TOOL_UNDO slot.
+    defaultOrder: 1360,
     renderDefault: () =>
       guidanceText(
         loadP("../prompts/undo-last-edit.md"),
@@ -324,7 +328,7 @@ overwritten, so your edits survive.
 Each file is one tool section:
 
 - \`read.md\` -> \`tool:read\`
-- \`edit.md\` -> \`tool:edit\`
+- \`apply-patch.md\` -> \`tool:apply_patch\`
 - \`undo_last_edit.md\` -> \`tool:undo_last_edit\`
 
 ## Customize
@@ -364,7 +368,7 @@ const GUIDANCE_HOME_README_ZH = `# dsh-hashline-edit 指引
 每个文件对应一个工具片段：
 
 - \`read.md\` -> \`tool:read\`
-- \`edit.md\` -> \`tool:edit\`
+- \`apply-patch.md\` -> \`tool:apply_patch\`
 - \`undo_last_edit.md\` -> \`tool:undo_last_edit\`
 
 ## 自定义

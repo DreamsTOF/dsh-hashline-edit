@@ -195,9 +195,9 @@ describe("compiled defaults", () => {
     const read = renderSectionDefault("tool:read");
     expect(read).toContain("HASH│content");
     expect(read).toContain("\n- read:");
-    const edit = renderSectionDefault("tool:edit");
-    expect(edit).toContain("anchor_from");
-    expect(edit).toContain("\n- edit:");
+    const edit = renderSectionDefault("tool:apply_patch");
+    expect(edit).toContain("input");
+    expect(edit).toContain("\n- apply_patch:");
     const undo = renderSectionDefault("tool:undo_last_edit");
     expect(undo).toContain("undo_last_edit");
     expect(undo).toContain("\n- undo_last_edit:");
@@ -214,10 +214,10 @@ describe("compiled defaults", () => {
     const sections = composeSections(undefined, homeDir);
     expect(sections.map((section) => section.name)).toEqual([
       "tool:read",
-      "tool:edit",
+      "tool:apply_patch",
       "tool:undo_last_edit",
     ]);
-    expect(sections.map((section) => section.order)).toEqual([1100, 1300, 1310]);
+    expect(sections.map((section) => section.order)).toEqual([1100, 1350, 1360]);
     expect(sections[0]?.text).toBe(renderSectionDefault("tool:read"));
     for (const section of sections) expect(section.malformed).toBeUndefined();
   });
@@ -225,7 +225,7 @@ describe("compiled defaults", () => {
   it("lets the live harness slot override the compiled order", async () => {
     const homeDir = await tempDir("dsh-guidance-");
     const sections = composeSections(undefined, homeDir, (section) => section.defaultOrder + 5);
-    expect(sections.map((section) => section.order)).toEqual([1105, 1305, 1315]);
+    expect(sections.map((section) => section.order)).toEqual([1105, 1355, 1365]);
   });
 });
 
@@ -238,18 +238,18 @@ describe("per-preset resolution", () => {
     const read = sections.find((section) => section.name === "tool:read");
     expect(read?.order).toBe(42);
     expect(read?.text).toBe("CUSTOM READ");
-    expect(sections.find((section) => section.name === "tool:edit")?.text).toBe(
-      renderSectionDefault("tool:edit"),
+    expect(sections.find((section) => section.name === "tool:apply_patch")?.text).toBe(
+      renderSectionDefault("tool:apply_patch"),
     );
   });
 
   it("falls back to the compiled default for a blank override", async () => {
     const homeDir = await tempDir("dsh-guidance-");
     await mkdir(join(homeDir, "standard"), { recursive: true });
-    await writeFile(join(homeDir, "standard", "edit.md"), "   \n\n");
-    const edit = composeSections("standard", homeDir).find((s) => s.name === "tool:edit");
-    expect(edit?.text).toBe(renderSectionDefault("tool:edit"));
-    expect(edit?.order).toBe(1300);
+    await writeFile(join(homeDir, "standard", "apply-patch.md"), "   \n\n");
+    const edit = composeSections("standard", homeDir).find((s) => s.name === "tool:apply_patch");
+    expect(edit?.text).toBe(renderSectionDefault("tool:apply_patch"));
+    expect(edit?.order).toBe(1350);
   });
 
   it("reports a malformed override and serves the compiled default instead", async () => {
@@ -268,7 +268,7 @@ describe("per-preset resolution", () => {
     await writeFile(join(homeDir, "standard", "undo_last_edit.md"), "my undo words");
     const undo = composeSections("standard", homeDir).find((s) => s.name === "tool:undo_last_edit");
     expect(undo?.text).toBe("my undo words");
-    expect(undo?.order).toBe(1310);
+    expect(undo?.order).toBe(1360);
   });
 
   it("ignores an unknown preset directory and refuses an unknown section", async () => {
@@ -311,17 +311,17 @@ describe("ensurePresetGuidance", () => {
   it("heals a blank override file and does not fabricate custom preset files", async () => {
     const homeDir = await tempDir("dsh-guidance-home-");
     await mkdir(join(homeDir, "ptc"), { recursive: true });
-    await writeFile(join(homeDir, "ptc", "edit.md"), "   \n");
+    await writeFile(join(homeDir, "ptc", "apply-patch.md"), "   \n");
     await mkdir(join(homeDir, "custom"), { recursive: true });
     await writeFile(join(homeDir, "custom", "read.md"), "\n");
     await ensurePresetGuidance(homeDir);
 
-    const healed = await readFile(join(homeDir, "ptc", "edit.md"), "utf-8");
-    expect(healed.startsWith("---\norder: 1300\n---\n")).toBe(true);
+    const healed = await readFile(join(homeDir, "ptc", "apply-patch.md"), "utf-8");
+    expect(healed.startsWith("---\norder: 1350\n---\n")).toBe(true);
     expect(await readFile(join(homeDir, "custom", "read.md"), "utf-8")).toContain(
       "---\norder: 1100\n---",
     );
-    expect(existsSync(join(homeDir, "custom", "edit.md"))).toBe(false);
+    expect(existsSync(join(homeDir, "custom", "apply-patch.md"))).toBe(false);
   });
 });
 
@@ -339,25 +339,28 @@ describe("registerGuidanceSections", () => {
     process.env.DSH_HOME = dshHome;
     const home = guidanceHomeDir();
     await ensurePresetGuidance(home);
-    await saveOverride(join(home, "standard", "edit.md"), "---\norder: 77\n---\n\nOVERRIDE EDIT");
+    await saveOverride(
+      join(home, "standard", "apply-patch.md"),
+      "---\norder: 77\n---\n\nOVERRIDE EDIT",
+    );
 
     const warnings: string[] = [];
     const root = fakeRoot({ presetId: "standard", warnings });
-    const agent = fakeAgent({ withOrder: true, orders: { TOOL_READ: 900, TOOL_EDIT: 950 } });
+    const agent = fakeAgent({ withOrder: true, orders: { TOOL_READ: 900, TOOL_APPLY_PATCH: 950 } });
     const dispose = registerGuidanceSections(root, agent.ctx);
 
     expect([...agent.sections.keys()].sort()).toEqual([
-      "tool:edit",
+      "tool:apply_patch",
       "tool:read",
       "tool:undo_last_edit",
     ]);
-    expect(agent.sections.get("tool:edit")?.name).toBe("tool:edit");
-    expect(agent.sections.get("tool:edit")?.order).toBe(77);
-    expect(registeredText(agent.sections, "tool:edit")).toBe("OVERRIDE EDIT");
+    expect(agent.sections.get("tool:apply_patch")?.name).toBe("tool:apply_patch");
+    expect(agent.sections.get("tool:apply_patch")?.order).toBe(77);
+    expect(registeredText(agent.sections, "tool:apply_patch")).toBe("OVERRIDE EDIT");
     // WHY: the seeded read.md carries its compiled order, so the file wins over the slot.
     expect(agent.sections.get("tool:read")?.order).toBe(1100);
     expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
-    expect(agent.sections.get("tool:undo_last_edit")?.order).toBe(1310);
+    expect(agent.sections.get("tool:undo_last_edit")?.order).toBe(1360);
     expect(warnings).toEqual([]);
 
     dispose();
@@ -369,12 +372,12 @@ describe("registerGuidanceSections", () => {
     process.env.DSH_HOME = dshHome;
     const warnings: string[] = [];
     const root = fakeRoot({ presetId: "custom", warnings });
-    const agent = fakeAgent({ withOrder: true, orders: { TOOL_READ: 900, TOOL_EDIT: 950 } });
+    const agent = fakeAgent({ withOrder: true, orders: { TOOL_READ: 900, TOOL_APPLY_PATCH: 950 } });
     const dispose = registerGuidanceSections(root, agent.ctx);
     expect(agent.sections.get("tool:read")?.order).toBe(900);
-    expect(agent.sections.get("tool:edit")?.order).toBe(950);
+    expect(agent.sections.get("tool:apply_patch")?.order).toBe(950);
     // WHY: the undo section owns no harness slot and keeps its compiled order.
-    expect(agent.sections.get("tool:undo_last_edit")?.order).toBe(1310);
+    expect(agent.sections.get("tool:undo_last_edit")?.order).toBe(1360);
     expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
     expect(warnings).toEqual([]);
     dispose();
@@ -387,7 +390,7 @@ describe("registerGuidanceSections", () => {
     const agent = fakeAgent({ withOrder: false });
     const dispose = registerGuidanceSections(fakeRoot({ warnings }), agent.ctx);
     expect([...agent.sections.values()].map((section) => section.order)).toEqual([
-      1100, 1300, 1310,
+      1100, 1350, 1360,
     ]);
     expect(warnings).toEqual([]);
     dispose();
@@ -538,8 +541,19 @@ describe("registerGuidanceSections", () => {
 
     // WHY: a directory where the file belongs is the deterministic unreadable case — the stat
     // WHY: succeeds, the read throws, and the provider must fail open onto the compiled default.
-    await rm(join(home, "standard", "read.md"));
-    await mkdir(join(home, "standard", "read.md"), { recursive: true });
+    // WHY: registration kicks off an async materialization pass, so retry the rm+mkdir swap when
+    // WHY: that pass recreates the file between the two calls.
+    const unreadable = join(home, "standard", "read.md");
+    for (let attempt = 0; ; attempt += 1) {
+      await rm(unreadable, { recursive: true, force: true });
+      try {
+        await mkdir(unreadable, { recursive: true });
+        break;
+      } catch (error) {
+        if (attempt >= 9) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
     expect(registeredText(agent.sections, "tool:read")).toBe(renderSectionDefault("tool:read"));
     expect(warnings.some((warning) => warning.includes("could not be re-read"))).toBe(true);
     dispose();
