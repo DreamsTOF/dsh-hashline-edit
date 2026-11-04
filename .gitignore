@@ -192,3 +192,6 @@ __pycache__/
 # WHY: the skills tool rewrites this lock whenever a skill is installed or refreshed, so tracking
 # WHY: it turns every skill read into a dirty tree. It is derived state: regenerate it locally.
 skills-lock.json
+
+# AgentTeams state: roster/task archives written by the plugin, not repository content.
+.agent-teams/
