@@ -102,6 +102,73 @@ describe("plan: fragment mode", () => {
   });
 });
 
+describe("plan: fragment body context lines (F1)", () => {
+  it("keeps context and added lines in body order and drops removed lines", async () => {
+    const b = await baseline("ctx-body.ts", "alpha\nbeta\ngamma\n");
+    const loader = new MemoryPlanLoader();
+    loader.add(b);
+    const document = patchDocument(
+      updateOp("ctx-body.ts", [
+        fragmentHunk({
+          headerLine: 2,
+          lines: [
+            [" ", "beta"],
+            ["-", "gamma"],
+            ["+", "GAMMA"],
+          ],
+        }),
+      ]),
+    );
+    const result = await planApplyPatch(document, { cwd: CWD, sessionKey: "session-1", loader });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const mutation = result.plan.files[0]?.mutations[0];
+    expect(mutation?.lines).toEqual(["beta", "GAMMA"]);
+    expect(
+      applyPlannedMutations(["alpha", "beta", "gamma"], result.plan.files[0]!.mutations),
+    ).toEqual(["alpha", "beta", "GAMMA"]);
+  });
+
+  it("treats a context-only hunk as a no-op", async () => {
+    const b = await baseline("ctx-noop.ts", "alpha\nbeta\ngamma\n");
+    const loader = new MemoryPlanLoader();
+    loader.add(b);
+    const document = patchDocument(
+      updateOp("ctx-noop.ts", [fragmentHunk({ headerLine: 2, lines: [[" ", "beta"]] })]),
+    );
+    const result = await planApplyPatch(document, { cwd: CWD, sessionKey: "session-1", loader });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.plan.files).toEqual([]);
+    expect(result.plan.stats).toEqual({ filesChanged: 0, addedLines: 0, removedLines: 0 });
+  });
+
+  it("keeps a body context line when @@ context addressing moved the window", async () => {
+    const b = await baseline("ctx-address.ts", "start\nsame\nsame\nend\n");
+    const loader = new MemoryPlanLoader();
+    loader.add(b);
+    const document = patchDocument(
+      updateOp("ctx-address.ts", [
+        fragmentHunk({
+          headerLine: 3,
+          address: { kind: "context", text: "start" },
+          lines: [
+            [" ", "same"],
+            ["-", "same"],
+            ["+", "SAME"],
+          ],
+        }),
+      ]),
+    );
+    const result = await planApplyPatch(document, { cwd: CWD, sessionKey: "session-1", loader });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(
+      applyPlannedMutations(["start", "same", "same", "end"], result.plan.files[0]!.mutations),
+    ).toEqual(["start", "same", "SAME", "end"]);
+  });
+});
+
 describe("plan: path validation", () => {
   it("rejects a path that escapes the workspace", async () => {
     const loader = new MemoryPlanLoader();
