@@ -1,0 +1,67 @@
+/**
+ * Spec §10 bullets 8–10 — release and cleanup contract.
+ *
+ * These checks are repository-level rather than tool-level: the host/peer
+ * versions the target DSH requires, the final 0.2.0 package version, the
+ * apply_patch guidance document, and the removal of the retired `edit`
+ * surface. They fail until the cleanup/surface lanes land, which is the
+ * expected initial state for this acceptance suite.
+ *
+ * @module dsh-hashline-edit/test/apply-patch/release-contract
+ */
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+import { pathExists } from "./acceptance-helpers.js";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+interface PackageJson {
+  readonly version?: string;
+  readonly engines?: Record<string, string>;
+  readonly devDependencies?: Record<string, string>;
+}
+
+async function readPackageJson(): Promise<PackageJson> {
+  return JSON.parse(await readFile(join(repoRoot, "package.json"), "utf-8")) as PackageJson;
+}
+
+describe("apply_patch release contract — spec §10 items 8–10", () => {
+  it("declares the 0.2.2-alpha.3 host and peer ranges required by the repo convention", async () => {
+    const pkg = await readPackageJson();
+    expect(pkg.engines?.dsh).toBe(">=0.2.2-alpha.3 <0.2.3-0");
+    const dshPackages = Object.entries(pkg.devDependencies ?? {}).filter(([name]) =>
+      name.startsWith("@deepseek-ai/dsh-"),
+    );
+    expect(dshPackages.length).toBeGreaterThan(0);
+    for (const [name, version] of dshPackages) {
+      expect(version, `${name} must target 0.2.2-alpha.3`).toBe("0.2.2-alpha.3");
+    }
+    expect(pkg.devDependencies?.["@deepseek-ai/cordis"]).toBe("4.0.6-alpha.2");
+  });
+
+  it("ships version 0.2.0 for the final dsh branch", async () => {
+    const pkg = await readPackageJson();
+    expect(pkg.version).toBe("0.2.0");
+  });
+
+  it("ships the apply_patch guidance file and no retired edit prompt", async () => {
+    expect(await pathExists(join(repoRoot, "prompts", "apply-patch.md"))).toBe(true);
+    expect(await pathExists(join(repoRoot, "prompts", "edit.md"))).toBe(false);
+  });
+
+  it("documents apply_patch in README and GLOSSARY", async () => {
+    const readme = await readFile(join(repoRoot, "README.md"), "utf-8");
+    const glossary = await readFile(join(repoRoot, "GLOSSARY.md"), "utf-8");
+    expect(readme).toContain("apply_patch");
+    expect(glossary).toContain("apply_patch");
+  });
+
+  it("removes the edit registration from the dsh host entry", async () => {
+    const index = await readFile(join(repoRoot, "dsh", "index.ts"), "utf-8");
+    expect(index).not.toContain("buildEditTool");
+    expect(index).toContain("buildApplyPatchTool");
+  });
+});
