@@ -23,6 +23,9 @@ import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { loadP } from "../../src/prompts.js";
 import { APPLY_PATCH_TOOL_NAME, createApplyPatchTool } from "../../src/apply-patch/tool.js";
 import type { ApplyPatchTool } from "../../src/apply-patch/tool.js";
+
+/** Public tool name re-exported for host registration and surface tests. */
+export { APPLY_PATCH_TOOL_NAME };
 import type { ApplyPatchDetails, ApplyPatchToolResult } from "../../src/apply-patch/types.js";
 import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
 import { stopwatch } from "../metrics/events.js";
