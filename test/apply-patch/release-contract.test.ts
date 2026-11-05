@@ -2,7 +2,7 @@
  * Spec §10 bullets 8–10 — release and cleanup contract.
  *
  * These checks are repository-level rather than tool-level: the host/peer
- * versions the target DSH requires, the final 0.2.0 package version, the
+ * versions the target DSH requires, the final 0.2.1 package version, the
  * apply_patch guidance document, and the removal of the retired `edit`
  * surface. They fail until the cleanup/surface lanes land, which is the
  * expected initial state for this acceptance suite.
@@ -22,6 +22,7 @@ interface PackageJson {
   readonly version?: string;
   readonly engines?: Record<string, string>;
   readonly devDependencies?: Record<string, string>;
+  readonly peerDependencies?: Record<string, string>;
 }
 
 async function readPackageJson(): Promise<PackageJson> {
@@ -29,22 +30,26 @@ async function readPackageJson(): Promise<PackageJson> {
 }
 
 describe("apply_patch release contract — spec §10 items 8–10", () => {
-  it("declares the 0.2.2-alpha.3 host and peer ranges required by the repo convention", async () => {
+  it("declares the 0.2.2-rc.1 host and peer ranges required by the repo convention", async () => {
     const pkg = await readPackageJson();
-    expect(pkg.engines?.dsh).toBe(">=0.2.2-alpha.3 <0.2.3-0");
+    expect(pkg.engines?.dsh).toBe(">=0.2.2-rc.1 <0.2.3-0");
     const dshPackages = Object.entries(pkg.devDependencies ?? {}).filter(([name]) =>
       name.startsWith("@deepseek-ai/dsh-"),
     );
     expect(dshPackages.length).toBeGreaterThan(0);
     for (const [name, version] of dshPackages) {
-      expect(version, `${name} must target 0.2.2-alpha.3`).toBe("0.2.2-alpha.3");
+      expect(version, `${name} must target 0.2.2-rc.1`).toBe("0.2.2-rc.1");
+      expect(pkg.peerDependencies?.[name], `${name} must be a peer dependency`).toBe(
+        ">=0.2.2-rc.1 <0.2.3-0",
+      );
     }
-    expect(pkg.devDependencies?.["@deepseek-ai/cordis"]).toBe("4.0.6-alpha.2");
+    expect(pkg.devDependencies?.["@deepseek-ai/cordis"]).toBe("4.1.0");
+    expect(pkg.peerDependencies?.["@deepseek-ai/cordis"]).toBe("~4.1.0");
   });
 
-  it("ships version 0.2.0 for the final dsh branch", async () => {
+  it("ships version 0.2.1 for the DSH 0.2.2-rc.1 compatibility release", async () => {
     const pkg = await readPackageJson();
-    expect(pkg.version).toBe("0.2.0");
+    expect(pkg.version).toBe("0.2.1");
   });
 
   it("ships the apply_patch guidance file and no retired edit prompt", async () => {

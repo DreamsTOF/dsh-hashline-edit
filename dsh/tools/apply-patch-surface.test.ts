@@ -126,6 +126,7 @@ function fakeDefinition(name: string): ToolDefinition {
 
 function createHarness(options: { failApplyPatch?: boolean } = {}): Harness {
   const globalTools = new Map<string, ToolDefinition>([
+    ["apply_patch", fakeDefinition("apply_patch")],
     ["edit", fakeDefinition("edit")],
     ["str_replace_editor", fakeDefinition("str_replace_editor")],
     ["write", fakeDefinition("write")],
@@ -405,8 +406,8 @@ describe("apply_patch tool definition", () => {
   });
 });
 
-describe("native edit hiding on the 0.2.2-alpha.3 surface", () => {
-  it("registers read/apply_patch/undo_last_edit and hides edit/str_replace_editor, keeping write", () => {
+describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
+  it("registers read/apply_patch/undo_last_edit and hides write/edit/str_replace_editor", () => {
     const harness = createHarness();
     installAgentTools(harness.root, harness.agent);
 
@@ -414,15 +415,18 @@ describe("native edit hiding on the 0.2.2-alpha.3 surface", () => {
     expect(names).toContain("read");
     expect(names).toContain("apply_patch");
     expect(names).toContain("undo_last_edit");
-    expect(names).toContain("write");
+    expect(names).not.toContain("write");
     expect(names).not.toContain("edit");
     expect(names).not.toContain("str_replace_editor");
-    expect(harness.restrictCalls).toEqual([{ deny: ["edit", "str_replace_editor"] }]);
+    expect(harness.restrictCalls).toEqual([
+      { deny: ["write", "edit", "str_replace_editor", "apply_patch"] },
+    ]);
     expect(harness.warnings).toEqual([]);
   });
 
-  it("empties tool:edit guidance and strips PTC SDK members at assembly", async () => {
+  it("empties tool:write/tool:edit guidance and strips PTC SDK members at assembly", async () => {
     const harness = createHarness();
+    harness.setSection("tool:write", "BUILT-IN WRITE GUIDANCE");
     harness.setSection("tool:edit", "BUILT-IN EDIT GUIDANCE");
     harness.setSection(
       "tools:sdk",
@@ -443,17 +447,19 @@ describe("native edit hiding on the 0.2.2-alpha.3 surface", () => {
     installAgentTools(harness.root, harness.agent);
 
     const assembly = await harness.assemble();
+    const write = assembly.sections.find((section) => section.name === "tool:write");
     const edit = assembly.sections.find((section) => section.name === "tool:edit");
     const apply = assembly.sections.find((section) => section.name === "tool:apply_patch");
     const sdk = assembly.sections.find((section) => section.name === "tools:sdk");
+    expect(write?.text).toBe("");
     expect(edit?.text).toBe("");
     expect(apply?.text).toContain("apply_patch");
     expect(sdk?.text).not.toContain("  edit:");
+    expect(sdk?.text).not.toContain("  write:");
     expect(sdk?.text).toContain("  read:");
-    expect(sdk?.text).toContain("  write:");
     expect(harness.guards).toHaveLength(1);
     expect(harness.guards[0]?.({ name: "edit" })).toContain("apply_patch");
-    expect(harness.guards[0]?.({ name: "write" })).toBeUndefined();
+    expect(harness.guards[0]?.({ name: "write" })).toContain("apply_patch");
   });
 
   it("does not install the hide layer when apply_patch registration fails", async () => {
@@ -466,7 +472,7 @@ describe("native edit hiding on the 0.2.2-alpha.3 surface", () => {
     expect(names).toContain("write");
     expect(names).toContain("read");
     expect(names).toContain("undo_last_edit");
-    expect(names).not.toContain("apply_patch");
+    expect(names).toContain("apply_patch"); // the native fallback stays visible
     expect(harness.restrictCalls).toEqual([]);
     expect(harness.guards).toEqual([]);
     expect(harness.warnings.some((line) => line.includes("apply_patch registration failed"))).toBe(
@@ -488,7 +494,7 @@ describe("native edit hiding on the 0.2.2-alpha.3 surface", () => {
     expect(names).toContain("edit");
     expect(names).not.toContain("str_replace_editor");
     expect(names).toContain("write");
-    expect(harness.restrictCalls).toEqual([{ deny: ["str_replace_editor"] }]);
+    expect(harness.restrictCalls).toEqual([{ deny: ["str_replace_editor", "apply_patch"] }]);
   });
 
   it("drops the restriction, the guard and the assembly listener on dispose", async () => {

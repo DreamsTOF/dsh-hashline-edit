@@ -43,10 +43,10 @@ services, it belongs here.
   `ctx.get(...)` so a composition without them still loads.
 - `apply(rootCtx, config?)` — subscribes to `agent/created`; each agent is
   installed at most once and every registration lives in that agent's own
-  effect. The built-in `read` is shadowed; the native `edit`/`str_replace_editor`
-  schemas are hidden for that agent only, unless `hideNativeWriteTools: false`
-  turns that off or `hiddenToolNames` extends the set. `write` stays visible.
-  Every registration unwinds on disposal.
+  effect. The built-in `read` is shadowed; the native
+  `write`/`edit`/`str_replace_editor` schemas are hidden for that agent only,
+  unless `hideNativeWriteTools: false` turns that off or `hiddenToolNames`
+  extends the set. Every registration unwinds on disposal.
 
 The lane module contract is fixed by `contracts.ts`:
 `dsh/tools/read.ts` exports `buildReadTool`, `dsh/tools/apply-patch.ts`
@@ -140,8 +140,8 @@ log a warning). Only the three sections are registered.
 
 ## Write hook
 
-`dsh/write-hook.ts` leaves the host's built-in `write` in place and integrates
-around it with two `tools` listeners:
+`dsh/write-hook.ts` integrates the host's built-in `write` when a profile keeps
+it visible (the default hide layer removes it) with two `tools` listeners:
 
 - `tools/pre-execute` runs the served-echo guard: a `write` whose payload
   reproduces a served `HASH│content` row is refused (or accepted for a literal

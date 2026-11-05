@@ -1,8 +1,8 @@
 /**
- * Hide the native edit-class tools so every precise text change goes through
+ * Hide the native file-mutation tools so every text change goes through
  * `apply_patch` — the one mutation entry point of the v4 surface.
  *
- * DSH 0.2.2-alpha.3 owns tool declarations in the tool registry, not in the
+ * DSH 0.2.2-rc.1 owns tool declarations in the tool registry, not in the
  * `system-prompt/assemble` waterfall: the waterfall receives sections, contexts
  * and variables only. The authoritative schema filter is therefore the
  * per-agent registry restriction (`tools.restrict({ deny })`), which removes a
@@ -20,23 +20,24 @@
  * 3. `tools.guard` is the monotonic execution backstop for a stale schema or
  *    any residual binding.
  *
- * `write` stays visible on purpose: whole-file replacement has no operation in
- * `apply_patch` (`*** Add File:` refuses to overwrite), so hiding it would leave
- * a rewrite with nowhere to go. Callers that want it gone can list it in
- * `hiddenToolNames`.
+ * `write` is hidden with `edit`/`str_replace_editor`. A whole-file replacement
+ * is one `*** Update File:` identity hunk spanning every served line with `+`
+ * lines for the new content, so no native mutation tool has to stay visible.
+ * The native `apply_patch` name is also denied in the inherited/preset layer
+ * when it exists; the plugin's own scoped registration shadows it otherwise.
  *
  * The layer is installed only when `apply_patch` actually registered: hiding
- * the native editors while owning no replacement would leave the profile with
- * no way to change a file.
+ * the native mutation tools while owning no replacement would leave the
+ * profile with no way to change a file.
  *
  * @module dsh-hashline-edit/hide
  */
 
-/** Native edit-class tools this plugin replaces: precise in-place text edits. */
-const NATIVE_WRITE_TOOLS: readonly string[] = ["edit", "str_replace_editor"];
+/** Native file-mutation tools this plugin replaces: write, edit and the opt-in editor. */
+const NATIVE_WRITE_TOOLS: readonly string[] = ["write", "edit", "str_replace_editor"];
 
 /** Guidance sections owned by the hidden tools. */
-const GUIDANCE_SECTIONS: ReadonlySet<string> = new Set(["tool:edit"]);
+const GUIDANCE_SECTIONS: ReadonlySet<string> = new Set(["tool:write", "tool:edit"]);
 
 /** A boolean config value, or a live getter (used when a host exposes volatile config). */
 type BooleanSource = boolean | (() => boolean);
@@ -45,7 +46,7 @@ type BooleanSource = boolean | (() => boolean);
 export interface NativeHideConfig {
   /** The registered replacement tool name, protected from `hiddenToolNames`. */
   readonly toolName: string;
-  /** Hide `edit`/`str_replace_editor`; defaults to true. */
+  /** Hide `write`/`edit`/`str_replace_editor`; defaults to true. */
   readonly hideNativeWriteTools?: BooleanSource;
   /** Extra global tool names to hide alongside the native set. */
   readonly hiddenToolNames?: readonly string[];
@@ -113,7 +114,7 @@ function nativeWriteDenial(toolName: string, name: string): string {
   return (
     `\`${name}\` is disabled in this profile: precise and batch text changes go through \`${toolName}\` operations. ` +
     "Collect every planned file change into one call. Reading stays with `read`, `glob`, and `grep`; " +
-    "whole-file replacement stays with `write`."
+    "whole-file replacement is one `*** Update File:` identity hunk spanning every served line."
   );
 }
 
@@ -305,17 +306,32 @@ export function registerNativeToolHiding(
   );
   const disposers: Array<() => void> = [];
 
-  if (restrictable.size > 0) {
-    try {
-      const dispose = agent.tools?.restrict?.({ deny: [...restrictable] });
-      if (dispose !== undefined) disposers.push(dispose);
-    } catch (error) {
-      // WHY: the guard and the guidance blanking still hold the contract finite;
-      // WHY: a registry that cannot compile the deny filter must not kill the tools.
+  if (restrictable.size > 0 || configured.length > 0) {
+    // WHY: include our own tool name in the deny probe to mask a native
+    // WHY: `apply_patch` in a preset layer. The plugin's own scoped
+    // WHY: registration is exempt from restrictions, so the model still sees
+    // WHY: exactly one `apply_patch` (the plugin's). When the running profile
+    // WHY: does not mount a native apply_patch, the probe is rejected as an
+    // WHY: unknown name and the retry denies only the tools that exist.
+    let restrictError: unknown;
+    const attemptRestrict = (names: readonly string[]): (() => void) | undefined => {
+      if (names.length === 0) return undefined;
+      try {
+        const dispose = agent.tools?.restrict?.({ deny: [...names] });
+        return dispose === undefined ? undefined : dispose;
+      } catch (error) {
+        restrictError = error;
+        return undefined;
+      }
+    };
+    const dispose =
+      attemptRestrict([...restrictable, config.toolName]) ?? attemptRestrict([...restrictable]);
+    if (dispose !== undefined) disposers.push(dispose);
+    else if (restrictable.size > 0) {
       warn(
         rootCtx,
         `could not restrict native tools (${restrictable.size}): ${
-          error instanceof Error ? error.message : String(error)
+          restrictError instanceof Error ? restrictError.message : String(restrictError)
         }`,
       );
     }

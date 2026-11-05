@@ -4,8 +4,10 @@
  * On every `agent/created`, install the hashline tools on the AGENT's
  * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
- * when the agent is disposed. The built-in `write` stays in place; the
- * platform lane's write hook integrates with it.
+ * when the agent is disposed. The native `write`, `edit` and
+ * `str_replace_editor` schemas are hidden on the same scope so `apply_patch`
+ * is the only file-mutation entry point; the write hook still integrates a
+ * built-in `write` when a profile chooses to keep it visible.
  *
  * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
  * `ctx.fs` bridge is optional and resolved with `ctx.get`, so a minimal
@@ -43,9 +45,9 @@ export const inject = ["tools", "systemPrompt"];
 /** The plugin configuration the loader passes as the second `apply` argument. */
 export interface PluginConfig {
   /**
-   * Hide the native `edit`/`str_replace_editor` tools so every precise text
-   * change goes through `apply_patch`. Defaults to true. `write` is not in
-   * that set on purpose: whole-file replacement has no apply_patch operation.
+   * Hide the native `write`/`edit`/`str_replace_editor` tools so every file
+   * mutation goes through `apply_patch`. Defaults to true. A whole-file
+   * replacement is one `*** Update File:` identity hunk over the served range.
    */
   hideNativeWriteTools?: boolean;
   /** Extra global tool names to hide alongside the native write set. */
