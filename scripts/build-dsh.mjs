@@ -114,12 +114,25 @@ async function bundle() {
     metafile: true,
     external: EXTERNALS,
     alias: { [PI_PACKAGE]: HOST_COMPAT },
+    // ADR-0020: bake the anchor width into the bundle as a literal so the shipped plugin never
+    // reads an environment variable at runtime. PI_BETTER_EDIT_ANCHOR_WIDTH=3 builds a fully
+    // 3-char artifact; unset builds the 4-char default.
+    define: { __ANCHOR_WIDTH__: String(anchorWidth()) },
     logLevel: "warning",
   });
   if (result.metafile === undefined)
     fail("esbuild returned no metafile; externalization unchecked");
   else assertExternalContract(result.metafile);
   assertOutput(OUTFILE);
+}
+
+/** Resolve the anchor width baked into this build (build-time only, default 4). */
+function anchorWidth() {
+  const raw = process.env.PI_BETTER_EDIT_ANCHOR_WIDTH?.trim();
+  if (raw === undefined || raw === "") return 4;
+  if (raw === "3") return 3;
+  if (raw === "4") return 4;
+  fail(`PI_BETTER_EDIT_ANCHOR_WIDTH must be 3 or 4 (got ${JSON.stringify(raw)})`);
 }
 
 /** Emit the public declarations through the dsh tsconfig (pi aliased to the shim). */
@@ -150,7 +163,7 @@ try {
   emitTypes();
   const bytes = statSync(OUTFILE).size;
   console.log(
-    `build-dsh: wrote ${relative(ROOT, OUTFILE)} (${bytes} bytes) and ${relative(ROOT, TYPES_DIR)}/`,
+    `build-dsh: wrote ${relative(ROOT, OUTFILE)} (${bytes} bytes, anchor width ${anchorWidth()}) and ${relative(ROOT, TYPES_DIR)}/`,
   );
 } catch (error) {
   if (error instanceof BuildFailure) {

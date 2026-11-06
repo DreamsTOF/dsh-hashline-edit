@@ -124,7 +124,21 @@ export const CANON_VERSION = 3;
  * cache key carries both (`${CANON_VERSION}:${ANCHOR_GENERATION}:${checksum}`), so a canon-only change
  * misses the cache without invalidating anchor state while a generation change invalidates both.
  */
-export const ANCHOR_GENERATION = 1;
+/**
+ * The file-scoped anchor-derivation generation. It covers the width (`HASH_LEN`, `ALPHA`,
+ * `HASH_SPACE`/`USABLE_HASH_SPACE`), the (path, content) seeding, the all-digit reservation and the
+ * probe stride. Bump it whenever any of those change.
+ *
+ * WHY it is a function of the width: the width is a build-time switch (ADR-0020: default 4, optional
+ * 3), so a width change MUST flip the generation or a store written at one width could be read at
+ * another. Width 4 stays generation 1 — the original persisted generation — so existing stores keep
+ * their anchors; width 3 gets generation 2, and any future width gets `100 + width`.
+ */
+export function anchorGenerationFor(width: number): number {
+  return width === 4 ? 1 : width === 3 ? 2 : 100 + width;
+}
+
+export const ANCHOR_GENERATION = anchorGenerationFor(HASH_LEN);
 
 /**
  * WHY: an explicit code-point list, never a Unicode property escape — \p{White_Space} and \p{Cf}

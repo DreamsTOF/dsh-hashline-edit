@@ -31,23 +31,23 @@ import { fileURLToPath } from "node:url";
 
 const N = 200_000;
 
-// Live width and alphabet, asserted against src/hashline/alphabet.ts below.
-const WIDTH = 4;
+// Live width (ADR-0020: env-configurable at build, default 4) and alphabet, asserted against source.
+const WIDTH_RAW = process.env.PI_BETTER_EDIT_ANCHOR_WIDTH?.trim();
+const WIDTH = WIDTH_RAW === "3" ? 3 : 4;
 const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 const alphabetSrc = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "..", "src", "hashline", "alphabet.ts"),
   "utf8",
 );
-const liveWidth = Number(alphabetSrc.match(/export const HASH_LEN = (\d+);/)?.[1]);
 const liveAlpha = alphabetSrc.match(/export const ALPHA = "([^"]+)";/)?.[1];
 
-if (!Number.isInteger(liveWidth) || typeof liveAlpha !== "string") {
-  console.error("measure-served-budget: cannot parse HASH_LEN/ALPHA from src/hashline/alphabet.ts");
+if (typeof liveAlpha !== "string") {
+  console.error("measure-served-budget: cannot parse ALPHA from src/hashline/alphabet.ts");
   process.exitCode = 1;
-} else if (liveWidth !== WIDTH || liveAlpha !== ALPHA) {
+} else if (liveAlpha !== ALPHA) {
   console.error(
-    `measure-served-budget: stale probe literals (probe WIDTH=${WIDTH} ALPHA[${ALPHA.length}] vs live HASH_LEN=${liveWidth} ALPHA[${liveAlpha.length}]); update the probe to the live width and re-run.`,
+    `measure-served-budget: stale probe alphabet (probe ALPHA[${ALPHA.length}] vs live ALPHA[${liveAlpha.length}]); update the probe and re-run.`,
   );
   process.exitCode = 1;
 } else {
@@ -56,7 +56,7 @@ if (!Number.isInteger(liveWidth) || typeof liveAlpha !== "string") {
 
 function main() {
   console.log(
-    `width check: HASH_LEN=${WIDTH}, alphabet=${ALPHA.length} chars (matches src/hashline/alphabet.ts)`,
+    `width check: HASH_LEN=${WIDTH} (PI_BETTER_EDIT_ANCHOR_WIDTH default 4), alphabet=${ALPHA.length} chars (matches src/hashline/alphabet.ts)`,
   );
 
   // Distinct WIDTH-char spellings over the live 62-char alphabet.

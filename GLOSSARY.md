@@ -1,6 +1,6 @@
 # Hashline Edit
 
-A hash-anchored file-editing extension for DeepSeek Harness (dsh): every line of a file carries a stable 4-char hash derived from (canonical path, line content), and modifications are expressed through the single `apply_patch` tool, failing closed rather than relocating silently. There is no `edit` tool and no pi host support.
+A hash-anchored file-editing extension for DeepSeek Harness (dsh): every line of a file carries a stable 3- or 4-char hash derived from (canonical path, line content), and modifications are expressed through the single `apply_patch` tool, failing closed rather than relocating silently. The width is fixed per build (`PI_BETTER_EDIT_ANCHOR_WIDTH`, 3 or 4, default 4 — ADR-0020) and inlined into the bundle, with the anchor generation keyed to it. There is no `edit` tool and no pi host support.
 
 ## Language
 
