@@ -32,6 +32,7 @@ import {
 import { buildReadTool } from "./read.js";
 import { DshToolError } from "./errors.js";
 
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 /**
  * WHY a runtime specifier: `dsh/tools/apply-patch.ts` is delivered by the surface
  * lane (A4). A variable specifier keeps this file type-checking and knip-clean
@@ -173,7 +174,9 @@ describe("dsh surface — apply_patch registration", () => {
       expect(failure.message).toContain("[E_UNIQUE_MATCH]");
       // reject-and-serve survives the host boundary: the current rows ride either the
       // pre-rendered served block or the message itself.
-      expect(failure.servedBlock || failure.message).toMatch(/[A-Za-z0-9]{4}│retries: 3/u);
+      expect(failure.servedBlock || failure.message).toMatch(
+        new RegExp(`[A-Za-z0-9]{${HASH_LEN}}│retries: 3`, "u"),
+      );
     },
   );
 });

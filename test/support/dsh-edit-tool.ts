@@ -88,12 +88,12 @@ const EDIT_PARAMETERS = {
         anchor_from: {
           type: "string",
           required: true,
-          description: "Bare 4-char hash anchor of the first range line (inclusive)",
+          description: "Bare hash anchor of the first range line (inclusive)",
         },
         anchor_to: {
           type: "string",
           required: true,
-          description: "Bare 4-char hash anchor of the last range line (inclusive)",
+          description: "Bare hash anchor of the last range line (inclusive)",
         },
         at: {
           oneOf: [
@@ -124,12 +124,12 @@ const EDIT_PARAMETERS = {
                 anchor_from: {
                   type: "string",
                   required: true,
-                  description: "Bare 4-char hash anchor of the served span's first line",
+                  description: "Bare hash anchor of the served span's first line",
                 },
                 anchor_to: {
                   type: "string",
                   required: true,
-                  description: "Bare 4-char hash anchor of the served span's last line",
+                  description: "Bare hash anchor of the served span's last line",
                 },
                 file: {
                   oneOf: [

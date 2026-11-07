@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import { beforeAll, afterAll, vi } from "vitest";
 import { initHasher } from "../../src/hashline/hash-identity.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 import { shutdownHashStore } from "../../src/hash-store";
 import { diagnosticsLogPath } from "../../src/diagnostics";
 import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
@@ -437,7 +438,7 @@ export function extractHash(line: string): string {
  * addressing rows, and the header is chrome, not a row.
  */
 export function anchorRows(text: string): string[] {
-  return text.split("\n").filter((line) => /^[A-Za-z0-9]{4}│/.test(line));
+  return text.split("\n").filter((line) => new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}│`).test(line));
 }
 
 export function expectedEditContent(

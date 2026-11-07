@@ -38,6 +38,7 @@ import {
   upsertSnapshotsFor,
 } from "../../src/snapshot-store/index.js";
 import { resolveTarget } from "../../src/fs-write.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 // WHY: the adoption counter lives on the store seam itself; wrapping the real
 // WHY: exports keeps every other path executing the production implementation.
 vi.mock("../../src/snapshot-store/index.js", async (importOriginal) => {
@@ -53,7 +54,7 @@ const CONTENT_A = "alpha\nbravo\ncharlie\ndelta\n";
 // WHY: change an identity that failed to advance would otherwise hide (ADR-0043).
 const CONTENT_B = "alphA\nbravO\ncharliE\ndeltA\n";
 
-const HASH_ROW = /^([A-Za-z0-9]{4})│(.*)$/;
+const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
 
 interface SnapshotRow {
   snapshot_id: number;

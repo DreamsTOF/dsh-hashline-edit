@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MetricSink } from "../../dsh/metrics/events.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 
 import {
   changedLinesOf,
@@ -57,7 +58,9 @@ describe("metrics instrument extraction branches", () => {
   });
 
   it("counts only HASH row-shaped lines", () => {
-    expect(servedLineCount("aaaa│one\nplain\nbbbb│two")).toBe(2);
+    const a = "a".repeat(HASH_LEN);
+    const b = "b".repeat(HASH_LEN);
+    expect(servedLineCount(`${a}│one\nplain\n${b}│two`)).toBe(2);
   });
 
   it("extracts edit details numbers and warnings defensively", () => {

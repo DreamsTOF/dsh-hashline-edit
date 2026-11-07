@@ -49,6 +49,7 @@ import { buildReadTool } from "./tools/read.js";
 import { buildUndoTool } from "./tools/undo.js";
 import { createWriteHooks, defaultWriteHookDeps } from "./write-hook.js";
 
+import { HASH_LEN } from "../src/hashline/alphabet.js";
 beforeAll(async () => {
   await initHasher();
 });
@@ -58,7 +59,7 @@ afterAll(() => {
 });
 
 const SESSION = "fs-observed-session";
-const HASH_ROW = /^([A-Za-z0-9]{4})│/u;
+const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│`, "u");
 
 const sandbox: SandboxController = {
   escalationModes: [],
@@ -73,7 +74,7 @@ const sandbox: SandboxController = {
 /** Anchor of one served row, so a following edit has a resolvable lease. */
 function anchorAt(text: string, index: number): string {
   const rows = text.split("\n").filter((line) => HASH_ROW.test(line));
-  return rows[index]?.slice(0, 4) ?? "";
+  return rows[index]?.slice(0, HASH_LEN) ?? "";
 }
 
 /**

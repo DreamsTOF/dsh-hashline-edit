@@ -18,6 +18,7 @@ import type { FileIO, SandboxController } from "../../dsh/contracts.js";
 import { buildReadTool } from "../../dsh/tools/read.js";
 import { createApplyPatchTool, type ApplyPatchTool } from "../../src/apply-patch/tool.js";
 import type { ApplyPatchContext, ApplyPatchToolResult } from "../../src/apply-patch/types.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 
 /** The local byte-oriented FileIO the dsh read tool consumes (same shape as its own tests). */
 export const nodeFileIO: FileIO = {
@@ -72,7 +73,7 @@ export interface AnchorRow {
   readonly content: string;
 }
 
-const ANCHOR_ROW = /^([A-Za-z0-9]{4})│(.*)$/u;
+const ANCHOR_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`, "u");
 
 /** Every anchored row in a served block, in order; chrome lines are ignored. */
 export function anchorRows(text: string): AnchorRow[] {

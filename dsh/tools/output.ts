@@ -29,6 +29,8 @@ import type {
   ValueSchemaSpec,
 } from "@deepseek-ai/dsh-tools";
 
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
+
 /** One model-facing text block; the upstream tools emit nothing else today. */
 export interface TextContentBlock {
   type: "text";
@@ -66,11 +68,11 @@ export interface HashlineResultMeta {
 }
 
 /**
- * One row of the annotated diff projection: a ` `/`+`/`-` marker, the 4-character anchor, the `│`
+ * One row of the annotated diff projection: a ` `/`+`/`-` marker, the anchor, the `│`
  * separator, then the line. A marker row — ` ... [N lines untouched] ...`, ` - ... [N lines
  * deleted] ...` — carries no `│`, so it ends a hunk instead of joining one.
  */
-const DIFF_ROW = /^([ +-]).{4}│(.*)$/u;
+const DIFF_ROW = new RegExp(`^([ +-]).{${HASH_LEN}}│(.*)$`, "u");
 
 /** The `--- <path> ---` header the multi-file projection puts above each file's own diff. */
 const DIFF_FILE_HEADER = /^--- (.+) ---$/u;

@@ -49,6 +49,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage --coverage.thresholds.lines=85 --coverage.thresholds.statements=85 --coverage.thresholds.functions=85 --coverage.thresholds.branches=80",
     "test:win": "vitest run --config vitest.config.windows.ts",
+    "test:win:3": "node scripts/test-width.mjs 3 dsh",
     "test:win:coverage": "vitest run --config vitest.config.windows.ts --coverage --coverage.thresholds.lines=85 --coverage.thresholds.statements=85 --coverage.thresholds.functions=85 --coverage.thresholds.branches=80",
     "lint": "oxlint . && knip --max-issues 0",
     "lint:knip": "knip --max-issues 0",

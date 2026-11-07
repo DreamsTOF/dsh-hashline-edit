@@ -13,6 +13,7 @@ import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
 import type { SandboxController, ToolDependencies } from "../contracts.js";
 import { loadP } from "../../src/prompts.js";
 import { initHasher } from "../../src/hashline/hash-identity.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 import {
   anchorRows,
   extractHash,
@@ -23,6 +24,8 @@ import {
   withTempDir,
   withTempFile,
 } from "../../test/support/fixtures.js";
+
+const ANCHOR = "A".repeat(HASH_LEN);
 import { createLocalFileIO } from "../fs.js";
 import { buildEditTool } from "../../test/support/dsh-edit-tool.js";
 import { DshToolError } from "./errors.js";
@@ -549,7 +552,7 @@ describe("dsh tool presentation", () => {
     const project = (diff: string): Hunks =>
       projectMeta(definition, { file: "a.ts" }, { content: [], details: { diff } }) as Hunks;
     const hunk = (index: number, pad: number): string =>
-      `--- f${index}.ts ---\n AAAA│ctx\n-AAAA│old${index}${"o".repeat(pad)}\n+AAAA│new${index}${"n".repeat(pad)}`;
+      `--- f${index}.ts ---\n ${ANCHOR}│ctx\n-${ANCHOR}│old${index}${"o".repeat(pad)}\n+${ANCHOR}│new${index}${"n".repeat(pad)}`;
 
     // WHY: the count cap binds first — 30 small hunks keep exactly the first 24, in file order.
     const many = project(Array.from({ length: 30 }, (_unused, index) => hunk(index, 0)).join("\n"));
@@ -573,7 +576,7 @@ describe("dsh tool presentation", () => {
     // WHY: one side larger than a hunk budget IS cut, with an explicit marker, so a reader never
     // WHY: mistakes the cut for the end of the change.
     const oversized = project(
-      `--- big.ts ---\n AAAA│ctx\n-AAAA│${"o".repeat(3_000)}\n+AAAA│${"n".repeat(3_000)}`,
+      `--- big.ts ---\n ${ANCHOR}│ctx\n-${ANCHOR}│${"o".repeat(3_000)}\n+${ANCHOR}│${"n".repeat(3_000)}`,
     );
     const marker = "\n… (truncated)";
     expect(oversized.diffs).toHaveLength(1);

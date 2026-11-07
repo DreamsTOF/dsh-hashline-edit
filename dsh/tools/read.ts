@@ -108,13 +108,7 @@ import { resolveToolContext, upstreamContext } from "./context.js";
 const READ_TOOL_NAME = "read";
 
 const READ_DESCRIPTION =
-  "Read a file as hash-anchored rows (`HASH│content`). In the default `served` mode the 4-character " +
-  "anchor before each line is the line identity an `apply_patch` identity hunk must use, and every row shown is " +
-  "recorded as served for this session. `verbatim` mode returns the same page as plain text with " +
-  "no anchors, so nothing is served. Supports a single offset/limit page, several line windows " +
-  "(offset/limit or around_anchor ± radius). UTF-8 only: a file whose bytes are not valid UTF-8 " +
-  "is refused instead of decoded. A small requested window may widen to its enclosing function, " +
-  "method or section; a `[widened …]` note names the block that was served.";
+  'Read a UTF-8 text file as hash-anchored `HASH│content` rows; each anchor is the `apply_patch` identity for that line. Served mode is the default; `mode: "verbatim"` returns plain text with no anchors. Supports offset/limit pages and `windows` (offset/limit or around_anchor).';
 /** The render modes admission accepts; `served` is the default. */
 const RENDER_MODES = ["served", "verbatim"] as const;
 
@@ -519,7 +513,7 @@ async function recordServed(
 export interface ServedFileLine {
   /** 1-based line number the anchor addresses. */
   readonly line: number;
-  /** The line's 4-character anchor, usable by `apply_patch`. */
+  /** The line's served anchor, usable by `apply_patch`. */
   readonly hash: string;
   /** The line's decoded text, without the anchor prefix. */
   readonly text: string;
@@ -868,10 +862,7 @@ export function buildReadTool(
       },
       windows: {
         type: "array",
-        description:
-          `Optional array of up to ${MAX_READ_WINDOWS} line windows to read in a single call. ` +
-          "Each window is either an offset/limit range or an around_anchor radius around a " +
-          "4-character anchor this session served; every served row is usable in one edit.",
+        description: `Optional array of up to ${MAX_READ_WINDOWS} windows, each an offset/limit range or an around_anchor + radius around a served anchor.`,
         items: {
           oneOf: [
             {
@@ -881,8 +872,7 @@ export function buildReadTool(
                 around_anchor: {
                   type: "string",
                   required: true,
-                  description:
-                    "A 4-character anchor this session served: the window centres on its line",
+                  description: "A served anchor: the window centres on its line",
                 },
                 radius: {
                   type: "number",
@@ -913,9 +903,7 @@ export function buildReadTool(
         type: "string",
         enum: RENDER_MODES,
         description:
-          'Render mode: "served" (default) returns each line as a 4-character anchor plus content ' +
-          'and records every shown row as served; "verbatim" returns the same lines as plain text ' +
-          "with no anchors and serves nothing, so an edit cannot target those lines.",
+          "`served` (default) returns `HASH│content` rows and records them as served; `verbatim` returns plain text with no anchors.",
       },
     },
     output: {

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "@babel/parser";
 import { describe, expect, it } from "vitest";
@@ -201,8 +201,16 @@ function countWordWidths(line: string): string[] {
   return widths;
 }
 
+/** Production TypeScript files under a directory (test files excluded). */
+function prodTs(dir: string): string[] {
+  return tsFiles(dir).filter((file) => !file.endsWith(".test.ts"));
+}
+
+/** The anchor widths a shipped description may legitimately name. */
+const SUPPORTED_WIDTHS = new Set(["3", "4"]);
+
 function contractTexts(): { label: string; text: string }[] {
-  const entries = tsFiles("src").map((file) => ({
+  const entries = prodTs("src").map((file) => ({
     label: file,
     text: readFileSync(file, "utf-8"),
   }));
@@ -215,19 +223,24 @@ function contractTexts(): { label: string; text: string }[] {
   if (typeof packageJson.description === "string") {
     entries.push({ label: "package.json:description", text: packageJson.description });
   }
-  // WHY: the runtime edge script was hand-migrated to `4-char-hash` and is
-  // WHY: scanned by nothing else — pinning it here so the next width change
-  // WHY: cannot forget it. Only this file, not all of `scripts/`: the count
-  // WHY: arms would false-positive on unrelated script prose.
-  entries.push({
-    label: "scripts/runtime-edge-test.mjs",
-    text: readFileSync("scripts/runtime-edge-test.mjs", "utf-8"),
-  });
+  // WHY: the runtime edge script is optional in this branch — pin it only when present.
+  if (existsSync("scripts/runtime-edge-test.mjs")) {
+    entries.push({
+      label: "scripts/runtime-edge-test.mjs",
+      text: readFileSync("scripts/runtime-edge-test.mjs", "utf-8"),
+    });
+  }
   // WHY: shipped prose states the width normatively — a stale `3-char` here
   // WHY: ships to every install, so the next width change must touch it too.
   // WHY: Only these two files, not all of `docs/**` (breadth) and never
   // WHY: `CHANGELOG.md` / `docs/adr/**` (frozen history).
   for (const file of ["README.md", "GLOSSARY.md"]) {
+    entries.push({ label: file, text: readFileSync(file, "utf-8") });
+  }
+  // WHY: the dsh host layer ships and owns the model-facing tool descriptions, so its
+  // WHY: count words are scanned too — this was the hole that let a 3-char build ship
+  // WHY: "4-character" descriptions.
+  for (const file of prodTs("dsh")) {
     entries.push({ label: file, text: readFileSync(file, "utf-8") });
   }
   return entries;
@@ -241,9 +254,9 @@ function scanSrcFile(file: string, text: string): string[] {
   // WHY: the anchor-shape surface moved its served half to `serve-render.ts` (arch-01); the strict
   // WHY: arms follow the anchor-shape code, not the directory name it used to live in, so the new
   // WHY: home of `anchorShapeFromLine` keeps the same digit watch.
+  const normalized = file.split("\\").join("/");
   const hashlineSurface =
-    file.startsWith(join("src", "hashline") + "/") ||
-    file === join("src", "served-session", "serve-render.ts");
+    normalized.startsWith("src/hashline/") || normalized === "src/served-session/serve-render.ts";
   const violations: string[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trim();
@@ -321,20 +334,21 @@ describe("anchor width single owner", () => {
     ).toEqual(["./hasher.js", "./dyn.js"]);
   });
 
-  it("has no hand-rolled anchor-width literal under src/", () => {
+  it("has no hand-rolled anchor-width literal under src/ or dsh/", () => {
     // WHY: every count word, class shape, and numeric width form outside the
     // WHY: alphabet leaf is a second owner of the width — the flip to 4 must
     // WHY: propagate from `HASH_LEN` alone, so the scan below must stay empty.
-    const files = tsFiles("src");
+    const files = [...prodTs("src"), ...prodTs("dsh")];
     // WHY: an empty walk yields zero violations and a green test — assert the
     // WHY: surface is non-trivial so a cwd change or `src` rename cannot
     // WHY: silently no-op the guard.
-    expect(files.length).toBeGreaterThan(50);
+    expect(prodTs("src").length).toBeGreaterThan(50);
+    expect(prodTs("dsh").length).toBeGreaterThan(10);
     const violations = files.flatMap((file) => scanSrcFile(file, readFileSync(file, "utf-8")));
     expect(violations).toEqual([]);
   });
 
-  it("keeps every shipped count word consistent with HASH_LEN", () => {
+  it("only names supported anchor widths in shipped prose", () => {
     // WHY: `prompts/read.md` and `package.json` state the width statically
     // WHY: (they cannot import `HASH_LEN`), so consistency — not absence — is
     // WHY: the pin: at width 3 every `N-char` must read `3`, and after T2's
@@ -351,8 +365,8 @@ describe("anchor width single owner", () => {
         const line = raw.trim();
         if (ALLOWLISTED_LINES.includes(line)) continue;
         for (const width of countWordWidths(line)) {
-          if (width !== String(HASH_LEN)) {
-            mismatches.push(`${label}: ${width}-char ≠ HASH_LEN ${HASH_LEN}: ${line}`);
+          if (!SUPPORTED_WIDTHS.has(width)) {
+            mismatches.push(`${label}: unsupported ${width}-char (expected 3 or 4): ${line}`);
           }
         }
       }

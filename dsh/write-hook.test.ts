@@ -35,6 +35,9 @@ import {
   type WriteHookDeps,
 } from "./write-hook.js";
 
+import { HASH_LEN } from "../src/hashline/alphabet.js";
+
+const SERVED_HASH = "wXyZ".slice(0, HASH_LEN);
 const cleaners: Array<() => Promise<void>> = [];
 
 async function tempDir(prefix: string): Promise<string> {
@@ -137,13 +140,13 @@ describe("pre-execute: served hash echo refusal", () => {
   it("denies a write line that reproduces a row served for this session and file", async () => {
     const line = "hello world";
     const { deps } = fakeDeps({
-      served: ["wXyZ", null],
+      served: [SERVED_HASH, null],
       canonDigests: [canonDigest(line), null],
     });
     const hooks = createWriteHooks(deps);
     let nextCalls = 0;
     const decision = await hooks.preExecute(
-      fakeExec({ args: { file_path: "a.txt", content: `wXyZ│${line}\nsecond line` } }),
+      fakeExec({ args: { file_path: "a.txt", content: `${SERVED_HASH}│${line}\nsecond line` } }),
       () => {
         nextCalls += 1;
         return allowDecision();
@@ -153,35 +156,35 @@ describe("pre-execute: served hash echo refusal", () => {
     if (decision.kind !== "deny") throw new Error("expected deny");
     expect(decision.reason).toContain("[E_SUSPICIOUS_TEXT]");
     expect(decision.reason).toContain("a.txt");
-    expect(decision.reason).toContain("wXyZ");
+    expect(decision.reason).toContain(SERVED_HASH);
     expect(nextCalls).toBe(0);
   });
 
   it("allows a matching anchor whose content does not reproduce the served line", async () => {
     const { deps } = fakeDeps({
-      served: ["wXyZ"],
+      served: [SERVED_HASH],
       canonDigests: [canonDigest("the served bytes")],
     });
     const hooks = createWriteHooks(deps);
     const decision = await hooks.preExecute(
-      fakeExec({ args: { file_path: "a.txt", content: "wXyZ│different bytes" } }),
+      fakeExec({ args: { file_path: "a.txt", content: `${SERVED_HASH}│different bytes` } }),
       allowDecision,
     );
     expect(decision.kind).toBe("allow");
   });
 
   it("never refuses on shape alone when there is no canon evidence", async () => {
-    const { deps } = fakeDeps({ served: ["wXyZ"], canonDigests: [] });
+    const { deps } = fakeDeps({ served: [SERVED_HASH], canonDigests: [] });
     const hooks = createWriteHooks(deps);
     const decision = await hooks.preExecute(
-      fakeExec({ args: { file_path: "a.txt", content: "wXyZ│anything" } }),
+      fakeExec({ args: { file_path: "a.txt", content: `${SERVED_HASH}│anything` } }),
       allowDecision,
     );
     expect(decision.kind).toBe("allow");
   });
 
   it("allows ordinary content with no anchor row", async () => {
-    const { deps } = fakeDeps({ served: ["wXyZ"], canonDigests: [canonDigest("x")] });
+    const { deps } = fakeDeps({ served: [SERVED_HASH], canonDigests: [canonDigest("x")] });
     const hooks = createWriteHooks(deps);
     const decision = await hooks.preExecute(
       fakeExec({ args: { file_path: "a.txt", content: "plain content\nno anchors" } }),
@@ -194,7 +197,7 @@ describe("pre-execute: served hash echo refusal", () => {
     const { deps, warnings } = fakeDeps({ loadFails: true });
     const hooks = createWriteHooks(deps);
     const decision = await hooks.preExecute(
-      fakeExec({ args: { file_path: "a.txt", content: "wXyZ│anything" } }),
+      fakeExec({ args: { file_path: "a.txt", content: `${SERVED_HASH}│anything` } }),
       allowDecision,
     );
     expect(decision.kind).toBe("allow");
@@ -342,7 +345,7 @@ describe("default dependency set over a real file", () => {
     expect(appended !== undefined && "text" in appended).toBe(true);
     const text = appended !== undefined && "text" in appended ? appended.text : "";
     expect(text).toContain(AUTO_READ_HEADING);
-    const row = /^([A-Za-z0-9]{4})│alpha$/m.exec(text);
+    const row = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│alpha$`, "m").exec(text);
     expect(row, text).not.toBeNull();
     const anchor = row?.[1] ?? "";
 

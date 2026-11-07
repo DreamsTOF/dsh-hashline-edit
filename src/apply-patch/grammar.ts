@@ -101,7 +101,7 @@ export function parseApplyPatch(input: string, options?: ParsePatchOptions): Par
 
 /**
  * Parse an anchor token: `<a>` (single line) or `<a>-<b>` (closed span).
- * Returns `undefined` when the token is not a valid four-character anchor pair; the
+ * Returns `undefined` when the token is not a valid anchor pair; the
  * grammar layer turns that into an `E_PATCH_SYNTAX` problem at the patch line.
  *
  * @param token - the text after `@@` (no leading space).

@@ -41,9 +41,10 @@ import {
 } from "./shell-hook.js";
 import { buildEditTool } from "../test/support/dsh-edit-tool.js";
 
+import { HASH_LEN } from "../src/hashline/alphabet.js";
 const roots: string[] = [];
 const TEST_SESSION = "grep-view-session";
-const HASH_ROW = /^([A-Za-z0-9]{4})│(.*)$/;
+const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
 const SEARCH_BANNER = "[Bash search (anchors)]";
 
 beforeAll(async () => {

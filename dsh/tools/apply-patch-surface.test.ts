@@ -18,7 +18,10 @@ import type { SandboxController, ToolDependencies } from "../contracts.js";
 import { registerNativeToolHiding, stripSdkMembers } from "../hide.js";
 import { installAgentTools } from "../index.js";
 import { DshToolError } from "./errors.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 import { buildApplyPatchTool, previewPatch, writtenPatchPaths } from "./apply-patch.js";
+
+const ANCHOR = "A".repeat(HASH_LEN);
 
 const OK_RESULT: ApplyPatchToolResult = {
   content: [{ type: "text", text: "Updated 1 file:\nM sample.ts" }],
@@ -288,12 +291,15 @@ describe("apply_patch tool definition", () => {
   it("declares one string input and no other product field", () => {
     const definition = buildApplyPatchTool(dependencies());
     expect(definition.name).toBe("apply_patch");
-    expect(definition.description).toContain("*** Begin Patch");
+    expect(definition.description).toContain("prefer");
     const parameters = definition.parameters as {
       properties: Record<string, unknown>;
       required?: string[];
     };
     expect(Object.keys(parameters.properties)).toEqual(["input"]);
+    expect((parameters.properties.input as { description?: string }).description).toContain(
+      "*** Begin Patch",
+    );
     expect((parameters.properties.input as { type?: string }).type).toBe("string");
     expect(parameters.required).toContain("input");
   });
@@ -393,14 +399,13 @@ describe("apply_patch tool definition", () => {
   });
 
   it("extracts every path a patch names, and only written paths for announcement", () => {
-    const input =
-      "*** Begin Patch\n*** Copy From: a.ts ABCD-EFGH\n*** Update File: b.ts\n*** Move to: c.ts\n*** Delete File: d.ts\n*** End Patch";
+    const input = `*** Begin Patch\n*** Copy From: a.ts ${ANCHOR}-${ANCHOR}\n*** Update File: b.ts\n*** Move to: c.ts\n*** Delete File: d.ts\n*** End Patch`;
     expect(previewPatch(input).locations).toEqual(["a.ts", "b.ts", "c.ts", "d.ts"]);
     // Copy From is read-only; Cut From and the lifecycle headers are writes.
     expect(writtenPatchPaths(input)).toEqual(["b.ts", "c.ts", "d.ts"]);
     expect(
       writtenPatchPaths(
-        "*** Begin Patch\n*** Update File: a.ts\n*** Cut From: source.ts ABCD-EFGH\n*** End Patch",
+        `*** Begin Patch\n*** Update File: a.ts\n*** Cut From: source.ts ${ANCHOR}-${ANCHOR}\n*** End Patch`,
       ),
     ).toEqual(["a.ts", "source.ts"]);
   });

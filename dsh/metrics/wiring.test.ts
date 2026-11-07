@@ -33,6 +33,7 @@ import { createToolMetrics } from "./instrument.js";
 import { registerToolObserver } from "./observer.js";
 import { summarize } from "./summary.js";
 
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 beforeAll(async () => {
   await initHasher();
 });
@@ -180,7 +181,7 @@ function readEvents(file: string): ParsedEvent[] {
     .map((line) => JSON.parse(line) as ParsedEvent);
 }
 
-const HASH_ROW = /^[A-Za-z0-9]{4}│/u;
+const HASH_ROW = new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}│`, "u");
 
 describe("dsh metric wiring", () => {
   it("records read, edit and undo events with parseable facts", async () => {

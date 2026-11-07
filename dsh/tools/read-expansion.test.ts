@@ -41,8 +41,9 @@ import { READ_EXPANSION_ENV_VAR } from "../../src/read-expansion-config.js";
 import { loadLeases } from "../../src/served-session/index.js";
 import { resolveTarget } from "../../src/fs-write.js";
 
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 const FIXTURE_DIR = fileURLToPath(new URL("../../test/fixtures/grammars/", import.meta.url));
-const HASH_ROW = /^([A-Za-z0-9]{4})│(.*)$/;
+const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
 
 /** One file whose probe line sits inside a JSDoc-annotated exported function. */
 const SOURCE =

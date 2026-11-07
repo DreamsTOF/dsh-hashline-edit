@@ -8,7 +8,7 @@
  *   (`PatchPlan`, `PlannedFile`, `PlannedMutation`),
  * - the **result / error** types the renderer and the host adapter consume.
  *
- * The engine underneath is the existing hashline kernel: content-addressed 4-char
+ * The engine underneath is the existing hashline kernel: content-addressed
  * anchors, served leases, MVCC snapshots, correlated multi-file transactions and
  * the undo store. Nothing here re-declares those primitives; the plan IR only
  * adds the addressing and lifecycle vocabulary apply_patch needs.
@@ -25,7 +25,7 @@ import type { TransactionRecoveryReport } from "../mutation-engine/types.js";
 
 /** Patch AST (grammar layer output). */
 
-/** A 4-character anchor: `[A-Za-z0-9]{4}` (the hashline alphabet). */
+/** An anchor token: `HASH_LEN` characters of the hashline alphabet. */
 export type Anchor = string;
 
 /** A 1-based line number in the submitted patch text, used by every diagnostic. */
@@ -175,7 +175,7 @@ export interface FileBaseline {
   readonly absolutePath: string;
   /** LF-normalized text; `""` for an Add File target. */
   readonly text: string;
-  /** 4-char anchors parallel to the file's lines; empty for an Add File target. */
+  /** Anchors parallel to the file's lines; empty for an Add File target. */
   readonly hashes: readonly string[];
   /** Byte-order mark the file carried ("" when none). */
   readonly bom: string;

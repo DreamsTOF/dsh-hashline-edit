@@ -21,6 +21,7 @@ import type { FileDiff, ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { DomainError } from "../../src/domain-errors.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { loadP } from "../../src/prompts.js";
+import { HASH_CLASS } from "../../src/hashline/alphabet.js";
 import { APPLY_PATCH_TOOL_NAME, createApplyPatchTool } from "../../src/apply-patch/tool.js";
 import type { ApplyPatchTool } from "../../src/apply-patch/tool.js";
 
@@ -42,9 +43,19 @@ const APPLY_PATCH_PARAMETERS = {
   input: {
     type: "string",
     required: true,
-    description: "Complete patch text: *** Begin Patch ... *** End Patch",
+    description:
+      "Patch text: start with *** Begin Patch and end with *** End Patch. `*** Add File: path` with + lines; `*** Update File: path`, optionally `*** Move to: path`, with fragment hunks (`@@` or `@@ <context>`, body lines prefixed space/+/-) or identity hunks (`@@<a>` / `@@<a>-<b>`, + lines only; empty body deletes); `*** Copy From: path <a>-<b>` / `*** Cut From: path <a>-<b>` reuse a served span; `*** End of File` pins a hunk to the file end; `*** Delete File: path` deletes. Paths are workspace-relative or absolute.",
   },
 } as const;
+
+/** Reference-hunk header: `*** Copy From|Cut From: <path> <anchor>[-<anchor>]`. */
+const REFERENCE_HEADER = new RegExp(
+  `^\\*\\*\\* (?:Copy From|Cut From): (.+) (${HASH_CLASS}(?:-${HASH_CLASS})?)$`,
+  "u",
+);
+
+/** Cut-From header: `*** Cut From: <path> <anchor>[-<anchor>]`. */
+const CUT_HEADER = new RegExp(`^\\*\\*\\* Cut From: (.+) (${HASH_CLASS}(?:-${HASH_CLASS})?)$`, "u");
 
 /** One call's intended file diffs, parsed from the patch headers for the pending card. */
 interface PatchPreview {
@@ -87,8 +98,7 @@ export function previewPatch(input: string): PatchPreview {
       locations.push(move[1]!.trim());
       continue;
     }
-    const reference =
-      /^\*\*\* (?:Copy From|Cut From): (.+) ([A-Za-z0-9]{4}(?:-[A-Za-z0-9]{4})?)$/u.exec(line);
+    const reference = REFERENCE_HEADER.exec(line);
     if (reference !== null) {
       locations.push(reference[1]!.trim());
       continue;
@@ -121,7 +131,7 @@ export function writtenPatchPaths(input: string): string[] {
       add(move[1]!);
       continue;
     }
-    const cut = /^\*\*\* Cut From: (.+) [A-Za-z0-9]{4}(?:-[A-Za-z0-9]{4})?$/u.exec(line);
+    const cut = CUT_HEADER.exec(line);
     if (cut !== null) add(cut[1]!);
   }
   return paths;

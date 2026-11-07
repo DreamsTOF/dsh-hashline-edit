@@ -35,7 +35,8 @@ import {
 import { getServed, loadLeases } from "../../src/served-session/index.js";
 import { resolveTarget } from "../../src/fs-write.js";
 
-const HASH_ROW = /^([A-Za-z0-9]{4})│(.*)$/;
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
+const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
 
 /** Twelve addressable lines, matching the core's own window fixtures. */
 const TWELVE = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n") + "\n";

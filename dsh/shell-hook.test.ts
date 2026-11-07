@@ -34,9 +34,10 @@ import {
 } from "./shell-hook.js";
 import { buildEditTool } from "../test/support/dsh-edit-tool.js";
 
+import { HASH_LEN } from "../src/hashline/alphabet.js";
 const roots: string[] = [];
 const TEST_SESSION = "shell-hook-session";
-const HASH_ROW = /^([A-Za-z0-9]{4})│(.*)$/;
+const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
 
 beforeAll(async () => {
   await initHasher();
@@ -229,7 +230,7 @@ describe("dsh shell hook", () => {
 
     // A following dsh edit resolves the anchor the hook served.
     const anchor = rows[1]?.replace(HASH_ROW, "$1") ?? "";
-    expect(anchor).toMatch(/^[A-Za-z0-9]{4}$/u);
+    expect(anchor).toMatch(new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}$`, "u"));
     await buildEditTool(deps).execute(
       { file: "sample.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BBB" }] },
       makeExec({ cwd: dir, name: "edit" }),

@@ -727,7 +727,7 @@ export async function planGrepView(
       linesByPath.set(path, texts);
     }
 
-    // SAFETY: the token budget is computed on a rendering whose anchors are 4-char
+    // SAFETY: the token budget is computed on a rendering whose anchors share the live width
     // SAFETY: placeholders — every real anchor has the same width, so the pre-serve
     // SAFETY: price equals the final text's price and no lease precedes the check.
     const previewGroups: GrepViewGroup[] = [...lineNumbersByPath].map(([path, lineNumbers]) => ({

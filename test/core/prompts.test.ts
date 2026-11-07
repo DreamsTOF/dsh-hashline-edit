@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 import { loadP, loadGuide } from "../../src/prompts";
 describe("loadP", () => {
   it("loads a prompt file", () => {
-    const prompt = loadP("../prompts/read-snippet.md");
+    const prompt = loadP("../prompts/read.md");
     expect(prompt).toBeTruthy();
     expect(typeof prompt).toBe("string");
   });
 
   it("trims whitespace", () => {
-    const prompt = loadP("../prompts/read-snippet.md");
+    const prompt = loadP("../prompts/read.md");
     expect(prompt).toBe(prompt.trim());
   });
 

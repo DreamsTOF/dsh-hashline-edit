@@ -29,7 +29,6 @@ export default defineConfig({
       // WHY: real VACUUM over 6k snapshots takes 50s alone, 200s under load; the perf lane owns it.
       "test/core/store-janitor-hooks.test.ts",
       // WHY: these scanners assume POSIX path separators and release tooling absent on Windows.
-      "test/arch/anchor-width-single-owner.test.ts",
       "test/arch/changelog-gate-bump-alignment.test.ts",
       "test/arch/lens-bridge-boundary.test.ts",
       "test/arch/no-pathless-materialization.test.ts",

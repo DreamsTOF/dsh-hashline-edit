@@ -23,6 +23,7 @@ import { prepareFile } from "../src/file-content/index.js";
 import { loadHashStore, shutdownHashStore } from "../src/hash-store.js";
 import { withTempFile } from "../test/support/fixtures.js";
 
+import { HASH_LEN } from "../src/hashline/alphabet.js";
 const sandbox: SandboxController = {
   escalationModes: [],
   schemaFields: () => ({
@@ -123,7 +124,7 @@ describe("ctx.fs CoreReadIo bridge", () => {
       };
       expect(result.text).toContain("remote alpha");
       expect(result.text).toContain("remote beta");
-      expect(result.text).toMatch(/^[A-Za-z0-9]{4}│remote alpha$/m);
+      expect(result.text).toMatch(new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}│remote alpha$`, "m"));
     });
   });
 

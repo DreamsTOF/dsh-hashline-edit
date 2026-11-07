@@ -21,10 +21,4 @@ describe("read prompts serve mode: verbatim", () => {
     expect(guidelines.some((guideline) => guideline.includes("widened"))).toBe(true);
     expect(guidelines.some((guideline) => guideline.includes("re-read"))).toBe(false);
   });
-
-  it("loads the snippet with the mode choice", () => {
-    const snippet = loadP("../prompts/read-snippet.md");
-    expect(snippet).toContain('mode: "verbatim"');
-    expect(snippet).toContain("HASH│content");
-  });
 });

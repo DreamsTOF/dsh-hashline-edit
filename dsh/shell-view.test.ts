@@ -29,6 +29,7 @@ import { loadHashStore, shutdownHashStore } from "../src/hash-store.js";
 import { loadLeases } from "../src/served-session/index.js";
 import { resolveTarget } from "../src/fs-write.js";
 
+import { HASH_LEN } from "../src/hashline/alphabet.js";
 /** Hard-coded GBK bytes for `GBK_TEXT`, so the UTF-8-only passthrough needs no codec. */
 const GBK_TEXT = "你好，世界\n第二行\n";
 const GBK_BYTES = new Uint8Array([
@@ -36,7 +37,7 @@ const GBK_BYTES = new Uint8Array([
   0xd0, 0x0a,
 ]);
 
-const HASH_ROW = /^([A-Za-z0-9]{4})│(.*)$/;
+const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
 
 const roots: string[] = [];
 const io: FileIO = {
@@ -196,9 +197,11 @@ describe("dsh shell view — plan", () => {
     expect(result).toBeDefined();
     expect(result?.lineNumbers).toEqual([1, 2, 3]);
     expect(rowTexts(result?.rows ?? [])).toEqual(["alpha", "beta", "gamma"]);
-    expect(rowHashes(result?.rows ?? []).every((hash) => /^[A-Za-z0-9]{4}$/u.test(hash))).toBe(
-      true,
-    );
+    expect(
+      rowHashes(result?.rows ?? []).every((hash) =>
+        new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}$`, "u").test(hash),
+      ),
+    ).toBe(true);
     const absolutePath = await resolveTarget(file);
     expect(
       loadLeases(store, sessionKey, absolutePath)
