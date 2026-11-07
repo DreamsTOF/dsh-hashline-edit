@@ -19,6 +19,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDependencies } from "./contracts.js";
 import type { FileSystem } from "@deepseek-ai/dsh-fs";
+import Schema from "@deepseek-ai/schemastery";
 import { createCoreReadIo, createCtxFsBridge, createLocalFileIO } from "./fs.js";
 import { registerNativeToolHiding } from "./hide.js";
 import { metricSinkFromEnv } from "./metrics/events.js";
@@ -40,6 +41,17 @@ export const name = "dsh-hashline-edit";
  * services are resolved with `ctx.get` inside `dsh/sandbox.ts` instead.
  */
 export const inject = ["tools", "systemPrompt"];
+
+/**
+ * The row's editable config schema. Exporting `Config` is what makes the host
+ * expose `dsh-hashline-edit#dsh-hashline-edit` as a writable settings namespace,
+ * so the Plugins-page card can render its three switches and write them back.
+ */
+export const Config = Schema.object({
+  read: Schema.boolean().default(true).volatile(),
+  applyPatch: Schema.boolean().default(true).volatile(),
+  undo: Schema.boolean().default(false).volatile(),
+});
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
 export interface PluginConfig {
@@ -68,12 +80,31 @@ export interface ResolvedSwitches {
   readonly undo: boolean;
 }
 
+/** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
+function switchValue(value: unknown, fallback: boolean): boolean {
+  if (typeof value === "boolean") return value;
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { get?: unknown }).get === "function"
+  ) {
+    try {
+      const inner = (value as { get(): unknown }).get();
+      return typeof inner === "boolean" ? inner : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
 /** Resolve the plugin's three switches with the shipped defaults: read and apply_patch on, undo off. */
 export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
+  const fields = config as Record<string, unknown>;
   return {
-    read: config.read ?? true,
-    applyPatch: config.applyPatch ?? true,
-    undo: config.undo ?? false,
+    read: switchValue(fields.read, true),
+    applyPatch: switchValue(fields.applyPatch, true),
+    undo: switchValue(fields.undo, false),
   };
 }
 
@@ -294,6 +325,15 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       }
     }
   });
+  // WHY: the three switches are volatile, so saving them updates the running
+  // WHY: fiber's references in place instead of reloading it. React to that
+  // WHY: by re-mounting every live agent with the new snapshot — real-time.
+  const onEvent = rootCtx.on as unknown as (event: string, handler: () => void) => unknown;
+  if (typeof onEvent === "function") {
+    onEvent.call(rootCtx, "loader/volatile-update", () => {
+      for (const agent of current.agents) reconcile(agent);
+    });
+  }
   // WHY: when the plugin row is disabled the fiber unloads; lift every per-agent
   // WHY: registration so no tool outlives the switch. The known-agent set is kept
   // WHY: so a re-enable remounts the same sessions even without the agent service.
