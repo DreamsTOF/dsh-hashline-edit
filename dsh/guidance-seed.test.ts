@@ -57,4 +57,15 @@ describe("guidance seed ledger", () => {
     await ensurePresetGuidance(home);
     expect(await readFile(file, "utf-8")).toBe(seeded);
   });
+
+  it("seeds a preset added after first boot when discovery reports it", async () => {
+    home = await mkdtemp(join(tmpdir(), "hashline-guidance-"));
+    const discover = async (): Promise<readonly string[]> => ["late-preset"];
+    await ensurePresetGuidance(home, discover);
+    const file = join(home, "late-preset", "read.md");
+    expect((await readFile(file, "utf-8")).length).toBeGreaterThan(0);
+    await writeFile(file, "EDITED LATE\n", "utf-8");
+    await ensurePresetGuidance(home, discover);
+    expect(await readFile(file, "utf-8")).toBe("EDITED LATE\n");
+  });
 });

@@ -325,7 +325,8 @@ Each agent preset has its own guidance directory here: \`<preset>/<section>.md\`
 On first boot the plugin seeds the shipped presets (\`standard\`, \`ptc\`,
 \`minimal\`, \`cordis\`) with the compiled defaults. Files you edit are never
 overwritten; a file left untouched at the shipped default is refreshed when the
-plugin is upgraded, and a blank file falls back to that default.
+plugin is upgraded, and a blank file falls back to that default. Every preset the
+deployment declares is seeded automatically, including ones added after first boot.
 
 Each file is one tool section:
 
@@ -366,7 +367,7 @@ const GUIDANCE_HOME_README_ZH = `# dsh-hashline-edit 指引
 每个 agent preset 在这里都有自己的指引目录：\`<preset>/<section>.md\`。首次启动时
 插件会为随附的 preset（\`standard\`、\`ptc\`、\`minimal\`、\`cordis\`）写入编译内置的
 默认内容。你编辑过的文件绝不被覆盖；仍保持随附默认内容的文件会在插件升级时刷新，
-空白文件则回退到默认内容。
+空白文件则回退到默认内容。之后新增的预设会在下次加载时自动种子。
 
 每个文件对应一个工具片段：
 
@@ -519,11 +520,21 @@ async function reconcileOverride(
  * Custom preset directories present on disk are healed like the shipped ones
  * but never fabricated.
  */
-export async function ensurePresetGuidance(homeDir: string): Promise<void> {
+export async function ensurePresetGuidance(
+  homeDir: string,
+  discoverPresets?: () => Promise<readonly string[]>,
+): Promise<void> {
   await mkdir(homeDir, { recursive: true });
   const seedState = await readSeedState(homeDir);
+  // WHY: seed the shipped presets plus every preset the deployment declares, so a
+  // WHY: preset added after first boot gets its own editable directory instead of
+  // WHY: only the invisible compiled fallback.
+  const seededPresets = new Set(SEEDED_PRESETS);
+  if (discoverPresets !== undefined) {
+    for (const id of await discoverPresets()) seededPresets.add(id);
+  }
   await Promise.all(
-    SEEDED_PRESETS.map(async (preset) => {
+    Array.from(seededPresets).map(async (preset) => {
       const directory = join(homeDir, preset);
       await mkdir(directory, { recursive: true });
       await Promise.all(
@@ -542,7 +553,7 @@ export async function ensurePresetGuidance(homeDir: string): Promise<void> {
   const entries = await readdir(homeDir, { withFileTypes: true });
   await Promise.all(
     entries
-      .filter((entry) => entry.isDirectory() && !SEEDED_PRESETS.includes(entry.name))
+      .filter((entry) => entry.isDirectory() && !seededPresets.has(entry.name))
       .map(async (entry) => {
         const directory = join(homeDir, entry.name);
         const existing = new Set(await readdir(directory));
@@ -595,6 +606,28 @@ interface SystemPromptRegistry {
 
 interface AgentPresetsService {
   composedPreset(agentCtx: Context): string | undefined;
+}
+
+/** The slice of the `agentPresets` registry that enumerates declared presets. */
+interface PresetListerService {
+  list(): Promise<ReadonlyArray<{ readonly id: string }>>;
+}
+
+/** Preset ids the deployment declares (best-effort; empty when the service is absent). */
+async function readPresetIds(rootCtx: Context): Promise<readonly string[]> {
+  const get = (rootCtx as unknown as { get?: (name: string) => unknown }).get;
+  if (typeof get !== "function") return [];
+  const service = get.call(rootCtx, "agentPresets") as Partial<PresetListerService> | undefined;
+  if (service === undefined || typeof service.list !== "function") return [];
+  try {
+    const rows = await service.list();
+    return rows
+      .map((row) => row.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0);
+  } catch {
+    // WHY: preset discovery is best-effort; the shipped presets still seed regardless.
+    return [];
+  }
 }
 
 interface LoggerLike {
@@ -752,7 +785,7 @@ export function registerGuidanceSections(
   // WHY: stable directory for those deployments and never shadows a composed preset.
   const presetId = presetIdFor(rootCtx, agentCtx) ?? FALLBACK_PRESET_ID;
   const homeDir = guidanceHomeDir();
-  void ensurePresetGuidance(homeDir).catch((error: unknown) => {
+  void ensurePresetGuidance(homeDir, () => readPresetIds(rootCtx)).catch((error: unknown) => {
     warn(
       rootCtx,
       `guidance materialization failed for ${homeDir}: ${
