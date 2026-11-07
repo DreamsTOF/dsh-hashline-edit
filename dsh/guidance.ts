@@ -30,6 +30,7 @@
  * @module dsh-hashline-edit/guidance
  */
 import { readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -322,8 +323,9 @@ const GUIDANCE_HOME_README = `# dsh-hashline-edit guidance
 
 Each agent preset has its own guidance directory here: \`<preset>/<section>.md\`.
 On first boot the plugin seeds the shipped presets (\`standard\`, \`ptc\`,
-\`minimal\`, \`cordis\`) with the compiled defaults; existing files are never
-overwritten, so your edits survive.
+\`minimal\`, \`cordis\`) with the compiled defaults. Files you edit are never
+overwritten; a file left untouched at the shipped default is refreshed when the
+plugin is upgraded, and a blank file falls back to that default.
 
 Each file is one tool section:
 
@@ -363,7 +365,8 @@ const GUIDANCE_HOME_README_ZH = `# dsh-hashline-edit 指引
 
 每个 agent preset 在这里都有自己的指引目录：\`<preset>/<section>.md\`。首次启动时
 插件会为随附的 preset（\`standard\`、\`ptc\`、\`minimal\`、\`cordis\`）写入编译内置的
-默认内容；已有文件绝不被覆盖，因此你的编辑会保留。
+默认内容。你编辑过的文件绝不被覆盖；仍保持随附默认内容的文件会在插件升级时刷新，
+空白文件则回退到默认内容。
 
 每个文件对应一个工具片段：
 
@@ -401,22 +404,111 @@ function seededContent(section: GuidanceSection): string {
 }
 
 /**
- * Heal an existing blank override: a whitespace-only file with no fence means
- * "use the default", so it is rewritten with the current seeded default.
- * Malformed, non-blank, and deliberate-blank (valid-fence) files are untouched —
- * overwriting a malformed file would destroy the user's salvageable body.
- * Errors propagate to the boot caller, which never fails init.
+ * File under the guidance home recording the hash of each seeded default, so an
+ * upgrade can refresh a pristine seed while never touching a user's edit.
  */
-async function healBlankOverride(path: string, section: GuidanceSection): Promise<void> {
+const SEED_STATE_FILE = ".seeded.json";
+
+/** Map of `<preset>/<file>` to the sha256 of the default content last written. */
+type SeedState = Map<string, string>;
+
+/** SHA-256 hex of one string, the identity a seed is tracked and compared by. */
+function seedHash(value: string): string {
+  return createHash("sha256").update(value, "utf-8").digest("hex");
+}
+
+/** Read the seed ledger; a missing or malformed ledger starts empty (never fails boot). */
+async function readSeedState(homeDir: string): Promise<SeedState> {
+  const state: SeedState = new Map();
+  try {
+    const parsed = JSON.parse(await readFile(join(homeDir, SEED_STATE_FILE), "utf-8")) as {
+      files?: Record<string, unknown>;
+    };
+    const files = parsed?.files;
+    if (files !== null && typeof files === "object") {
+      for (const [key, value] of Object.entries(files)) {
+        if (typeof value === "string") state.set(key, value);
+      }
+    }
+  } catch {
+    // WHY: an absent or corrupt ledger only means "no baseline yet"; it must
+    // WHY: never block seeding or boot.
+  }
+  return state;
+}
+
+/** Merge this run's ledger into the on-disk one so concurrent profiles do not clobber each other. */
+async function writeSeedState(homeDir: string, state: SeedState): Promise<void> {
+  const merged: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(await readFile(join(homeDir, SEED_STATE_FILE), "utf-8")) as {
+      files?: Record<string, string>;
+    };
+    const files = parsed?.files;
+    if (files !== null && typeof files === "object") {
+      for (const [key, value] of Object.entries(files)) {
+        if (typeof value === "string") merged[key] = value;
+      }
+    }
+  } catch {
+    // WHY: no prior ledger is the normal first run.
+  }
+  for (const [key, value] of state) merged[key] = value;
+  await writeFile(
+    join(homeDir, SEED_STATE_FILE),
+    `${JSON.stringify({ version: 1, files: merged }, null, 2)}\n`,
+    { encoding: "utf-8" },
+  );
+}
+
+/**
+ * Bring one override file in line with the current compiled default without ever
+ * discarding a user's edit: a missing file is seeded; a blank file falls back to
+ * the default; a file byte-identical to what this plugin last seeded is a
+ * pristine seed and is refreshed on upgrade; anything else is the user's own and
+ * is left untouched.
+ */
+async function reconcileOverride(
+  path: string,
+  section: GuidanceSection,
+  state: SeedState,
+  key: string,
+): Promise<void> {
+  const desired = seededContent(section);
+  const desiredHash = seedHash(desired);
   let content: string | undefined;
   try {
     content = await readFile(path, "utf-8");
   } catch (error) {
-    if (errCode(error) === "ENOENT") return;
-    throw error;
+    if (errCode(error) !== "ENOENT") throw error;
+    await writeFile(path, desired, { encoding: "utf-8", flag: "wx" }).catch(
+      (writeError: unknown) => {
+        // WHY: a concurrent first run landed first; never clobber it.
+        if (errCode(writeError) === "EEXIST") return;
+        throw writeError;
+      },
+    );
+    state.set(key, desiredHash);
+    return;
   }
-  if (!isBlankOverride(content)) return;
-  await writeFile(path, seededContent(section), { encoding: "utf-8" });
+  const contentHash = seedHash(content);
+  if (contentHash === desiredHash) {
+    state.set(key, desiredHash);
+    return;
+  }
+  if (isBlankOverride(content)) {
+    await writeFile(path, desired, { encoding: "utf-8" });
+    state.set(key, desiredHash);
+    return;
+  }
+  const seededHash = state.get(key);
+  if (seededHash !== undefined && contentHash === seededHash) {
+    // WHY: unchanged since this plugin last seeded it ⇒ upgrade refresh. The
+    // WHY: recorded hash is the only trustworthy "old default" to compare with,
+    // WHY: so a file without a ledger entry is never mistaken for a seed.
+    await writeFile(path, desired, { encoding: "utf-8" });
+    state.set(key, desiredHash);
+  }
 }
 
 /**
@@ -429,27 +521,20 @@ async function healBlankOverride(path: string, section: GuidanceSection): Promis
  */
 export async function ensurePresetGuidance(homeDir: string): Promise<void> {
   await mkdir(homeDir, { recursive: true });
+  const seedState = await readSeedState(homeDir);
   await Promise.all(
     SEEDED_PRESETS.map(async (preset) => {
       const directory = join(homeDir, preset);
       await mkdir(directory, { recursive: true });
-      const existing = new Set(await readdir(directory));
       await Promise.all(
-        GUIDANCE_SECTIONS.map(async (section) => {
-          const path = join(directory, section.file);
-          if (existing.has(section.file)) {
-            await healBlankOverride(path, section);
-            return;
-          }
-          await writeFile(path, seededContent(section), {
-            encoding: "utf-8",
-            flag: "wx",
-          }).catch((error: unknown) => {
-            // WHY: a concurrent first run landed first; never clobber it.
-            if (errCode(error) === "EEXIST") return;
-            throw error;
-          });
-        }),
+        GUIDANCE_SECTIONS.map((section) =>
+          reconcileOverride(
+            join(directory, section.file),
+            section,
+            seedState,
+            `${preset}/${section.file}`,
+          ),
+        ),
       );
     }),
   );
@@ -462,13 +547,19 @@ export async function ensurePresetGuidance(homeDir: string): Promise<void> {
         const directory = join(homeDir, entry.name);
         const existing = new Set(await readdir(directory));
         await Promise.all(
-          GUIDANCE_SECTIONS.map(async (section) => {
-            if (!existing.has(section.file)) return;
-            await healBlankOverride(join(directory, section.file), section);
-          }),
+          GUIDANCE_SECTIONS.filter((section) => existing.has(section.file)).map((section) =>
+            reconcileOverride(
+              join(directory, section.file),
+              section,
+              seedState,
+              `${entry.name}/${section.file}`,
+            ),
+          ),
         );
       }),
   );
+
+  await writeSeedState(homeDir, seedState);
 
   const homeFiles = new Set(await readdir(homeDir));
   const readmes: ReadonlyArray<readonly [string, string]> = [
