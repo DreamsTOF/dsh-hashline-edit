@@ -94,6 +94,12 @@ function createFakeRoot(): FakeRoot {
       if (event === "agent/created") handlers.push(handler);
       return () => {};
     },
+    // WHY: `apply` wraps its per-agent teardown in a root effect; the fake only
+    // WHY: needs the executor to run so registration side effects happen.
+    effect(execute: () => () => void): () => void {
+      execute();
+      return () => {};
+    },
     get(_name: string): unknown {
       return undefined;
     },
@@ -119,20 +125,33 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(inject).toEqual(["tools", "systemPrompt"]);
   });
 
-  it("registers exactly read/apply_patch/undo_last_edit on agent creation and disposes them", () => {
+  it("defaults to read + apply_patch only (undo off), and disposes them", () => {
     const root = createFakeRoot();
     apply(root.context);
 
     const fake = createFakeAgent();
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
     expect(root.warnings).toEqual([]);
 
     fake.dispose();
 
     expect(fake.toolNames()).toEqual([]);
     expect(fake.sectionNames()).toEqual([]);
+  });
+
+  it("adds undo_last_edit when the undo switch is on", () => {
+    const root = createFakeRoot();
+    apply(root.context, { undo: true });
+
+    const fake = createFakeAgent();
+    root.fire(fake.agent);
+
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
+
+    fake.dispose();
+    expect(fake.toolNames()).toEqual([]);
   });
 
   it("installs once per agent even when agent/created fires twice", () => {
@@ -143,7 +162,7 @@ describe("dsh-hashline-edit host plugin", () => {
     root.fire(fake.agent);
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
@@ -154,7 +173,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent("agent-direct");
 
     installAgentTools(root.context, fake.agent);
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);

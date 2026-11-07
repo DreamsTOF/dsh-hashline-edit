@@ -14,7 +14,7 @@
  * output, and no bare import outside the allowlist. A new import cannot slip in silently.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,8 @@ const TYPES_ENTRY = join(TYPES_DIR, "dsh", "index.d.ts");
 const TSCONFIG = join(ROOT, "tsconfig.dsh.json");
 const HOST_COMPAT = join(ROOT, "dsh", "host-compat.ts");
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
+const CLIENT_ENTRY = join(ROOT, "dsh", "client", "index.tsx");
+const CLIENT_OUTFILE = join(ROOT, "lib", "client.js");
 
 /**
  * Host-provided and runtime dependencies stay external. `@deepseek-ai/*` is the deployment's own
@@ -158,12 +160,48 @@ function assertOutput(path) {
   }
 }
 
+/**
+ * Bundle the browser half into the host's `window.__ModuleLoader__` CommonJS
+ * envelope. React and the host client packages stay external; the loader's
+ * `require` resolves them at runtime.
+ */
+async function bundleClient() {
+  if (!existsSync(CLIENT_ENTRY)) return;
+  const result = await build({
+    entryPoints: [CLIENT_ENTRY],
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "cjs",
+    target: "es2020",
+    jsx: "automatic",
+    external: ["react", "react/jsx-runtime", "react-dom", "@deepseek-ai/*"],
+    logLevel: "warning",
+  });
+  const file = result.outputFiles?.[0];
+  if (file === undefined) fail("client bundle produced no output");
+  const code = file.text;
+  if (code.includes("@earendil-works") || code.includes("pi-coding-agent")) {
+    fail("the client bundle must not reference pi");
+  }
+  const wrapped =
+    'window.__ModuleLoader__.load({id:"dsh-hashline-edit",factory:(require)=>{' +
+    "const module={exports:{}};const exports=module.exports;" +
+    `(function(module,exports,require){\n${code}\n})(module,module.exports,require);` +
+    "return module.exports;}});\n";
+  writeFileSync(CLIENT_OUTFILE, wrapped);
+  assertOutput(CLIENT_OUTFILE);
+}
+
 try {
   await bundle();
+  await bundleClient();
   emitTypes();
   const bytes = statSync(OUTFILE).size;
+  const clientBytes = existsSync(CLIENT_OUTFILE) ? statSync(CLIENT_OUTFILE).size : 0;
   console.log(
-    `build-dsh: wrote ${relative(ROOT, OUTFILE)} (${bytes} bytes, anchor width ${anchorWidth()}) and ${relative(ROOT, TYPES_DIR)}/`,
+    `build-dsh: wrote ${relative(ROOT, OUTFILE)} (${bytes} bytes, anchor width ${anchorWidth()}), ` +
+      `${relative(ROOT, CLIENT_OUTFILE)} (${clientBytes} bytes) and ${relative(ROOT, TYPES_DIR)}/`,
   );
 } catch (error) {
   if (error instanceof BuildFailure) {

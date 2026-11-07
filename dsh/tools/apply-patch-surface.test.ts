@@ -412,9 +412,9 @@ describe("apply_patch tool definition", () => {
 });
 
 describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
-  it("registers read/apply_patch/undo_last_edit and hides write/edit/str_replace_editor", () => {
+  it("registers read/apply_patch/undo_last_edit (undo on) and hides write/edit/str_replace_editor", () => {
     const harness = createHarness();
-    installAgentTools(harness.root, harness.agent);
+    installAgentTools(harness.root, harness.agent, undefined, { undo: true });
 
     const names = harness.visibleToolNames();
     expect(names).toContain("read");
@@ -469,7 +469,7 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
 
   it("does not install the hide layer when apply_patch registration fails", async () => {
     const harness = createHarness({ failApplyPatch: true });
-    installAgentTools(harness.root, harness.agent);
+    installAgentTools(harness.root, harness.agent, undefined, { undo: true });
 
     const names = harness.visibleToolNames();
     expect(names).toContain("edit");
@@ -488,18 +488,29 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     expect(assembly.sections.find((section) => section.name === "tool:edit")?.text).toBeUndefined();
   });
 
-  it("honours hideNativeWriteTools=false and hiddenToolNames", () => {
+  it("applyPatch=false keeps every native mutation tool and installs no hide layer", () => {
     const harness = createHarness();
-    installAgentTools(harness.root, harness.agent, undefined, {
-      hideNativeWriteTools: false,
-      hiddenToolNames: ["str_replace_editor"],
-    });
+    installAgentTools(harness.root, harness.agent, undefined, { applyPatch: false });
 
     const names = harness.visibleToolNames();
     expect(names).toContain("edit");
-    expect(names).not.toContain("str_replace_editor");
     expect(names).toContain("write");
-    expect(harness.restrictCalls).toEqual([{ deny: ["str_replace_editor", "apply_patch"] }]);
+    expect(names).toContain("str_replace_editor");
+    expect(names).toContain("apply_patch"); // native apply_patch stays visible
+    expect(names).toContain("read"); // hashline read still shadows when read is on
+    expect(names).not.toContain("undo_last_edit"); // undo defaults off
+    expect(harness.restrictCalls).toEqual([]);
+    expect(harness.guards).toEqual([]);
+  });
+
+  it("read=false installs no hashline read while apply_patch still hides natives", () => {
+    const harness = createHarness();
+    installAgentTools(harness.root, harness.agent, undefined, { read: false });
+
+    const names = harness.visibleToolNames();
+    expect(names).not.toContain("read"); // hashline read not registered
+    expect(names).toContain("apply_patch");
+    expect(names).not.toContain("edit");
   });
 
   it("drops the restriction, the guard and the assembly listener on dispose", async () => {

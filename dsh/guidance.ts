@@ -629,7 +629,27 @@ function resolveSectionText(
  * come from the shared prompt sources, so the plugin package must ship
  * `prompts/` for them to load.
  */
-export function registerGuidanceSections(rootCtx: Context, agentCtx: Context): () => void {
+/** Which feature tools are enabled, so a disabled tool's guidance section is not registered. */
+export interface GuidanceToggles {
+  readonly read: boolean;
+  readonly applyPatch: boolean;
+  readonly undo: boolean;
+}
+
+/** Whether one section belongs to an enabled tool (all enabled when no toggles are passed). */
+function sectionEnabled(name: string, toggles: GuidanceToggles | undefined): boolean {
+  if (toggles === undefined) return true;
+  if (name === "tool:read") return toggles.read;
+  if (name === "tool:apply_patch") return toggles.applyPatch;
+  if (name === "tool:undo_last_edit") return toggles.undo;
+  return true;
+}
+
+export function registerGuidanceSections(
+  rootCtx: Context,
+  agentCtx: Context,
+  enabled?: GuidanceToggles,
+): () => void {
   const registry = registryFor(agentCtx) ?? registryFor(rootCtx);
   if (registry === undefined) {
     warn(rootCtx, "systemPrompt registry unavailable; hashline guidance not registered");
@@ -673,6 +693,7 @@ export function registerGuidanceSections(rootCtx: Context, agentCtx: Context): (
   for (let index = 0; index < sections.length; index++) {
     const section = sections[index]!;
     const definition = GUIDANCE_SECTIONS[index]!;
+    if (!sectionEnabled(definition.name, enabled)) continue;
     if (section.malformed !== undefined) {
       warn(
         rootCtx,

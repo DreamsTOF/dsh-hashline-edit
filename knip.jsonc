@@ -5,11 +5,12 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "dsh/index.ts",
+    "dsh/client/index.tsx",
     "src/apply-patch/index.ts",
     "test/**/*.test.ts",
     "scripts/**/*.{js,mjs,ts,mts}",
   ],
-  "project": ["src/**/*.ts", "dsh/**/*.ts", "scripts/**/*.{js,mjs,ts,mts}"],
+  "project": ["src/**/*.ts", "dsh/**/*.ts", "dsh/**/*.tsx", "scripts/**/*.{js,mjs,ts,mts}"],
   "ignore": [],
   // Strict: reports exports that nothing outside their own module imports. This is the setting that
   // caught the five dead exports fixed by hand in #78, so it is the one we keep.

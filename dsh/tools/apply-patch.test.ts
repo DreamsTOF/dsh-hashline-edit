@@ -119,7 +119,7 @@ describe("dsh surface — apply_patch registration", () => {
     const names = registeredToolNames(cwd);
     expect(names).toContain("apply_patch");
     expect(names).toContain("read");
-    expect(names).toContain("undo_last_edit");
+    expect(names).not.toContain("undo_last_edit"); // undo defaults off
     expect(names).not.toContain("edit");
   });
 

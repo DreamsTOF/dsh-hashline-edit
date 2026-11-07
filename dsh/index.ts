@@ -17,7 +17,6 @@
  */
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
-import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import type { ToolDependencies } from "./contracts.js";
 import type { FileSystem } from "@deepseek-ai/dsh-fs";
 import { createCoreReadIo, createCtxFsBridge, createLocalFileIO } from "./fs.js";
@@ -45,13 +44,37 @@ export const inject = ["tools", "systemPrompt"];
 /** The plugin configuration the loader passes as the second `apply` argument. */
 export interface PluginConfig {
   /**
-   * Hide the native `write`/`edit`/`str_replace_editor` tools so every file
-   * mutation goes through `apply_patch`. Defaults to true. A whole-file
-   * replacement is one `*** Update File:` identity hunk over the served range.
+   * Expose the hashline `read` tool, shadowing the host's native `read`.
+   * Defaults to true; off leaves the native `read` in place.
    */
-  hideNativeWriteTools?: boolean;
-  /** Extra global tool names to hide alongside the native write set. */
-  hiddenToolNames?: readonly string[];
+  read?: boolean;
+  /**
+   * Expose the hashline `apply_patch` tool and hide the native
+   * `edit`/`write`/`apply_patch`/`str_replace_editor` tools. Defaults to true;
+   * off keeps every native mutation tool.
+   */
+  applyPatch?: boolean;
+  /**
+   * Expose the `undo_last_edit` tool. Defaults to false. The undo snapshot row is
+   * still written on every commit; only the model-facing tool is opt-in.
+   */
+  undo?: boolean;
+}
+
+/** The three feature switches after the shipped defaults are applied. */
+export interface ResolvedSwitches {
+  readonly read: boolean;
+  readonly applyPatch: boolean;
+  readonly undo: boolean;
+}
+
+/** Resolve the plugin's three switches with the shipped defaults: read and apply_patch on, undo off. */
+export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
+  return {
+    read: config.read ?? true,
+    applyPatch: config.applyPatch ?? true,
+    undo: config.undo ?? false,
+  };
 }
 
 /**
@@ -66,8 +89,9 @@ export function installAgentTools(
   agent: Agent,
   metrics?: ToolMetrics,
   config: PluginConfig = {},
-): void {
-  agent.ctx.effect(() => {
+): () => void {
+  const switches = resolveSwitches(config);
+  return agent.ctx.effect(() => {
     const io = createLocalFileIO();
     const sandbox = new FsSandboxController(rootCtx);
     // WHY: read through ctx.fs when the deployment mounts it; the local FileIO
@@ -90,35 +114,41 @@ export function installAgentTools(
     };
     const disposers: Array<() => void> = [];
     try {
-      // WHY: one read-expansion provider per agent install, so that agent's reads
-      // WHY: share the provider's grammar handle cache and first-use fetch budget.
-      const spanProvider = createDefaultReadSpanProvider(coreIo);
-      const readDefinition: ToolDefinition = buildReadTool(deps, { spanProvider });
-      const undoDefinition: ToolDefinition = buildUndoTool(deps);
-      disposers.push(agent.ctx.tools.register(readDefinition));
-      const applyPatch = registerApplyPatchTool(rootCtx, agent, deps);
-      if (applyPatch !== null) {
-        disposers.push(applyPatch.dispose);
-        // WHY: the hide layer is installed only here — never before the
-        // WHY: replacement exists, and never when registration was skipped.
-        disposers.push(
-          registerNativeToolHiding(rootCtx, agent.ctx, {
-            toolName: applyPatch.name,
-            scope: agent,
-            hideNativeWriteTools: config.hideNativeWriteTools ?? true,
-            ...(config.hiddenToolNames === undefined
-              ? {}
-              : { hiddenToolNames: config.hiddenToolNames }),
-          }),
-        );
+      if (switches.read) {
+        // WHY: one read-expansion provider per agent install, so that agent's reads
+        // WHY: share the provider's grammar handle cache and first-use fetch budget.
+        const spanProvider = createDefaultReadSpanProvider(coreIo);
+        disposers.push(agent.ctx.tools.register(buildReadTool(deps, { spanProvider })));
       }
-      disposers.push(agent.ctx.tools.register(undoDefinition));
-      disposers.push(registerGuidanceSections(rootCtx, agent.ctx));
-      disposers.push(registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations));
+      if (switches.applyPatch) {
+        const applyPatch = registerApplyPatchTool(rootCtx, agent, deps);
+        if (applyPatch !== null) {
+          disposers.push(applyPatch.dispose);
+          // WHY: the hide layer is installed only here — never before the
+          // WHY: replacement exists. It hides edit/write/str_replace_editor and the
+          // WHY: native apply_patch name, so exactly one model-facing apply_patch remains.
+          disposers.push(
+            registerNativeToolHiding(rootCtx, agent.ctx, {
+              toolName: applyPatch.name,
+              scope: agent,
+            }),
+          );
+        }
+      }
+      if (switches.undo) {
+        disposers.push(agent.ctx.tools.register(buildUndoTool(deps)));
+      }
+      disposers.push(registerGuidanceSections(rootCtx, agent.ctx, switches));
+      if (switches.read) {
+        // WHY: the write hook guards a built-in write against echoing served hashes,
+        // WHY: and the shell hook serves bash output with anchors — both belong to the
+        // WHY: read surface, so they follow the read switch.
+        disposers.push(registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations));
+        disposers.push(registerShellHook(rootCtx, agent.ctx, deps));
+      }
       // WHY: registered last: the observer then sits closest to the tool body, so
       // WHY: its duration is the call itself rather than the hooks wrapped around it.
       disposers.push(registerToolObserver(agent.ctx, metrics));
-      disposers.push(registerShellHook(rootCtx, agent.ctx, deps));
     } catch (error) {
       disposeReverse(disposers);
       throw error;
@@ -174,7 +204,31 @@ function warnVia(rootCtx: Context, message: string): void {
   rootCtx.logger.warn(`dsh-hashline-edit: ${message}`);
 }
 
-/** Mount the plugin: install the hashline toolset on every new agent. */
+/**
+ * Per-root plugin state so a config change can reconcile agents that are already
+ * live: the plugin row's config update reloads this fiber, and the new `apply`
+ * re-mounts every known agent with the new switches instead of only new ones.
+ */
+interface PluginState {
+  /** Every agent this root context has mounted (survives a fiber reload). */
+  readonly agents: Set<Agent>;
+  /** The current install disposer per agent. */
+  readonly installs: Map<Agent, () => void>;
+}
+
+const pluginStates = new WeakMap<Context, PluginState>();
+
+/** Enumerate the live agents from the host's agent registry, when the service is reachable. */
+function liveAgentsFrom(rootCtx: Context): Agent[] {
+  try {
+    const service = rootCtx.get("agents") as { list?: () => Agent[] } | undefined;
+    return typeof service?.list === "function" ? service.list() : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
   // WHY: one sink per plugin install; `undefined` keeps every tool path allocation-free.
   const metrics = createToolMetrics(
@@ -186,12 +240,24 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       );
     }),
   );
-  const installed = new WeakSet<Agent>();
-  rootCtx.on("agent/created", ({ agent }) => {
-    if (installed.has(agent)) return;
-    installed.add(agent);
+  let state = pluginStates.get(rootCtx);
+  if (state === undefined) {
+    state = { agents: new Set<Agent>(), installs: new Map<Agent, () => void>() };
+    pluginStates.set(rootCtx, state);
+  }
+  const current = state;
+  const reconcile = (agent: Agent): void => {
+    const previous = current.installs.get(agent);
+    if (previous !== undefined) {
+      current.installs.delete(agent);
+      try {
+        previous();
+      } catch {
+        // WHY: a stale disposer from a previous load must never block the new mount.
+      }
+    }
     try {
-      installAgentTools(rootCtx, agent, metrics, config);
+      current.installs.set(agent, installAgentTools(rootCtx, agent, metrics, config));
     } catch (error) {
       rootCtx.logger.warn(
         `dsh-hashline-edit: failed to install tools for agent ${agent.id}: ${
@@ -199,5 +265,48 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
         }`,
       );
     }
+  };
+  // WHY: prune agents the host no longer lists (a disposed session), then mount
+  // WHY: every remaining live agent with the current switches. On the very first
+  // WHY: load this is empty; on a config reload it re-mounts the existing sessions.
+  const live = liveAgentsFrom(rootCtx);
+  if (live.length > 0) {
+    const alive = new Set(live);
+    const gone: Agent[] = [];
+    for (const known of current.agents) if (!alive.has(known)) gone.push(known);
+    for (const agent of gone) current.agents.delete(agent);
+    for (const agent of live) current.agents.add(agent);
+  }
+  for (const agent of current.agents) reconcile(agent);
+  rootCtx.on("agent/created", ({ agent }) => {
+    current.agents.add(agent);
+    reconcile(agent);
   });
+  rootCtx.on("agent/disposed", ({ agent }) => {
+    current.agents.delete(agent);
+    const dispose = current.installs.get(agent);
+    if (dispose !== undefined) {
+      current.installs.delete(agent);
+      try {
+        dispose();
+      } catch {
+        // WHY: disposal is best-effort; the agent scope is already unwinding.
+      }
+    }
+  });
+  // WHY: when the plugin row is disabled the fiber unloads; lift every per-agent
+  // WHY: registration so no tool outlives the switch. The known-agent set is kept
+  // WHY: so a re-enable remounts the same sessions even without the agent service.
+  if (typeof rootCtx.effect === "function") {
+    rootCtx.effect(() => () => {
+      for (const dispose of current.installs.values()) {
+        try {
+          dispose();
+        } catch {
+          // WHY: one failing disposer must not orphan the rest.
+        }
+      }
+      current.installs.clear();
+    });
+  }
 }

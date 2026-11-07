@@ -9,12 +9,14 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "resolveJsonModule": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "jsx": "react-jsx"
   },
   "include": [
     "src/**/*.ts",
     "test/**/*.ts",
     "dsh/**/*.ts",
+    "dsh/**/*.tsx",
     "vitest.config.ts",
     "vitest.config.windows.ts"
   ]
