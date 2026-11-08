@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.5] - 2026-11-08
+
+### Bug Fixes
+
+* **dsh:** register `read`, `apply_patch` and `undo_last_edit` through the standard root `ctx.tools.register()` path in addition to the per-agent shadow registration, and expose the corresponding root guidance sections so the installed plugin appears in the prompt UI. Root registration follows the shipped `tool-pwsh` plugin pattern; the per-agent registrations still own native-tool shadowing and live switches.
+
 ## [0.2.0] - 2026-11-04
 
 ### Breaking Changes
