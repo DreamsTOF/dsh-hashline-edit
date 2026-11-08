@@ -40,7 +40,7 @@ export const name = "dsh-hashline-edit";
  * Services this plugin's per-agent install touches directly. Optional host
  * services are resolved with `ctx.get` inside `dsh/sandbox.ts` instead.
  */
-export const inject = ["tools", "systemPrompt"];
+export const inject = ["agents", "tools", "systemPrompt"];
 
 /**
  * The row's editable config schema. Exporting `Config` is what makes the host
@@ -108,6 +108,25 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   };
 }
 
+/** Resolve the standard scoped tools service, tolerating a service-proxy context. */
+function toolsOfAgent(agent: Agent): { register(definition: unknown): () => void } | undefined {
+  const direct = (agent.ctx as { tools?: { register?: unknown } }).tools;
+  if (direct !== undefined && typeof direct.register === "function") {
+    return direct as { register(definition: unknown): () => void };
+  }
+  try {
+    const viaGet = (agent.ctx as { get?: (name: string) => unknown }).get?.("tools") as
+      | { register?: unknown }
+      | undefined;
+    if (viaGet !== undefined && typeof viaGet.register === "function") {
+      return viaGet as { register(definition: unknown): () => void };
+    }
+  } catch {
+    // Context without an injected service: caller reports the missing registry.
+  }
+  return undefined;
+}
+
 /**
  * Install the hashline toolset for one agent inside its own effect, so the
  * registrations are disposed in reverse order when the agent scope unwinds.
@@ -123,6 +142,10 @@ export function installAgentTools(
 ): () => void {
   const switches = resolveSwitches(config);
   return agent.ctx.effect(() => {
+    const agentTools = toolsOfAgent(agent);
+    if (agentTools === undefined) {
+      throw new Error("agent tools registry is unavailable; cannot register hashline tools");
+    }
     const io = createLocalFileIO();
     const sandbox = new FsSandboxController(rootCtx);
     // WHY: read through ctx.fs when the deployment mounts it; the local FileIO
@@ -149,7 +172,7 @@ export function installAgentTools(
         // WHY: one read-expansion provider per agent install, so that agent's reads
         // WHY: share the provider's grammar handle cache and first-use fetch budget.
         const spanProvider = createDefaultReadSpanProvider(coreIo);
-        disposers.push(agent.ctx.tools.register(buildReadTool(deps, { spanProvider })));
+        disposers.push(agentTools.register(buildReadTool(deps, { spanProvider })));
       }
       if (switches.applyPatch) {
         const applyPatch = registerApplyPatchTool(rootCtx, agent, deps);
@@ -167,7 +190,7 @@ export function installAgentTools(
         }
       }
       if (switches.undo) {
-        disposers.push(agent.ctx.tools.register(buildUndoTool(deps)));
+        disposers.push(agentTools.register(buildUndoTool(deps)));
       }
       disposers.push(registerGuidanceSections(rootCtx, agent.ctx, switches));
       if (switches.read) {
@@ -203,8 +226,10 @@ function registerApplyPatchTool(
   deps: ToolDependencies,
 ): { readonly name: string; readonly dispose: () => void } | null {
   try {
+    const agentTools = toolsOfAgent(agent);
+    if (agentTools === undefined) throw new Error("agent tools registry is unavailable");
     const definition = buildApplyPatchTool(deps);
-    return { name: definition.name, dispose: agent.ctx.tools.register(definition) };
+    return { name: definition.name, dispose: agentTools.register(definition) };
   } catch (error) {
     warnVia(
       rootCtx,
@@ -252,7 +277,8 @@ const pluginStates = new WeakMap<Context, PluginState>();
 /** Enumerate the live agents from the host's agent registry, when the service is reachable. */
 function liveAgentsFrom(rootCtx: Context): Agent[] {
   try {
-    const service = rootCtx.get("agents") as { list?: () => Agent[] } | undefined;
+    const service = (rootCtx as { agents?: { list?: () => Agent[] } }).agents
+      ?? rootCtx.get("agents") as { list?: () => Agent[] } | undefined;
     return typeof service?.list === "function" ? service.list() : [];
   } catch {
     return [];
@@ -261,6 +287,16 @@ function liveAgentsFrom(rootCtx: Context): Agent[] {
 
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
+  const switches = resolveSwitches(config);
+  // 提示词 UI 读取的是预设/全局段链；把同一份 guidance 再注册到根 scope，
+  // 这样安装插件后“提示词”页能看到 tool:apply_patch / tool:undo_last_edit，
+  // 真实 agent 仍由 installAgentTools 的 agent scope 同名 section 覆盖。
+  if (typeof (rootCtx as { systemPrompt?: { section?: unknown } }).systemPrompt?.section === "function") {
+    rootCtx.effect(
+      () => registerGuidanceSections(rootCtx, rootCtx, switches),
+      "dsh-hashline-edit: root guidance",
+    );
+  }
   // WHY: one sink per plugin install; `undefined` keeps every tool path allocation-free.
   const metrics = createToolMetrics(
     metricSinkFromEnv(process.env, (error) => {
@@ -271,6 +307,41 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       );
     }),
   );
+  // Standard plugin-owned root registration: exactly the same `ctx.tools.register`
+  // path as the shipped tool-pwsh package. These entries make the tool schemas
+  // visible to the prompt UI even before a session creates an agent-scoped
+  // shadow; the per-agent install below remains the live shadow/switch layer.
+  if (typeof (rootCtx as { tools?: { register?: unknown } }).tools?.register === "function") {
+    const rootIo = createLocalFileIO();
+    const rootDeps: ToolDependencies = {
+      io: rootIo,
+      sandbox: new FsSandboxController(rootCtx),
+      coreIo: createCoreReadIo(rootIo),
+      ...(metrics === undefined ? {} : { metrics }),
+    };
+    rootCtx.effect(() => {
+      const disposers: Array<() => void> = [];
+      try {
+        if (switches.read) {
+          disposers.push(rootCtx.tools.register(buildReadTool(rootDeps, {
+            spanProvider: createDefaultReadSpanProvider(rootDeps.coreIo),
+          })));
+        }
+        if (switches.applyPatch) {
+          disposers.push(rootCtx.tools.register(buildApplyPatchTool(rootDeps)));
+        }
+        if (switches.undo) {
+          disposers.push(rootCtx.tools.register(buildUndoTool(rootDeps)));
+        }
+      } catch (error) {
+        disposeReverse(disposers);
+        rootCtx.logger.warn(
+          `dsh-hashline-edit: root tool registration failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return () => disposeReverse(disposers);
+    }, "dsh-hashline-edit: root tools");
+  }
   let state = pluginStates.get(rootCtx);
   if (state === undefined) {
     state = { agents: new Set<Agent>(), installs: new Map<Agent, () => void>() };

@@ -122,7 +122,7 @@ function createFakeRoot(): FakeRoot {
 describe("dsh-hashline-edit host plugin", () => {
   it("exports the plugin identity the loader reads", () => {
     expect(name).toBe("dsh-hashline-edit");
-    expect(inject).toEqual(["tools", "systemPrompt"]);
+    expect(inject).toEqual(["agents", "tools", "systemPrompt"]);
   });
 
   it("defaults to read + apply_patch only (undo off), and disposes them", () => {
@@ -177,5 +177,21 @@ describe("dsh-hashline-edit host plugin", () => {
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
+  });
+
+  it("resolves tools through the standard scoped service proxy", () => {
+    const root = createFakeRoot();
+    const fake = createFakeAgent("agent-proxy");
+    const ctx = fake.agent.ctx as unknown as {
+      tools?: unknown;
+      get?: (name: string) => unknown;
+    };
+    const tools = ctx.tools;
+    ctx.tools = undefined;
+    ctx.get = (name: string) => (name === "tools" ? tools : undefined);
+
+    installAgentTools(root.context, fake.agent);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    fake.dispose();
   });
 });

@@ -242,7 +242,9 @@ interface AgentHideContext {
   tools?: {
     restrict?(filter: { deny: readonly string[] }): () => void;
     guard?(guard: (execution: { name: string }) => string | undefined): () => void;
+    get?(toolName: string, scope?: unknown): unknown;
   };
+  get?(name: string): unknown;
   on?(
     event: string,
     handler: (
@@ -251,6 +253,25 @@ interface AgentHideContext {
       next: () => Promise<AssemblyLike>,
     ) => Promise<AssemblyLike>,
   ): () => void;
+}
+
+/** Resolve the standard scoped tools service, with a service-proxy fallback. */
+function toolsOfContext(context: unknown): AgentHideContext["tools"] | undefined {
+  const direct = (context as { tools?: AgentHideContext["tools"] } | undefined)?.tools;
+  if (direct !== undefined && (typeof direct.restrict === "function" || typeof direct.guard === "function" || typeof direct.get === "function")) {
+    return direct;
+  }
+  try {
+    const viaGet = (context as { get?: (name: string) => unknown } | undefined)?.get?.("tools") as
+      | AgentHideContext["tools"]
+      | undefined;
+    if (viaGet !== undefined && (typeof viaGet.restrict === "function" || typeof viaGet.guard === "function" || typeof viaGet.get === "function")) {
+      return viaGet;
+    }
+  } catch {
+    // Context without an injected service: callers degrade to no restriction.
+  }
+  return undefined;
 }
 
 interface LoggerLike {
@@ -269,8 +290,9 @@ function warn(rootCtx: { logger?: LoggerLike }, message: string): void {
 function toolExists(rootCtx: unknown, agentCtx: unknown, name: string, scope: unknown): boolean {
   const visible = (context: unknown): boolean => {
     try {
-      const tools = (context as { tools?: { get?(toolName: string, scope?: unknown): unknown } })
-        .tools;
+      const tools = toolsOfContext(context) as
+        | { get?(toolName: string, scope?: unknown): unknown }
+        | undefined;
       if (typeof tools?.get !== "function") return false;
       return (scope === undefined ? tools.get(name) : tools.get(name, scope)) !== undefined;
     } catch {
@@ -296,6 +318,7 @@ export function registerNativeToolHiding(
 ): () => void {
   if (!hideLayerEnabled(config)) return () => {};
   const agent = agentCtx as AgentHideContext;
+  const tools = toolsOfContext(agent);
   const configured = hiddenNames(config);
   const hidden = new Set(configured);
   // WHY: 0.2.2's restrict() refuses unknown names, so name only what the
@@ -317,7 +340,7 @@ export function registerNativeToolHiding(
     const attemptRestrict = (names: readonly string[]): (() => void) | undefined => {
       if (names.length === 0) return undefined;
       try {
-        const dispose = agent.tools?.restrict?.({ deny: [...names] });
+        const dispose = tools?.restrict?.({ deny: [...names] });
         return dispose === undefined ? undefined : dispose;
       } catch (error) {
         restrictError = error;
@@ -344,7 +367,7 @@ export function registerNativeToolHiding(
   });
   if (disposeAssemble !== undefined) disposers.push(disposeAssemble);
 
-  const disposeGuard = agent.tools?.guard?.((execution) =>
+  const disposeGuard = tools?.guard?.((execution) =>
     hidden.has(execution.name) ? nativeWriteDenial(config.toolName, execution.name) : undefined,
   );
   if (disposeGuard !== undefined) disposers.push(disposeGuard);
