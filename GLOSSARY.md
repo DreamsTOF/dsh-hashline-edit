@@ -5,7 +5,7 @@ A hash-anchored file-editing extension for DeepSeek Harness (dsh): every line of
 ## Language
 
 **apply_patch**:
-The only file-mutation entry point. One call carries one Codex patch document (`*** Begin Patch` … `*** End Patch`) and commits all of its file operations as one correlated transaction, in one undo record. Syntax: official Codex hunks plus the `@@<a>` identity extension.
+The precise and batch file-mutation entry point; the host's built-in `write` stays available for whole-file rewrites. One call carries one Codex patch document (`*** Begin Patch` … `*** End Patch`) and commits all of its file operations as one correlated transaction, in one undo record. Syntax: official Codex hunks plus the `@@<a>` identity extension.
 _Avoid_: edit, replace tool, patch batch tool
 
 **patch line**:

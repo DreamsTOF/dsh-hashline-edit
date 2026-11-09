@@ -1,6 +1,6 @@
 /**
- * Hide the native file-mutation tools so every text change goes through
- * `apply_patch` — the one mutation entry point of the v4 surface.
+ * Hide the native editor tools so precise and batch text changes go through
+ * `apply_patch`; the host's built-in `write` stays visible for whole-file rewrites.
  *
  * DSH 0.2.2-rc.1 owns tool declarations in the tool registry, not in the
  * `system-prompt/assemble` waterfall: the waterfall receives sections, contexts
@@ -20,24 +20,25 @@
  * 3. `tools.guard` is the monotonic execution backstop for a stale schema or
  *    any residual binding.
  *
- * `write` is hidden with `edit`/`str_replace_editor`. A whole-file replacement
- * is one `*** Update File:` identity hunk spanning every served line with `+`
- * lines for the new content, so no native mutation tool has to stay visible.
+ * Only `edit`/`str_replace_editor` are hidden. `apply_patch` still owns
+ * whole-file replacement as one `*** Update File:` identity hunk spanning every
+ * served line with `+` lines for the new content; the built-in `write` remains
+ * the profile's own whole-file rewrite path, integrated by `write-hook.ts`.
  * The native `apply_patch` name is also denied in the inherited/preset layer
  * when it exists; the plugin's own scoped registration shadows it otherwise.
  *
  * The layer is installed only when `apply_patch` actually registered: hiding
- * the native mutation tools while owning no replacement would leave the
- * profile with no way to change a file.
+ * the native editors without the replacement would leave the profile with no
+ * precise-edit entry point.
  *
  * @module dsh-hashline-edit/hide
  */
 
-/** Native file-mutation tools this plugin replaces: write, edit and the opt-in editor. */
-const NATIVE_WRITE_TOOLS: readonly string[] = ["write", "edit", "str_replace_editor"];
+/** Native editor tools this plugin replaces: edit and the opt-in editor. */
+const NATIVE_EDITOR_TOOLS: readonly string[] = ["edit", "str_replace_editor"];
 
-/** Guidance sections owned by the hidden tools. */
-const GUIDANCE_SECTIONS: ReadonlySet<string> = new Set(["tool:write", "tool:edit"]);
+/** Guidance sections owned by the hidden editor tools. */
+const GUIDANCE_SECTIONS: ReadonlySet<string> = new Set(["tool:edit"]);
 
 /** A boolean config value, or a live getter (used when a host exposes volatile config). */
 type BooleanSource = boolean | (() => boolean);
@@ -46,7 +47,7 @@ type BooleanSource = boolean | (() => boolean);
 export interface NativeHideConfig {
   /** The registered replacement tool name, protected from `hiddenToolNames`. */
   readonly toolName: string;
-  /** Hide `write`/`edit`/`str_replace_editor`; defaults to true. */
+  /** Hide `edit`/`str_replace_editor`; defaults to true. The host's `write` stays visible. */
   readonly hideNativeWriteTools?: BooleanSource;
   /** Extra global tool names to hide alongside the native set. */
   readonly hiddenToolNames?: readonly string[];
@@ -89,12 +90,14 @@ function sanitizeHiddenToolNames(config: NativeHideConfig): string[] {
 }
 
 /**
- * The hidden tool names for one config snapshot: the native write set when
+ * The hidden tool names for one config snapshot: the native editor set when
  * hiding is on, always plus the configured extras (deduplicated, first
  * occurrence wins). The name this plugin actually registered is removed.
  */
 function hiddenNames(config: NativeHideConfig): string[] {
-  const names = readBooleanSource(config.hideNativeWriteTools, true) ? [...NATIVE_WRITE_TOOLS] : [];
+  const names = readBooleanSource(config.hideNativeWriteTools, true)
+    ? [...NATIVE_EDITOR_TOOLS]
+    : [];
   const seen = new Set(names);
   for (const name of sanitizeHiddenToolNames(config)) {
     if (!seen.has(name)) {
@@ -110,11 +113,12 @@ function hiddenNames(config: NativeHideConfig): string[] {
  * tool error, not a prompt rewrite: the caller must be able to read why the
  * name it bound no longer resolves.
  */
-function nativeWriteDenial(toolName: string, name: string): string {
+function nativeEditorDenial(toolName: string, name: string): string {
   return (
     `\`${name}\` is disabled in this profile: precise and batch text changes go through \`${toolName}\` operations. ` +
     "Collect every planned file change into one call. Reading stays with `read`, `glob`, and `grep`; " +
-    "whole-file replacement is one `*** Update File:` identity hunk spanning every served line."
+    "whole-file replacement is one `*** Update File:` identity hunk spanning every served line; " +
+    "the built-in `write` remains available for whole-file rewrites."
   );
 }
 
@@ -378,7 +382,7 @@ export function registerNativeToolHiding(
   if (disposeAssemble !== undefined) disposers.push(disposeAssemble);
 
   const disposeGuard = tools?.guard?.((execution) =>
-    hidden.has(execution.name) ? nativeWriteDenial(config.toolName, execution.name) : undefined,
+    hidden.has(execution.name) ? nativeEditorDenial(config.toolName, execution.name) : undefined,
   );
   if (disposeGuard !== undefined) disposers.push(disposeGuard);
 

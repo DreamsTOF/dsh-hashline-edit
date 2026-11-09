@@ -44,9 +44,10 @@ services, it belongs here.
 - `apply(rootCtx, config?)` — subscribes to `agent/created`; each agent is
   installed at most once and every registration lives in that agent's own
   effect. The built-in `read` is shadowed; the native
-  `write`/`edit`/`str_replace_editor` schemas are hidden for that agent only,
+  `edit`/`str_replace_editor` schemas are hidden for that agent only,
   unless `hideNativeWriteTools: false` turns that off or `hiddenToolNames`
-  extends the set. Every registration unwinds on disposal.
+  extends the set. The host's built-in `write` stays visible and is integrated
+  by `write-hook.ts`. Every registration unwinds on disposal.
 
 The lane module contract is fixed by `contracts.ts`:
 `dsh/tools/read.ts` exports `buildReadTool`, `dsh/tools/apply-patch.ts`

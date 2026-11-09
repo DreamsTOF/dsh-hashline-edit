@@ -4,10 +4,10 @@
  * On every `agent/created`, install the hashline tools on the AGENT's
  * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
- * when the agent is disposed. The native `write`, `edit` and
- * `str_replace_editor` schemas are hidden on the same scope so `apply_patch`
- * is the only file-mutation entry point; the write hook still integrates a
- * built-in `write` when a profile chooses to keep it visible.
+ * when the agent is disposed. The native `edit` and `str_replace_editor`
+ * schemas are hidden on the same scope, so `apply_patch` owns precise and
+ * batch text changes. The host's built-in `write` stays visible and is
+ * integrated by the write hook.
  *
  * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
  * `ctx.fs` bridge is optional and resolved with `ctx.get`, so a minimal
@@ -62,8 +62,8 @@ export interface PluginConfig {
   read?: boolean;
   /**
    * Expose the hashline `apply_patch` tool and hide the native
-   * `edit`/`write`/`apply_patch`/`str_replace_editor` tools. Defaults to true;
-   * off keeps every native mutation tool.
+   * `edit`/`apply_patch`/`str_replace_editor` tools. Defaults to true;
+   * off keeps every native editor tool. The host's `write` is never hidden.
    */
   applyPatch?: boolean;
   /**
@@ -179,8 +179,9 @@ export function installAgentTools(
         if (applyPatch !== null) {
           disposers.push(applyPatch.dispose);
           // WHY: the hide layer is installed only here — never before the
-          // WHY: replacement exists. It hides edit/write/str_replace_editor and the
-          // WHY: native apply_patch name, so exactly one model-facing apply_patch remains.
+          // WHY: replacement exists. It hides edit/str_replace_editor and the
+          // WHY: native apply_patch name, so exactly one model-facing apply_patch remains;
+          // WHY: the host's built-in write stays visible for whole-file rewrites.
           disposers.push(
             registerNativeToolHiding(rootCtx, agent.ctx, {
               toolName: applyPatch.name,

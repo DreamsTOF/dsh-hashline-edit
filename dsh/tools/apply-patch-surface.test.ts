@@ -412,7 +412,7 @@ describe("apply_patch tool definition", () => {
 });
 
 describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
-  it("registers read/apply_patch/undo_last_edit (undo on) and hides write/edit/str_replace_editor", () => {
+  it("registers read/apply_patch/undo_last_edit (undo on), hides edit/str_replace_editor and keeps write", () => {
     const harness = createHarness();
     installAgentTools(harness.root, harness.agent, undefined, { undo: true });
 
@@ -420,16 +420,16 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     expect(names).toContain("read");
     expect(names).toContain("apply_patch");
     expect(names).toContain("undo_last_edit");
-    expect(names).not.toContain("write");
+    expect(names).toContain("write");
     expect(names).not.toContain("edit");
     expect(names).not.toContain("str_replace_editor");
     expect(harness.restrictCalls).toEqual([
-      { deny: ["write", "edit", "str_replace_editor", "apply_patch"] },
+      { deny: ["edit", "str_replace_editor", "apply_patch"] },
     ]);
     expect(harness.warnings).toEqual([]);
   });
 
-  it("empties tool:write/tool:edit guidance and strips PTC SDK members at assembly", async () => {
+  it("empties tool:edit guidance, keeps tool:write and strips only hidden SDK members at assembly", async () => {
     const harness = createHarness();
     harness.setSection("tool:write", "BUILT-IN WRITE GUIDANCE");
     harness.setSection("tool:edit", "BUILT-IN EDIT GUIDANCE");
@@ -456,15 +456,16 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     const edit = assembly.sections.find((section) => section.name === "tool:edit");
     const apply = assembly.sections.find((section) => section.name === "tool:apply_patch");
     const sdk = assembly.sections.find((section) => section.name === "tools:sdk");
-    expect(write?.text).toBe("");
+    expect(write?.text).toBe("BUILT-IN WRITE GUIDANCE");
     expect(edit?.text).toBe("");
     expect(apply?.text).toContain("apply_patch");
     expect(sdk?.text).not.toContain("  edit:");
-    expect(sdk?.text).not.toContain("  write:");
+    expect(sdk?.text).toContain("  write:");
     expect(sdk?.text).toContain("  read:");
     expect(harness.guards).toHaveLength(1);
     expect(harness.guards[0]?.({ name: "edit" })).toContain("apply_patch");
-    expect(harness.guards[0]?.({ name: "write" })).toContain("apply_patch");
+    expect(harness.guards[0]?.({ name: "str_replace_editor" })).toContain("apply_patch");
+    expect(harness.guards[0]?.({ name: "write" })).toBeUndefined();
   });
 
   it("does not install the hide layer when apply_patch registration fails", async () => {
