@@ -1,7 +1,7 @@
 name: Changelog Check
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dsh]
     # `edited` is load-bearing for BOTH fields the gate reads. The TITLE is audited as
     # --squash-title, so a retitle after the last push would never be re-audited (a `feat`
     # title could be pushed, pass, then be retitled to `perf` and merged); retitling is also
@@ -10,7 +10,7 @@ on:
     # "add the trailer and re-run" — without `edited` that re-run never happens on its own.
     types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
-    branches: [main]
+    branches: [main, dsh]
 permissions:
   contents: read
 concurrency:
@@ -33,16 +33,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: "3.14"
-      # The gate audits the PR title as *the landed squash subject*, and that equivalence holds
-      # only while this repo sets `squash_merge_commit_title: PR_TITLE`. A repo setting has no
-      # diff, so nothing else pins it: a silent flip back to COMMIT_OR_PR_TITLE re-opens the #166
-      # defect (patch release carrying feature notes) behind a green check.
-      #
-      # The setting itself is unreadable here: the REST repository payload omits
-      # `squash_merge_commit_title` to callers without admin, and the workflow token has none.
-      # Assert the OUTCOME instead. Under PR_TITLE every squash lands `<title> (#N)`; under the
-      # COMMIT_OR_PR_TITLE default a single-commit PR lands its bare commit title, with no number.
-      # Only semantic-release's own push and a merge-commit landing legitimately lack the suffix.
+      # WHY: this fork lands direct pushes on dsh/main, so a subject without (#N) is the
+      # normal case and the squash-merge setting is not involved. Only when a subject
+      # DOES carry (#N) did a PR squash land: assert the outcome of PR_TITLE by comparing
+      # the landed subject with that PR's title (the setting needs admin to read).
       - name: Landed subject is the PR title
         if: github.event_name == 'push'
         env:
@@ -58,10 +52,8 @@ jobs:
           esac
           pr=$(printf '%s\n' "$subject" | sed -n 's/.*(#\([0-9][0-9]*\))$/\1/p')
           if [ -z "$pr" ]; then
-            echo "::error::landed subject has no (#N) suffix: '$subject'"
-            echo "::error::under squash_merge_commit_title=PR_TITLE every squash lands '<PR title> (#N)'; a bare subject means the repo setting flipped back, so the ledger gate audited a title that never landed."
-            echo "::error::fix: gh api -X PATCH repos/${GITHUB_REPOSITORY} -f squash_merge_commit_title=PR_TITLE"
-            exit 1
+            echo "::notice::direct push without a PR number; squash-subject audit skipped: $subject"
+            exit 0
           fi
           expected=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq .title) || exit 1
           if [ "$subject" != "${expected} (#${pr})" ]; then

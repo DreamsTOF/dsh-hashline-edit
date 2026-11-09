@@ -258,18 +258,28 @@ interface AgentHideContext {
 /** Resolve the standard scoped tools service, with a service-proxy fallback. */
 function toolsOfContext(context: unknown): AgentHideContext["tools"] | undefined {
   const direct = (context as { tools?: AgentHideContext["tools"] } | undefined)?.tools;
-  if (direct !== undefined && (typeof direct.restrict === "function" || typeof direct.guard === "function" || typeof direct.get === "function")) {
+  if (
+    direct !== undefined &&
+    (typeof direct.restrict === "function" ||
+      typeof direct.guard === "function" ||
+      typeof direct.get === "function")
+  ) {
     return direct;
   }
   try {
     const viaGet = (context as { get?: (name: string) => unknown } | undefined)?.get?.("tools") as
       | AgentHideContext["tools"]
       | undefined;
-    if (viaGet !== undefined && (typeof viaGet.restrict === "function" || typeof viaGet.guard === "function" || typeof viaGet.get === "function")) {
+    if (
+      viaGet !== undefined &&
+      (typeof viaGet.restrict === "function" ||
+        typeof viaGet.guard === "function" ||
+        typeof viaGet.get === "function")
+    ) {
       return viaGet;
     }
   } catch {
-    // Context without an injected service: callers degrade to no restriction.
+    // WHY: without an injected service callers degrade to no restriction.
   }
   return undefined;
 }

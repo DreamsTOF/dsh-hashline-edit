@@ -2,10 +2,9 @@
  * Spec §10 bullets 8–10 — release and cleanup contract.
  *
  * These checks are repository-level rather than tool-level: the host/peer
- * versions the target DSH requires, the final 0.2.3 package version, the
+ * versions the target DSH requires, the released package version, the
  * apply_patch guidance document, and the removal of the retired `edit`
- * surface. They fail until the cleanup/surface lanes land, which is the
- * expected initial state for this acceptance suite.
+ * surface.
  *
  * @module dsh-hashline-edit/test/apply-patch/release-contract
  */
@@ -47,9 +46,11 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
     expect(pkg.peerDependencies?.["@deepseek-ai/cordis"]).toBe("~4.1.0");
   });
 
-  it("ships version 0.2.3 for the DSH 0.2.2-rc.1 compatibility release", async () => {
+  it("ships the version recorded as the latest changelog release", async () => {
     const pkg = await readPackageJson();
-    expect(pkg.version).toBe("0.2.3");
+    const changelog = await readFile(join(repoRoot, "CHANGELOG.md"), "utf-8");
+    const released = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map((match) => match[1]);
+    expect(released[0]).toBe(pkg.version);
   });
 
   it("ships the apply_patch guidance file and no retired edit prompt", async () => {

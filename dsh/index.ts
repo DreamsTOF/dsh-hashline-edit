@@ -122,7 +122,7 @@ function toolsOfAgent(agent: Agent): { register(definition: unknown): () => void
       return viaGet as { register(definition: unknown): () => void };
     }
   } catch {
-    // Context without an injected service: caller reports the missing registry.
+    // WHY: without an injected service the caller reports the missing registry.
   }
   return undefined;
 }
@@ -277,8 +277,9 @@ const pluginStates = new WeakMap<Context, PluginState>();
 /** Enumerate the live agents from the host's agent registry, when the service is reachable. */
 function liveAgentsFrom(rootCtx: Context): Agent[] {
   try {
-    const service = (rootCtx as { agents?: { list?: () => Agent[] } }).agents
-      ?? rootCtx.get("agents") as { list?: () => Agent[] } | undefined;
+    const service =
+      (rootCtx as { agents?: { list?: () => Agent[] } }).agents ??
+      (rootCtx.get("agents") as { list?: () => Agent[] } | undefined);
     return typeof service?.list === "function" ? service.list() : [];
   } catch {
     return [];
@@ -288,10 +289,12 @@ function liveAgentsFrom(rootCtx: Context): Agent[] {
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
   const switches = resolveSwitches(config);
-  // 提示词 UI 读取的是预设/全局段链；把同一份 guidance 再注册到根 scope，
-  // 这样安装插件后“提示词”页能看到 tool:apply_patch / tool:undo_last_edit，
-  // 真实 agent 仍由 installAgentTools 的 agent scope 同名 section 覆盖。
-  if (typeof (rootCtx as { systemPrompt?: { section?: unknown } }).systemPrompt?.section === "function") {
+  // WHY: the prompt UI reads preset/global sections, so the same guidance is also
+  // WHY: registered at root scope; the agent-scoped sections still own the live prompt.
+  if (
+    typeof (rootCtx as { systemPrompt?: { section?: unknown } }).systemPrompt?.section ===
+    "function"
+  ) {
     rootCtx.effect(
       () => registerGuidanceSections(rootCtx, rootCtx, switches),
       "dsh-hashline-edit: root guidance",
@@ -307,10 +310,8 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       );
     }),
   );
-  // Standard plugin-owned root registration: exactly the same `ctx.tools.register`
-  // path as the shipped tool-pwsh package. These entries make the tool schemas
-  // visible to the prompt UI even before a session creates an agent-scoped
-  // shadow; the per-agent install below remains the live shadow/switch layer.
+  // WHY: root registration mirrors tool-pwsh so tool schemas reach the prompt UI
+  // WHY: before an agent-scoped shadow exists; per-agent install stays the live switch layer.
   if (typeof (rootCtx as { tools?: { register?: unknown } }).tools?.register === "function") {
     const rootIo = createLocalFileIO();
     const rootDeps: ToolDependencies = {
@@ -323,9 +324,13 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       const disposers: Array<() => void> = [];
       try {
         if (switches.read) {
-          disposers.push(rootCtx.tools.register(buildReadTool(rootDeps, {
-            spanProvider: createDefaultReadSpanProvider(rootDeps.coreIo),
-          })));
+          disposers.push(
+            rootCtx.tools.register(
+              buildReadTool(rootDeps, {
+                spanProvider: createDefaultReadSpanProvider(rootDeps.coreIo),
+              }),
+            ),
+          );
         }
         if (switches.applyPatch) {
           disposers.push(rootCtx.tools.register(buildApplyPatchTool(rootDeps)));

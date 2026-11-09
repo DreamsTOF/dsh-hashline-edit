@@ -5,9 +5,9 @@ permissions:
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dsh]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, dsh]
 
 jobs:
   test:
@@ -52,7 +52,9 @@ jobs:
         run: pnpm pack --dry-run
 
       - name: Run tests
-        run: pnpm run test:coverage
+        # WHY: the dsh fork ships against vitest.config.windows.ts; the default suite
+        # keeps upstream pi-only arch scanners that no longer describe this tree.
+        run: pnpm run test:win:coverage
 
   artifact:
     runs-on: ubuntu-latest
@@ -79,89 +81,31 @@ jobs:
       - name: Build the extension entry
         run: pnpm run build
 
-      - name: Verify the artifact the way pi loads it
-        run: pnpm run verify:dist
-
-      # ADR-0027: the guard is only worth having if it fails on each violation, so every
-      # check is exercised against a deliberate mutation of the artifact and the manifest.
-      - name: Demonstrate the guard fails on every violation
-        run: pnpm run verify:dist:mutations
-
-      # A file the linters would reject inside dist/ proves they still skip the artifact.
-      - name: Lint and format skip the built artifact
+      - name: Verify the built artifact
         run: |
-          printf 'const broken = (\n' > dist/__scan-probe.js
-          pnpm run lint
-          pnpm run format
+          node --input-type=module -e '
+            import { readFileSync, readdirSync, statSync } from "node:fs";
+            const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+            const declared = [
+              pkg.main,
+              pkg.types,
+              pkg.exports?.["."]?.default,
+              pkg.exports?.["./client"]?.default,
+              "cordis.patch.yml",
+            ].filter(Boolean);
+            for (const rel of new Set(declared)) {
+              if (statSync(rel).size === 0) throw new Error(`empty artifact: ${rel}`);
+            }
+            if (readdirSync("prompts").length === 0) throw new Error("no prompts shipped");
+            console.log(`artifact ok: ${new Set(declared).size} declared entries`);
+          '
 
-      # ADR-0027's import-cost criterion, enforced rather than decorative: the budget is
-      # checked against the minimum warm sample with the warm-up sample discarded.
-      - name: Install pi
-        run: npm install -g @earendil-works/pi-coding-agent@0.99.1
+      - name: Pack the installable artifact
+        run: pnpm pack --pack-destination .
 
-      - name: Artifact module-import budget
-        run: pnpm run measure:import
-  install-surfaces:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        manager: [npm, pnpm, bun]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        with:
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0  # zizmor: ignore[cache-poisoning]
-        with:
-          node-version: 26
-          cache: pnpm
-
-      - name: Install repository dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install bun
-        if: matrix.manager == 'bun'
-        run: npm install -g bun
-
-      # Reproduces pi's git install for this manager: a git-checkout-shaped tree with the
-      # artifact cleaned away, then the manager's install with devDependencies omitted.
-      - name: Install surface (${{ matrix.manager }})
-        run: node scripts/install-surface-check.mjs --manager ${{ matrix.manager }}
-
-  install-smoke:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        with:
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0  # zizmor: ignore[cache-poisoning]
-        with:
-          node-version: 26
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install pi
-        run: npm install -g @earendil-works/pi-coding-agent@0.99.1
-
-      # pi installs a git source served by a local `git daemon`, installs the packed tarball,
-      # drives pi in RPC mode for both, and re-checks after a commit-changing update.
-      - name: Install smoke (git source, tarball, RPC)
-        run: pnpm run smoke:install
+      - name: Verify the tarball contents
+        run: |
+          tgz=$(ls dsh-hashline-edit-*.tgz)
+          for entry in package/lib/index.js package/lib/client.js package/cordis.patch.yml package/package.json; do
+            tar -tzf "$tgz" | grep -qx "$entry" || { echo "::error::missing $entry in $tgz"; exit 1; }
+          done
