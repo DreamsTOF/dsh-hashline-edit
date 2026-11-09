@@ -105,6 +105,7 @@ interface Harness {
   readonly guards: Array<(execution: { name: string }) => string | undefined>;
   readonly sections: Map<string, RegisteredSection>;
   visibleToolNames(): string[];
+  listenerNames(): string[];
   setSection(name: string, text: string): void;
   assemble(): Promise<{
     sections: Array<{ name?: string; text?: string }>;
@@ -233,6 +234,9 @@ function createHarness(options: { failApplyPatch?: boolean } = {}): Harness {
     visibleToolNames(): string[] {
       const denied = new Set(restrictions.flatMap((filter) => filter.deny ?? []));
       return [...[...globalTools.keys()].filter((name) => !denied.has(name)), ...scoped.keys()];
+    },
+    listenerNames(): string[] {
+      return [...listeners.keys()];
     },
     setSection(name: string, text: string): void {
       sections.set(name, { name, order: 0, text });
@@ -525,6 +529,19 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     expect(harness.guards).toEqual([]);
     const assembly = await harness.assemble();
     expect(assembly.sections).toEqual([]);
+  });
+
+  it("keeps the write hook installed when read is off but apply_patch is on", () => {
+    const harness = createHarness();
+    installAgentTools(harness.root, harness.agent, undefined, { read: false });
+    expect(harness.listenerNames()).toContain("tools/pre-execute");
+    expect(harness.listenerNames()).toContain("tools/post-execute");
+  });
+
+  it("skips the write hook when neither anchor consumer is enabled", () => {
+    const harness = createHarness();
+    installAgentTools(harness.root, harness.agent, undefined, { read: false, applyPatch: false });
+    expect(harness.listenerNames()).not.toContain("tools/pre-execute");
   });
 });
 

@@ -141,8 +141,9 @@ log a warning). Only the three sections are registered.
 
 ## Write hook
 
-`dsh/write-hook.ts` integrates the host's built-in `write` when a profile keeps
-it visible (the default hide layer removes it) with two `tools` listeners:
+`dsh/write-hook.ts` integrates the host's built-in `write` — which stays visible —
+whenever `read` or `apply_patch` is enabled (i.e. whenever an anchor consumer exists),
+with two `tools` listeners:
 
 - `tools/pre-execute` runs the served-echo guard: a `write` whose payload
   reproduces a served `HASH│content` row is refused (or accepted for a literal
@@ -155,7 +156,7 @@ it visible (the default hide layer removes it) with two `tools` listeners:
 The host's `fs-observation-policy` only lets a built-in `write` replace an
 existing file after this session has observed it. The plugin therefore publishes
 `fs/observed` after every successful `read`, `apply_patch`, `undo_last_edit`, bash/grep
-view and built-in write, and dispatches `fs/write-intent` before its own
+view and built-in write (the last one while the write hook is installed), and dispatches `fs/write-intent` before its own
 mutations (`apply_patch`/`undo_last_edit`; the built-in write dispatches the host's own
 intent). Both paths are fail-open: a provider round-trip or listener that throws
 only logs a warning and never changes the tool result.

@@ -194,11 +194,14 @@ export function installAgentTools(
         disposers.push(agentTools.register(buildUndoTool(deps)));
       }
       disposers.push(registerGuidanceSections(rootCtx, agent.ctx, switches));
-      if (switches.read) {
-        // WHY: the write hook guards a built-in write against echoing served hashes,
-        // WHY: and the shell hook serves bash output with anchors — both belong to the
-        // WHY: read surface, so they follow the read switch.
+      // WHY: `write` stays visible, so its hook follows the anchor consumers, not
+      // WHY: `read`: without it a served `HASH│` echo can be written back, and no
+      // WHY: fresh anchors or post-write `fs/observed` follow a successful write.
+      if (switches.read || switches.applyPatch) {
         disposers.push(registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations));
+      }
+      if (switches.read) {
+        // WHY: the shell hook serves bash output through the read seam, so it follows `read`.
         disposers.push(registerShellHook(rootCtx, agent.ctx, deps));
       }
       // WHY: registered last: the observer then sits closest to the tool body, so
