@@ -1,4 +1,5 @@
 - apply_patch: one call = one transaction; batch related changes and split only when an earlier RESULT decides the next.
+- apply_patch: prefer identity hunks that name served `HASH│` anchors; a fragment hunk is only for targets the session never served.
 - apply_patch: hunks are validated against the pre-call file in order (overlapping ranges reject the batch); a fragment hunk must match exactly once — add context to disambiguate, never guess — while identity hunks target served rows and a stale or unknown anchor is rejected; both serve the current rows back.
 - apply_patch: a rejection writes nothing; retry from the served `HASH│content` rows without another `read`.
 - apply_patch: success returns fresh anchors for changed lines; whole-file replacement is one identity hunk over every served line.
