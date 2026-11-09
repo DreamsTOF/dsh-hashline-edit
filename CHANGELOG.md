@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.6] - 2026-11-09
+
+### Bug Fixes
+
+* **dsh:** stop hiding the host's built-in `write` tool; `edit`/`str_replace_editor` and any preset `apply_patch` remain hidden.
+* **dsh:** re-install the built-in `write` hook whenever `read` or `apply_patch` is enabled, so a served `HASH│` echo is refused, fresh anchors follow a successful write, and the post-write `fs/observed` publication keeps the host's read-before-write guard satisfied.
+
 ## [0.3.5] - 2026-11-08
 
 ### Bug Fixes
