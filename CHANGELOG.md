@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.7] - 2026-11-09
+
+### Bug Fixes
+
+* **prompts:** steer `apply_patch` toward served `HASH│` identity hunks (`@@<anchor>`) and treat text-matched fragment hunks as the fallback for unserved targets, in both the English and Chinese prompt sets.
+
 ## [0.3.6] - 2026-11-09
 
 ### Bug Fixes
