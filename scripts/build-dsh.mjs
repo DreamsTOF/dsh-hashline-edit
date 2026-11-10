@@ -117,8 +117,8 @@ async function bundle() {
     external: EXTERNALS,
     alias: { [PI_PACKAGE]: HOST_COMPAT },
     // ADR-0020: bake the anchor width into the bundle as a literal so the shipped plugin never
-    // reads an environment variable at runtime. PI_BETTER_EDIT_ANCHOR_WIDTH=3 builds a fully
-    // 3-char artifact; unset builds the 4-char default.
+    // reads an environment variable at runtime. Unset builds the 3-char default;
+    // PI_BETTER_EDIT_ANCHOR_WIDTH=4 builds a fully 4-char artifact.
     define: { __ANCHOR_WIDTH__: String(anchorWidth()) },
     logLevel: "warning",
   });
@@ -128,10 +128,10 @@ async function bundle() {
   assertOutput(OUTFILE);
 }
 
-/** Resolve the anchor width baked into this build (build-time only, default 4). */
+/** Resolve the anchor width baked into this build (build-time only, default 3). */
 function anchorWidth() {
   const raw = process.env.PI_BETTER_EDIT_ANCHOR_WIDTH?.trim();
-  if (raw === undefined || raw === "") return 4;
+  if (raw === undefined || raw === "") return 3;
   if (raw === "3") return 3;
   if (raw === "4") return 4;
   fail(`PI_BETTER_EDIT_ANCHOR_WIDTH must be 3 or 4 (got ${JSON.stringify(raw)})`);

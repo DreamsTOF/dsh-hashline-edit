@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.9] - 2026-11-10
+
+### Bug Fixes
+
+* **build:** bake the 3-char anchor width by default; `PI_BETTER_EDIT_ANCHOR_WIDTH=4` still builds the 4-char artifact.
+
 ## [0.3.8] - 2026-11-10
 
 ### Bug Fixes

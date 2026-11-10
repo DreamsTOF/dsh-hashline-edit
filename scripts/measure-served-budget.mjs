@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 
 const N = 200_000;
 
-// Live width (ADR-0020: env-configurable at build, default 4) and alphabet, asserted against source.
+// Live width (ADR-0020: env-configurable at build, default 3) and alphabet, asserted against source.
 const WIDTH_RAW = process.env.PI_BETTER_EDIT_ANCHOR_WIDTH?.trim();
 const WIDTH = WIDTH_RAW === "3" ? 3 : 4;
 const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -56,7 +56,7 @@ if (typeof liveAlpha !== "string") {
 
 function main() {
   console.log(
-    `width check: HASH_LEN=${WIDTH} (PI_BETTER_EDIT_ANCHOR_WIDTH default 4), alphabet=${ALPHA.length} chars (matches src/hashline/alphabet.ts)`,
+    `width check: HASH_LEN=${WIDTH} (PI_BETTER_EDIT_ANCHOR_WIDTH default 3), alphabet=${ALPHA.length} chars (matches src/hashline/alphabet.ts)`,
   );
 
   // Distinct WIDTH-char spellings over the live 62-char alphabet.

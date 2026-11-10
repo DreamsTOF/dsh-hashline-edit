@@ -19,17 +19,17 @@ The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-e
 
 The anchor width is baked into the build. Set `PI_BETTER_EDIT_ANCHOR_WIDTH` when you build or pack:
 
-- `PI_BETTER_EDIT_ANCHOR_WIDTH=3 pnpm run build` (and `pnpm pack`) produces a fully 3-char artifact.
-- unset or `4` builds the 4-char default.
+- unset builds the 3-char default.
+- `PI_BETTER_EDIT_ANCHOR_WIDTH=4 pnpm run build` (and `pnpm pack`) produces a fully 4-char artifact.
 
 | Value | Anchor width | Usable space | Anchor generation |
 | --- | --- | --- | --- |
-| unset or `4` (default) | 4 chars | 14,766,336 | 1 |
-| `3` | 3 chars | 237,328 | 2 |
+| unset (default) | 3 chars | 237,328 | 2 |
+| `4` | 4 chars | 14,766,336 | 1 |
 
 The value is inlined into the bundle at build time (`esbuild define`), so the installed plugin never reads an environment variable at runtime — a 3-char build stays 3-char. The persisted store is keyed by the anchor generation, so changing the build width is a hard cache miss (served rows are simply re-read), never a cross-width hit. Width 4 keeps generation 1, so existing stores keep working unchanged.
 
-Measured on the DeepSeek-V4.1 tokenizer, a 3-char anchor averages ~2.3 tokens and a 4-char anchor ~3.0 tokens per served line, and neither collapses to one token (see [ADR-0020](docs/adr/0020-configurable-anchor-width-3-4.md)). The default stays 4 to preserve the existing persisted contract; build with `PI_BETTER_EDIT_ANCHOR_WIDTH=3` to ship 3-char.
+Measured on the DeepSeek-V4.1 tokenizer, a 3-char anchor averages ~2.3 tokens and a 4-char anchor ~3.0 tokens per served line, and neither collapses to one token (see [ADR-0020](docs/adr/0020-configurable-anchor-width-3-4.md)). The default is 3; build with `PI_BETTER_EDIT_ANCHOR_WIDTH=4` to ship the 4-char artifact, whose generation-1 store keeps existing rows valid.
 
 ## Install
 
