@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.10] - 2026-11-10
+
+### Bug Fixes
+
+* **prompts:** make a served `HASH│` identity hunk mandatory (not "preferred") whenever the session already served the file, forbid a redundant `read` when the anchors are already in hand, add a copyable identity-hunk template, and keep `write` as the whole-file-rewrite outlet, in both the English and Chinese prompt sets.
+
 ## [0.3.9] - 2026-11-10
 
 ### Bug Fixes
