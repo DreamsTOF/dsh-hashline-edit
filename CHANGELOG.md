@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.11] - 2026-11-10
+
+### Bug Fixes
+
+* **prompts:** remove the unused `prompts/zh/` mirror set; only the English prompt files are loaded at runtime, so the duplicate Chinese copies were dead weight that had to be hand-synced on every prompt change.
+* **prompts:** tighten the English `apply_patch` brief — a served row makes an identity hunk mandatory rather than preferred, a text match never licenses a fragment hunk on a served file, anchors already held need no re-read, and a hunk carries only the changed rows so a small edit stays a small patch.
+
 ## [0.3.10] - 2026-11-10
 
 ### Bug Fixes
