@@ -45,8 +45,8 @@ describe("compiled defaults", () => {
 
   it("steers the model toward served-anchor identity hunks in intro and bullets", () => {
     const text = renderSectionDefault("tool:apply_patch");
-    expect(text).toContain("Prefer identity hunks");
-    expect(text).toContain("- apply_patch: prefer identity hunks");
+    expect(text).toContain("every hunk MUST be an identity hunk");
+    expect(text).toContain("- apply_patch: served beats text");
   });
 
   it("throws for an unknown section name", () => {
