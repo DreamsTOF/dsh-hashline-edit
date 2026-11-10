@@ -53,9 +53,13 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
     expect(released[0]).toBe(pkg.version);
   });
 
-  it("ships the apply_patch guidance file and no retired edit prompt", async () => {
-    expect(await pathExists(join(repoRoot, "prompts", "apply-patch.md"))).toBe(true);
-    expect(await pathExists(join(repoRoot, "prompts", "edit.md"))).toBe(false);
+  it("ships the apply_patch prompt inline and no retired edit prompt", async () => {
+    // WHY the bundled module, not a `prompts/*.md` path: the prose is compiled into the package,
+    // WHY so the shipped artifact IS this module. Asserting a markdown path would audit a build
+    // WHY input that no longer exists.
+    const bundled = await readFile(join(repoRoot, "src", "prompts-bundled.ts"), "utf-8");
+    expect(bundled).toContain('"apply-patch.md"');
+    expect(bundled).not.toContain('"edit.md"');
   });
 
   it("documents apply_patch in README and GLOSSARY", async () => {

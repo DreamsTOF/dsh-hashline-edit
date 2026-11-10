@@ -93,7 +93,9 @@ describe("dsh entry is installable from the local package", () => {
   });
 
   it("entry, types and patch are inside the npm files whitelist", () => {
-    const paths = [...entries, bundlePatch ?? "", "prompts"];
+    // WHY no "prompts": the prose is compiled into `lib/index.js`, so shipping the markdown
+    // sources too would put a second, ignorable copy of the prompt text in the tarball.
+    const paths = [...entries, bundlePatch ?? ""];
     if (typesEntry !== undefined) paths.push(typesEntry);
     for (const path of paths) {
       expect(

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.12] - 2026-11-10
+
+### Bug Fixes
+
+* **prompts:** compile the prompt prose into `src/prompts-bundled.ts` at build time, so the shipped bundle carries its own text and nothing reads a prompt file from disk; reinstalling the plugin is now the only step needed to change what the model reads.
+
 ## [0.3.11] - 2026-11-10
 
 ### Bug Fixes
