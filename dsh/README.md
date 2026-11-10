@@ -126,18 +126,15 @@ round-trip UTF-8 is still refused by the core's mutation admission (`E_LOSSY_TEX
 
 ## Guidance
 
-`dsh/guidance.ts` registers the three hashline prompt sections per agent and
-materializes the editable override home at
-`<DSH_HOME>/plugins/dsh-hashline-edit/guidance/`. On first boot it seeds the
-shipped presets (`standard`, `ptc`, `minimal`, `cordis`) plus the stable
-`default` fallback, never overwriting an existing file. A deployment without an
-`agentPresets` service resolves the `default` preset, so override files still
-seed and apply; a composed preset always wins when the service names one.
-Override files are read on demand through an `(mtime, size)` cache: an edit
-reaches the model at the next section assembly without restarting the host, and
-unchanged files cost one `stat`. Missing, blank, malformed-fence and unreadable
-files each fall back to the compiled default (malformed and unreadable ones also
-log a warning). Only the three sections are registered.
+`dsh/guidance.ts` registers four hashline prompt sections per agent —
+`tool:read`, `tool:write`, `tool:apply_patch` and `tool:undo_last_edit` — with the
+bundled `prompts/*.md` text loaded through `src/prompts.ts`. Injection is static:
+the guidance a session sees is exactly what the installed bundle ships, so the
+single control point is `prompts/*.md` plus a rebuild or upgrade. A registry that
+exposes `getSectionOrder` keeps each section in the harness slot it shadows
+(`TOOL_READ`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`); otherwise the compiled default
+order applies. The `tool:write` brief steers the host's own `write` toward
+`apply_patch` for partial changes, so it renders only while `write` is visible.
 
 ## Write hook
 

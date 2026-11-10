@@ -1,8 +1,9 @@
 /**
  * Hashline guidance sections for the dsh host layer.
  *
- * Three prompt sections are owned here — `tool:read`, `tool:apply_patch` and
- * `tool:undo_last_edit` — because the hashline tools shadow the preset's
+ * Four prompt sections are owned here — `tool:read`, `tool:write`,
+ * `tool:apply_patch` and `tool:undo_last_edit` — because the hashline tools
+ * shadow the preset's built-ins and must bring their own brief.
  * built-ins and must bring their own brief. The compiled default text IS the
  * pi-side guidance (`prompts/*.md`) loaded through `src/prompts.ts`, so the dsh
  * and pi hosts cannot drift about the tool contract.
@@ -26,7 +27,7 @@ export interface GuidanceSection {
   /** Order used when the harness registry names no slot for this section. */
   readonly defaultOrder: number;
   /** The `systemPrompt.getSectionOrder` slot this section shadows, when one exists. */
-  readonly orderName?: "TOOL_READ" | "TOOL_EDIT" | "TOOL_APPLY_PATCH";
+  readonly orderName?: "TOOL_READ" | "TOOL_WRITE" | "TOOL_EDIT" | "TOOL_APPLY_PATCH";
   /** The compiled default text. */
   renderDefault(): string;
 }
@@ -40,7 +41,7 @@ function guidanceText(intro: string, lines: readonly string[]): string {
   return `${intro}\n\n${bullets}`;
 }
 
-/** The three sections, in default-order sequence. */
+/** The four sections, in default-order sequence. */
 export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
   {
     name: "tool:read",
@@ -48,6 +49,13 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
     orderName: "TOOL_READ",
     renderDefault: () =>
       guidanceText(loadP("../prompts/read.md"), loadGuide("../prompts/read-guidelines.md")),
+  },
+  {
+    name: "tool:write",
+    defaultOrder: 1300,
+    orderName: "TOOL_WRITE",
+    renderDefault: () =>
+      guidanceText(loadP("../prompts/write.md"), loadGuide("../prompts/write-guidelines.md")),
   },
   {
     name: "tool:apply_patch",
@@ -131,9 +139,29 @@ export interface GuidanceToggles {
 function sectionEnabled(name: string, toggles: GuidanceToggles | undefined): boolean {
   if (toggles === undefined) return true;
   if (name === "tool:read") return toggles.read;
+  if (name === "tool:write") return toggles.applyPatch;
   if (name === "tool:apply_patch") return toggles.applyPatch;
   if (name === "tool:undo_last_edit") return toggles.undo;
   return true;
+}
+
+/** Whether the agent's registry layer can see a tool; undefined when unreachable. */
+function toolVisible(agentCtx: Context, name: string): boolean | undefined {
+  const candidate = (agentCtx as { tools?: { get?: (tool: string) => unknown } }).tools;
+  if (candidate === undefined || typeof candidate.get !== "function") return undefined;
+  try {
+    return candidate.get(name) !== undefined;
+  } catch {
+    // WHY: a proxy context without a readable registry keeps the compiled default.
+    return undefined;
+  }
+}
+
+/** One section's served text. The `tool:write` brief goes dark when `write` is hidden. */
+function sectionText(section: GuidanceSection, agentCtx: Context): string {
+  return section.name === "tool:write" && toolVisible(agentCtx, "write") === false
+    ? ""
+    : section.renderDefault();
 }
 
 /**
@@ -163,7 +191,7 @@ export function registerGuidanceSections(
         registry.section({
           name: section.name,
           order: orderFor(section),
-          text: section.renderDefault(),
+          text: sectionText(section, agentCtx),
         }),
       );
     } catch (error) {

@@ -1,0 +1,2 @@
+- write: the content is the complete file; a partial change stays an `apply_patch` identity hunk, even when the whole file is already in context.
+- write: never paste served `HASH│` rows into the content; a line that reproduces a served row is refused as a served hash echo.

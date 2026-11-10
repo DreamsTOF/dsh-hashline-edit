@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.8] - 2026-11-10
+
+### Bug Fixes
+
+* **prompts:** make `apply_patch` the default path for every change to an existing file, add a `tool:write` brief that keeps whole-file rewrites on `write`, and quote the live anchor width through `{{HASH_LEN}}` in the English and Chinese prompt sets.
+
 ## [0.3.7] - 2026-11-09
 
 ### Bug Fixes

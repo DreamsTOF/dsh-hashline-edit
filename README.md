@@ -55,7 +55,7 @@ pnpm pack
 dsh plugin add ./dsh-hashline-edit-0.2.1.tgz
 ```
 
-The bundle ships `lib/index.js` plus `lib/types/**`; `prompts/` must sit next to `lib/` in the installed package (it is in `files`). Guidance override files are materialized under `<DSH_HOME>/plugins/dsh-hashline-edit/guidance/` and are shared between profiles.
+The bundle ships `lib/index.js` plus `lib/types/**`; `prompts/` must sit next to `lib/` in the installed package (it is in `files`). Guidance text is bundled with the package and injected statically — there is no runtime override file.
 
 ## The anchored model
 

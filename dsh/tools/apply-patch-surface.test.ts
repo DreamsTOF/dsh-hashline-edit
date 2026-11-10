@@ -17,6 +17,7 @@ import type { ApplyPatchToolResult } from "../../src/apply-patch/types.js";
 import type { SandboxController, ToolDependencies } from "../contracts.js";
 import { registerNativeToolHiding, stripSdkMembers } from "../hide.js";
 import { installAgentTools } from "../index.js";
+import { renderSectionDefault } from "../guidance.js";
 import { DshToolError } from "./errors.js";
 import { HASH_LEN } from "../../src/hashline/alphabet.js";
 import { buildApplyPatchTool, previewPatch, writtenPatchPaths } from "./apply-patch.js";
@@ -433,7 +434,7 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     expect(harness.warnings).toEqual([]);
   });
 
-  it("empties tool:edit guidance, keeps tool:write and strips only hidden SDK members at assembly", async () => {
+  it("empties tool:edit guidance, serves the write routing brief and strips only hidden SDK members at assembly", async () => {
     const harness = createHarness();
     harness.setSection("tool:write", "BUILT-IN WRITE GUIDANCE");
     harness.setSection("tool:edit", "BUILT-IN EDIT GUIDANCE");
@@ -460,7 +461,7 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     const edit = assembly.sections.find((section) => section.name === "tool:edit");
     const apply = assembly.sections.find((section) => section.name === "tool:apply_patch");
     const sdk = assembly.sections.find((section) => section.name === "tools:sdk");
-    expect(write?.text).toBe("BUILT-IN WRITE GUIDANCE");
+    expect(write?.text).toBe(renderSectionDefault("tool:write"));
     expect(edit?.text).toBe("");
     expect(apply?.text).toContain("apply_patch");
     expect(sdk?.text).not.toContain("  edit:");
