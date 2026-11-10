@@ -1,5 +1,7 @@
 # 中文版 Prompt vs 英文 Prompt：Token 对比（DeepSeek-V4.1-Flash 分词器）
 
+> 注：0.3.11 起 `prompts/zh/` 已删除——运行时只加载英文提示词，中文副本是未使用的死镜像；下表保留为删除前的对比数据。
+
 - 分词器：`deepseek-ai/DeepSeek-V4.1-Flash` 的 `tokenizer.json`（vocab=129,280），`tokenizers 0.23.3`（与 ADR-0020 同基线）
 - 语料：`prompts/`（英文 8 个文件）vs `prompts/zh/`（中文逐字对应）
 - 计数口径：`{{HASH_LEN}}` 统一渲染为 `3`（与当前 3 字符构建一致）；`add_special_tokens=False`

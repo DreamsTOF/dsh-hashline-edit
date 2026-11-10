@@ -1,6 +1,0 @@
-- read：仅在工具尚未服务给你信息时调用，例如自动读取 diff 之外的内容。bash 视图或自动读取已经服务过该文件，因此直接用那些行 apply_patch。
-- read：当一次替换需要多个块或两端边界时，把每个范围放进同一次调用。用 `{ file, windows: [{ offset, limit }] }`。每个窗口都在当轮被服务，因此其锚点可在同一次 apply_patch 调用中使用。窗口也可以是 `{ around_anchor, radius }`，以本会话已服务的某行为中心。本会话未服务过的锚点会被省略，并内联标注 `[Window warning: ...]`。
-- read：61 行及以内的请求窗口可扩展到其所在块；重叠或相邻窗口在此判定前合并。上限为：代码与 Markdown 80 行，纯文本 40 行。扩展的行以 `[widened <requested> -> <served>, <label>]` 开头；超过三个请求窗口的提示为 `[widened N windows: <ranges>]`。超限的 Markdown 章节会裁剪并标注 `(section <extent>)`；超限的代码或纯文本则拒绝且无提示。`mode: "verbatim"` 也会扩展，但不加锚点。
-- read：当你不打算对该文件 apply_patch 时，用 `mode: "verbatim"` 获取无锚点的纯内容。例如配置值、文档、README 或技能内容（SKILL.md 或其所处目录中的任意文件）。当你打算用锚点配合 apply_patch 时，就不要指定 `mode`，让这些行带上锚点。
-- read：每次调用只发送一个文件，形式为 `{ file, windows?, mode? }`，与 `apply_patch` 相同。单个顶层 `mode` 作用于该文件。要读多个文件就并行发起多次 `read` 调用。
-- read：PNG/JPG 图像以图像附件形式返回，供多模态模型使用。像其他文件一样用 `file` 请求。
