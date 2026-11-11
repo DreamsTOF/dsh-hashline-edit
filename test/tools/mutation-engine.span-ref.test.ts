@@ -12,7 +12,8 @@ import {
 import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";
 import { loadHashStore, type HashStore } from "../../src/hash-store.js";
 import { readNormFile } from "../../src/file-reader.js";
-import type { NormalizedEditRequest, Placement } from "../support/payload-contract.js";
+import type { NormalizedEditRequest } from "../../src/mutation-engine/edit-request.js";
+import type { Placement } from "../../src/payload-contract.js";
 
 useTestHome();
 

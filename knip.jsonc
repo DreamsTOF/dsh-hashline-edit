@@ -35,6 +35,11 @@
     "src/json-config.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
     "src/mutation-engine/pipeline.ts": ["exports", "types"],
+    // Retained engine surface: the error-envelope test drives `toFailure` directly, and the
+    // foreign-cut tests consume `isMutationFailure` through the test-support re-export shims,
+    // which knip's project set does not scan.
+    "src/mutation-engine/engine.ts": ["exports"],
+    "src/mutation-result.ts": ["exports"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.
     "src/paths.ts": ["exports", "types"],
     // Retained engine surface; the apply_patch lanes and their tests consume it after the pi adapters retired.

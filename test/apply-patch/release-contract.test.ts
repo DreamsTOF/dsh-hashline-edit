@@ -53,13 +53,13 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
     expect(released[0]).toBe(pkg.version);
   });
 
-  it("ships the apply_patch prompt inline and no retired edit prompt", async () => {
+  it("ships both mutation prompts inline", async () => {
     // WHY the bundled module, not a `prompts/*.md` path: the prose is compiled into the package,
     // WHY so the shipped artifact IS this module. Asserting a markdown path would audit a build
     // WHY input that no longer exists.
     const bundled = await readFile(join(repoRoot, "src", "prompts-bundled.ts"), "utf-8");
     expect(bundled).toContain('"apply-patch.md"');
-    expect(bundled).not.toContain('"edit.md"');
+    expect(bundled).toContain('"edit.md"');
   });
 
   it("documents apply_patch in README and GLOSSARY", async () => {
@@ -69,48 +69,40 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
     expect(glossary).toContain("apply_patch");
   });
 
-  it("removes the edit registration from the dsh host entry", async () => {
+  it("mounts both mutation tools from the dsh host entry", async () => {
     const index = await readFile(join(repoRoot, "dsh", "index.ts"), "utf-8");
-    expect(index).not.toContain("buildEditTool");
+    expect(index).toContain("buildEditTool");
     expect(index).toContain("buildApplyPatchTool");
   });
-  it("keeps the retired edit use case and payload contract out of production source", async () => {
-    expect(await pathExists(join(repoRoot, "src", "edit-tool.ts"))).toBe(false);
-    expect(await pathExists(join(repoRoot, "src", "payload-contract.ts"))).toBe(false);
-    for (const retired of [
+  it("keeps the edit use case and payload contract in production source", async () => {
+    for (const path of [
+      join("src", "edit-tool.ts"),
+      join("src", "payload-contract.ts"),
       join("src", "mutation-engine", "engine.ts"),
-      join("src", "mutation-engine", "index.ts"),
-      join("src", "store.ts"),
+      join("src", "mutation-result.ts"),
+      join("dsh", "tools", "edit.ts"),
     ]) {
-      expect(await pathExists(join(repoRoot, retired))).toBe(false);
+      expect(await pathExists(join(repoRoot, path)), `${path} must exist`).toBe(true);
     }
-    for (const seam of [
+    // WHY: the test seams stay, but as thin re-exports of the production modules — never a
+    // WHY: second copy of the logic that could drift from what ships.
+    for (const shim of [
+      join("test", "support", "edit-use-case.ts"),
+      join("test", "support", "payload-contract.ts"),
       join("test", "support", "engine.ts"),
+      join("test", "support", "mutation-result.ts"),
       join("test", "support", "engine-index.ts"),
-      join("test", "support", "store-memory.ts"),
     ]) {
-      expect(await pathExists(join(repoRoot, seam))).toBe(true);
-    }
-    const srcRoot = join(repoRoot, "src");
-    const forbidden = [
-      "editToolSchema",
-      "EDIT_DESCRIPTION",
-      "EDIT_SNIPPET",
-      "prepareEditArguments",
-      "payload-contract",
-    ];
-    for (const file of (await readdir(srcRoot, { recursive: true })).filter((name) =>
-      name.endsWith(".ts"),
-    )) {
-      const text = await readFile(join(srcRoot, file), "utf-8");
-      for (const token of forbidden) {
-        expect(text, file + " still references " + token).not.toContain(token);
-      }
+      const text = await readFile(join(repoRoot, shim), "utf-8");
+      const lines = text.trim().split("\n");
+      expect(lines.length, `${shim} must be a thin re-export`).toBeLessThanOrEqual(2);
+      for (const line of lines) expect(line.startsWith("export")).toBe(true);
+      expect(text).toContain("src/");
     }
   });
 
-  it("keeps the legacy edit seam test-only", async () => {
-    expect(await pathExists(join(repoRoot, "test", "support", "dsh-edit-tool.ts"))).toBe(true);
+  it("retires the dsh edit test seam now that the adapter ships", async () => {
+    expect(await pathExists(join(repoRoot, "test", "support", "dsh-edit-tool.ts"))).toBe(false);
     const index = await readFile(join(repoRoot, "dsh", "index.ts"), "utf-8");
     expect(index).not.toContain("dsh-edit-tool");
     const srcRoot = join(repoRoot, "src");

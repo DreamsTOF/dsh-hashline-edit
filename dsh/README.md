@@ -23,9 +23,9 @@ services, it belongs here.
 | `contracts.ts` | Shared lane contract: `ToolContext`, `FileIO`, `FileStat`, `SandboxArgs`, `SandboxDecision`, `SandboxController`, `ToolDependencies` (`io`, `sandbox`, optional `coreIo` and `metrics`), `ToolDefinitionFactory`. |
 | `fs.ts` | Local `node:fs/promises` implementation of `FileIO` with boundary validation (absolute path, null byte, access-mode bitmask), the two M5 `CoreReadIo` bridges (`createCoreReadIo(io)` over the local seam and `createCtxFsCoreReadIo(fs)` over a mounted `ctx.fs`), and the observation channel (`createCtxFsObservations`): `fs/observed` publication plus `fs/write-intent` dispatch, both fail-open. |
 | `sandbox.ts` | `FsSandboxController`: the `sandbox_permissions`/`justification` escalation fields, per-call policy resolution, approval choreography and denial-marker mapping. |
-| `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the three tools plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
-| `tools/` | `read` / `apply_patch` / `undo_last_edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses and the per-agent read-expansion provider; `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `undo.ts` resolves correlated-cut members before the core undo. |
-| `guidance.ts` | Per-preset prompt sections for the three tools: resolves a preset, materializes `<DSH_HOME>/plugins/dsh-hashline-edit/guidance/<preset>/<section>.md`, applies overrides, and falls back to the stable `default` preset when no `agentPresets` service is mounted. Override files are read through an `(mtime, size)` cache, so a change takes effect at the next section assembly without a restart; missing, blank, malformed and unreadable files fall back to the compiled default. |
+| `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the enabled tools (`read`, and whichever of `apply_patch`/`edit` are on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
+| `tools/` | `read` / `apply_patch` / `edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses and the per-agent read-expansion provider; `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `edit.ts` admits the upstream `{ file, edits[] }` payload and projects its diffs. |
+| `guidance.ts` | The four static prompt sections (`tool:read`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1300 / 1350 / 1360. Text is bundled from `prompts/*.md`; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
 | `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row auto-read over the strict-UTF-8 read seam, and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
 | `shell-view.ts` | The pwsh/bash shell-view planner: parse a whitelisted read-only file command, align its stdout to disk lines, then serve the aligned lines through the read tool's seam. |
 | `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a built-in `grep` result with the served match rows; every failure or ambiguity passes the raw output through. |
@@ -33,36 +33,70 @@ services, it belongs here.
 | `metrics/` | JSONL tool-call telemetry (`events.ts`), the boundary instrumentation (`instrument.ts`), the global `tools/execute` observer (`observer.ts`) and the offline summarizer (`summary.ts`). |
 | `baseline/` | Milestone measurement baselines M0–M5. |
 
+`undo_last_edit` is retired: no model tool, prompt, config switch or client toggle remains. Core undo rows still accompany every mutation for recovery, but the tool surface is `read`, `apply_patch` and `edit`.
+
 ## Host plugin contract
 
 `dsh/index.ts` exports the standard Cordis plugin surface:
 
 - `name = "dsh-hashline-edit"` — loader diagnostics.
-- `inject = ["tools", "systemPrompt"]` — the registries the per-agent install
-  touches. Optional services (`fs`, `sandboxPolicy`, `approval`) are read with
+- `inject = ["agents", "tools", "systemPrompt"]` — the per-agent installer, the tool registry and the guidance registry. Optional services (`fs`, `sandboxPolicy`, `approval`) are read with
   `ctx.get(...)` so a composition without them still loads.
 - `apply(rootCtx, config?)` — subscribes to `agent/created`; each agent is
   installed at most once and every registration lives in that agent's own
-  effect. The built-in `read` is shadowed; the native
-  `edit`/`str_replace_editor` schemas are hidden for that agent only,
-  unless `hideNativeWriteTools: false` turns that off or `hiddenToolNames`
-  extends the set. The host's built-in `write` stays visible and is integrated
-  by `write-hook.ts`. Every registration unwinds on disposal.
+  effect. The built-in `read` is shadowed when `read` is on; `apply_patch` and
+  `edit` register independently from their switches. Once at least one mutation
+  tool registers, the native editor names are hidden for that agent (see
+  [Native tool hiding](#native-tool-hiding)). The host's built-in `write` stays
+  visible and is integrated by `write-hook.ts`. Every registration unwinds on disposal.
 
 The lane module contract is fixed by `contracts.ts`:
 `dsh/tools/read.ts` exports `buildReadTool`, `dsh/tools/apply-patch.ts`
-exports `buildApplyPatchTool`, and `dsh/tools/undo.ts` exports
-`buildUndoTool`; each is a `ToolDefinitionFactory` returning one `defineTool`
-definition named `read`, `apply_patch`, or `undo_last_edit`. `dsh/host.test.ts` pins the registration names
+exports `buildApplyPatchTool`, and `dsh/tools/edit.ts` exports
+`buildEditTool`; each is a `ToolDefinitionFactory` returning one `defineTool`
+definition named `read`, `apply_patch`, or `edit`. `dsh/host.test.ts` pins the registration names
 against a fake agent context.
+
+## Switches and mutation profiles
+
+`Config` exports three volatile booleans: `read` (default `true`), `applyPatch`
+(default `true`) and `edit` (default `false`). The host reloads the bundle row
+and remounts every live agent, so a switch change takes effect without a rebuild.
+
+- `read` registers the hash-anchored read and its shell/grep views.
+- `applyPatch` registers `apply_patch`; `edit` registers `edit`.
+- The write hook runs when any of the three switches is on.
+- With both mutation switches off, no write tool is registered and the
+  native-hide layer is not installed. The native editors and the host's built-in `write` stay visible.
+
+The two mutation switches form the three supported profiles: apply_patch only,
+both mutation tools, or edit only.
+
+## Native tool hiding
+
+The hide layer is installed only after at least one mutation tool registers. It
+denies the native `edit`, `str_replace_editor` and `apply_patch` names for that
+agent; the host's built-in `write` is never hidden.
+
+The plugin's own registered names are removed from the hide set. A scoped
+registration shadows a native tool of the same name and is exempt from the
+restriction; the assembly transform and the execution guard use only the names
+this plugin does not provide. When the plugin's own `edit` is registered, its
+`tool:edit` guidance stays; when it is not, that guidance section is cleared.
+Registration collision skips the hide layer rather than leaving the agent with
+no precise-edit entry point.
+
+Three seams back the restriction: `tools.restrict({ deny })` removes the hidden
+schemas, `system-prompt/assemble` drops the hidden tools' guidance/PTC member
+blocks, and `tools.guard` rejects a residual binding at execution time.
 
 ## Presentation descriptors
 
-The three tool definitions declare `presentCall`, `presentResult` and
+The registered tool definitions declare `presentCall`, `presentResult` and
 `output.presentationMeta`, so a host-local presentation consumer can render a
 file card or a diff card without re-reading the tool payload. The read window
 descriptor covers 400 lines and its line numbers are the plugin's own served
-rows. The apply_patch/undo hunk descriptors are capped at 24 hunks and 8 KiB per side;
+rows. The apply_patch/edit hunk descriptors are capped at 24 hunks and 8 KiB per side;
 an over-budget block is dropped whole (never truncated mid-hunk), and a single
 side longer than 2048 characters ends in `… (truncated)`.
 
@@ -98,8 +132,8 @@ target, and the read path falls back to content hashing. Local `node:fs` still
 supplies the same four stat fields and keeps today's adoption behaviour.
 
 Mutation seams remain local-only. `writeAtomic`, the mutation engine and undo
-are not bridged (M6 needs target-keyed store state and versioned writes), and
-when a `ctx.fs` bridge is mounted `apply_patch`/`undo_last_edit` fail closed with
+history are not bridged (M6 needs target-keyed store state and versioned writes), and
+when a `ctx.fs` bridge is mounted `apply_patch`/`edit` fail closed with
 `E_NOT_FOUND` when the target is not reachable through the local `FileIO`
 (`dsh/io-bridge.test.ts` covers both). The dsh read factory passes a
 bridge-backed `readTextFile` into the read-expansion providers; the grammar
@@ -117,29 +151,42 @@ the model to ask the user how to handle the file. UTF-16/UTF-32 BOMs are still
 classified by kind detection and named in that refusal (`UTF-16LE encoded
 text`, …) rather than decoded.
 
-The multi-encoding governance and the `apply_patch`/`undo_last_edit` staging bridge are
+The multi-encoding governance and its `apply_patch`/`edit` staging bridge are
 gone: no `read({ encoding })` hint, no auto-guess gate, no per-target encoding
 memo, no save-side re-encode and no lossy-degrade warning. The core's own UTF-8
-behavior is the only path for `apply_patch`/`undo_last_edit`; a file whose bytes do not
+behavior is the only path for `apply_patch`/`edit`; a file whose bytes do not
 round-trip UTF-8 is still refused by the core's mutation admission (`E_LOSSY_TEXT`).
 `iconv-lite` is no longer a dependency.
 
 ## Guidance
 
-`dsh/guidance.ts` registers four hashline prompt sections per agent —
-`tool:read`, `tool:write`, `tool:apply_patch` and `tool:undo_last_edit` — with the
-bundled `prompts/*.md` text loaded through `src/prompts.ts`. Injection is static:
-the guidance a session sees is exactly what the installed bundle ships, so the
-single control point is `prompts/*.md` plus a rebuild or upgrade. A registry that
-exposes `getSectionOrder` keeps each section in the harness slot it shadows
-(`TOOL_READ`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`); otherwise the compiled default
-order applies. The `tool:write` brief steers the host's own `write` toward
-`apply_patch` for partial changes, so it renders only while `write` is visible.
+`dsh/guidance.ts` registers up to four static prompt sections per agent, in this
+default order:
+
+| Section | Default order | Registered when |
+| --- | --- | --- |
+| `tool:read` | 1100 | `read` is on |
+| `tool:write` | 1300 | `applyPatch` or `edit` is on |
+| `tool:apply_patch` | 1350 | `applyPatch` is on |
+| `tool:edit` | 1360 | `edit` is on |
+
+The text is bundled from `prompts/*.md` through `src/prompts.ts`. Injection is
+static: the guidance a session sees is exactly what the installed bundle ships,
+so the single control point is `prompts/*.md` plus a rebuild or upgrade. A
+registry that exposes `getSectionOrder` keeps each section in the harness slot it
+shadows (`TOOL_READ`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`); otherwise
+the compiled default order applies.
+
+The `tool:apply_patch` and `tool:edit` briefs are symmetric: both address their
+own tool only, neither names or prefers the other, and both use the bundled
+anchor width (`{{HASH_LEN}}` in the prompt source). The `tool:write` brief goes dark when the host's `write` is not
+visible. The hide layer clears `tool:edit` guidance only while the plugin's own
+`edit` is not registered.
 
 ## Write hook
 
 `dsh/write-hook.ts` integrates the host's built-in `write` — which stays visible —
-whenever `read` or `apply_patch` is enabled (i.e. whenever an anchor consumer exists),
+whenever `read`, `applyPatch` or `edit` is enabled (i.e. whenever an anchor consumer exists),
 with two `tools` listeners:
 
 - `tools/pre-execute` runs the served-echo guard: a `write` whose payload
@@ -147,16 +194,17 @@ with two `tools` listeners:
   declaration), and the refusal serves the current rows.
 - `tools/post-execute` auto-reads the file on the read tool's seam (strict-UTF-8
   admission, snapshot materialization, leases), appends the anchored rows under
-  `--- Auto-read (hashline anchors) ---` so a following `apply_patch` needs no separate
+  `--- Auto-read (hashline anchors) ---` so a following `apply_patch` or `edit` needs no separate
   `read`, then publishes `fs/observed` for the post-write version.
 
 The host's `fs-observation-policy` only lets a built-in `write` replace an
 existing file after this session has observed it. The plugin therefore publishes
-`fs/observed` after every successful `read`, `apply_patch`, `undo_last_edit`, bash/grep
+`fs/observed` after every successful `read`, `apply_patch`, `edit`, bash/grep
 view and built-in write (the last one while the write hook is installed), and dispatches `fs/write-intent` before its own
-mutations (`apply_patch`/`undo_last_edit`; the built-in write dispatches the host's own
+mutations (`apply_patch`/`edit`; the built-in write dispatches the host's own
 intent). Both paths are fail-open: a provider round-trip or listener that throws
 only logs a warning and never changes the tool result.
+
 ## Shell view and hook
 
 `dsh/shell-view.ts` turns a whitelisted `pwsh`/`bash` file view into anchored
@@ -194,7 +242,7 @@ the original result through untouched with no lease.
 the tool path. The plugin installs a global `tools/execute` observer
 (`dsh/metrics/observer.ts`) on the agent's own scope, so every host tool call is
 recorded under its own name — the built-in `write`, `pwsh`, `grep`, … — while
-the three tools this plugin defines keep their richer boundary events (the
+the tools this plugin defines keep their richer boundary events (the
 observer skips them to avoid double counting). `shell_view` is emitted only when
 the hook rewrites a result.
 
@@ -279,7 +327,7 @@ failure, platform-aware test expectations) are listed in `dsh/UPSTREAM.md`.
 ## ctx.fs deferral (M6)
 
 The M5 bridge deliberately covers reads only. Mutation seams (`writeAtomic`,
-the mutation engine, `apply_patch`, `undo_last_edit`) stay on the local `node:fs` seam
+the mutation engine, `apply_patch`, `edit`) stay on the local `node:fs` seam
 until M6, because a remote or sandboxed backend needs target-keyed store state
 and versioned writes that the read-only `CoreReadIo` port does not provide
 (`src/io-port.ts`). When a `ctx.fs` bridge is mounted, a mutation target that

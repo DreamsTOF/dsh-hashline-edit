@@ -16,8 +16,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FileIO, SandboxController, ToolDependencies } from "./contracts.js";
 import { createCoreReadIo, createCtxFsCoreReadIo, createLocalFileIO } from "./fs.js";
 import { DshToolError } from "./tools/errors.js";
-import { buildEditTool } from "../test/support/dsh-edit-tool.js";
-import { buildUndoTool } from "./tools/undo.js";
+import { buildEditTool } from "./tools/edit.js";
+
 import { buildReadTool } from "./tools/read.js";
 import { prepareFile } from "../src/file-content/index.js";
 import { loadHashStore, shutdownHashStore } from "../src/hash-store.js";
@@ -197,25 +197,6 @@ describe("ctx.fs CoreReadIo bridge", () => {
           },
           makeExec(cwd, "remote-edit"),
         ),
-      ).rejects.toSatisfy((error: unknown) => {
-        expect(error).toBeInstanceOf(DshToolError);
-        expect((error as DshToolError).code).toBe("E_NOT_FOUND");
-        return true;
-      });
-    });
-  });
-
-  it("undo refuses a remote-only target with a typed local error", async () => {
-    await withTempFile("local.txt", "local\n", async ({ cwd }) => {
-      const { fs } = makeRemoteFs("remote alpha\n");
-      const tool = buildUndoTool({
-        io: createLocalFileIO(),
-        sandbox,
-        coreIo: createCtxFsCoreReadIo(fs),
-      });
-
-      await expect(
-        tool.execute({ path: "sample.txt" }, makeExec(cwd, "remote-undo")),
       ).rejects.toSatisfy((error: unknown) => {
         expect(error).toBeInstanceOf(DshToolError);
         expect((error as DshToolError).code).toBe("E_NOT_FOUND");

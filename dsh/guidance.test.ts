@@ -75,9 +75,18 @@ describe("registerGuidanceSections (static bundled text)", () => {
     registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
       read: true,
       applyPatch: false,
-      undo: false,
+      edit: false,
     });
     expect(registered.map((section) => section.name)).toEqual(["tool:read"]);
+  });
+  it("registers tool:edit only when the edit switch is on", () => {
+    const { registry, registered } = fakeRegistry();
+    registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
+      read: false,
+      applyPatch: false,
+      edit: true,
+    });
+    expect(registered.map((section) => section.name)).toEqual(["tool:write", "tool:edit"]);
   });
 
   it("uses the live harness slot order when the registry exposes it", () => {

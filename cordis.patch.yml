@@ -1,14 +1,16 @@
 # dsh-hashline-edit bundle patch: mount the host-plane plugin row.
 # Installed via `dsh plugin --profile <name> add dsh-hashline-edit` (or a
 # profile's bundle list). The row carries three feature switches, edited on the
-# Plugins page: `read` shadows the built-in read, `apply_patch` hides the native
-# write/edit/apply_patch/str_replace_editor surface, `undo` exposes the
-# undo_last_edit tool. Each toggles live: the host reloads this row and the plugin
-# re-mounts every live agent. Defaults: read on, apply_patch on, undo off.
+# Plugins page: `read` shadows the built-in read, `applyPatch` exposes the
+# `apply_patch` tool, `edit` exposes the anchored range `edit` tool. Either
+# mutation tool hides the native write/editor surface (`edit`, `apply_patch`,
+# `str_replace_editor`) for the agent and leaves the built-in `write` visible;
+# both may be on at once. Each toggles live: the host reloads this row and the
+# plugin re-mounts every live agent. Defaults: read on, apply_patch on, edit off.
 - insert:
     - id: dsh-hashline-edit
       name: dsh-hashline-edit
       config:
         read: true
         applyPatch: true
-        undo: false
+        edit: false

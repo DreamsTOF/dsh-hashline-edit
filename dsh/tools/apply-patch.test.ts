@@ -114,13 +114,12 @@ describe("dsh surface — apply_patch registration", () => {
     expect(surfaceModule?.APPLY_PATCH_TOOL_NAME).toBe("apply_patch");
   });
 
-  it("registers apply_patch and no edit on the agent tool table", () => {
+  it("registers apply_patch and no edit by default on the agent tool table", () => {
     const cwd = process.cwd();
     const names = registeredToolNames(cwd);
     expect(names).toContain("apply_patch");
     expect(names).toContain("read");
-    expect(names).not.toContain("undo_last_edit"); // undo defaults off
-    expect(names).not.toContain("edit");
+    expect(names).not.toContain("edit"); // edit defaults off
   });
 
   it.skipIf(surfaceModule?.buildApplyPatchTool === undefined)(

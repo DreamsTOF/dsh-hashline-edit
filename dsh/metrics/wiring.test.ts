@@ -25,9 +25,9 @@ import type { SandboxController, ToolDependencies } from "../contracts.js";
 import { createLocalFileIO } from "../fs.js";
 import { apply } from "../index.js";
 import { createShellHooks, defaultShellHookDeps } from "../shell-hook.js";
-import { buildEditTool } from "../../test/support/dsh-edit-tool.js";
+import { buildEditTool } from "../tools/edit.js";
 import { buildReadTool } from "../tools/read.js";
-import { buildUndoTool } from "../tools/undo.js";
+
 import { createJsonlSink, metricSinkFromEnv, type MetricSink } from "./events.js";
 import { createToolMetrics } from "./instrument.js";
 import { registerToolObserver } from "./observer.js";
@@ -184,7 +184,7 @@ function readEvents(file: string): ParsedEvent[] {
 const HASH_ROW = new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}│`, "u");
 
 describe("dsh metric wiring", () => {
-  it("records read, edit and undo events with parseable facts", async () => {
+  it("records read and edit events with parseable facts", async () => {
     await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd: dir }) => {
       const sinkFile = join(dir, "events.jsonl");
       const sink = createJsonlSink(sinkFile);
@@ -202,10 +202,9 @@ describe("dsh metric wiring", () => {
         { file: "sample.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BBB" }] },
         makeExec(dir),
       );
-      await buildUndoTool(deps).execute({ path: "sample.ts" }, makeExec(dir));
 
       const events = readEvents(sinkFile);
-      expect(events.map((event) => event.tool)).toEqual(["read", "edit", "undo_last_edit"]);
+      expect(events.map((event) => event.tool)).toEqual(["read", "edit"]);
 
       for (const event of events) {
         expect(event.ok).toBe(true);
@@ -220,7 +219,6 @@ describe("dsh metric wiring", () => {
       }
       expect(events[0]?.servedLines).toBe(3);
       expect(events[1]?.changedLines as number).toBeGreaterThan(0);
-      expect(events[2]?.changedLines as number).toBeGreaterThan(0);
     });
   });
 

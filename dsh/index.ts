@@ -4,15 +4,16 @@
  * On every `agent/created`, install the hashline tools on the AGENT's
  * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
- * when the agent is disposed. The native `edit` and `str_replace_editor`
- * schemas are hidden on the same scope, so `apply_patch` owns precise and
- * batch text changes. The host's built-in `write` stays visible and is
- * integrated by the write hook.
+ * when the agent is disposed. The native `edit`, `str_replace_editor` and
+ * native `apply_patch` names are hidden on the same scope once the plugin's own
+ * replacement registers, so this plugin's `apply_patch` and `edit` tools own
+ * precise and batch text changes. The host's built-in `write` stays visible and
+ * is integrated by the write hook.
  *
  * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
  * `ctx.fs` bridge is optional and resolved with `ctx.get`, so a minimal
  * composition still loads with the local `node:fs` fallback. apply_patch and
- * undo stay local-only (the M5 bridge covers reads; M6 owns mutation).
+ * edit stay local-only (the M5 bridge covers reads; M6 owns mutation).
  * @module dsh-hashline-edit
  */
 import type { Context } from "@deepseek-ai/cordis";
@@ -30,7 +31,8 @@ import { FsSandboxController } from "./sandbox.js";
 import { registerShellHook } from "./shell-hook.js";
 import { buildApplyPatchTool } from "./tools/apply-patch.js";
 import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
-import { buildUndoTool } from "./tools/undo.js";
+import { buildEditTool } from "./tools/edit.js";
+import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -50,7 +52,7 @@ export const inject = ["agents", "tools", "systemPrompt"];
 export const Config = Schema.object({
   read: Schema.boolean().default(true).volatile(),
   applyPatch: Schema.boolean().default(true).volatile(),
-  undo: Schema.boolean().default(false).volatile(),
+  edit: Schema.boolean().default(false).volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -61,23 +63,24 @@ export interface PluginConfig {
    */
   read?: boolean;
   /**
-   * Expose the hashline `apply_patch` tool and hide the native
-   * `edit`/`apply_patch`/`str_replace_editor` tools. Defaults to true;
-   * off keeps every native editor tool. The host's `write` is never hidden.
+   * Expose the hashline `apply_patch` tool. Defaults to true. With either
+   * mutation tool on, the native `edit`/`apply_patch`/`str_replace_editor`
+   * names are hidden for the agent; the host's `write` is never hidden.
    */
   applyPatch?: boolean;
   /**
-   * Expose the `undo_last_edit` tool. Defaults to false. The undo snapshot row is
-   * still written on every commit; only the model-facing tool is opt-in.
+   * Expose the hashline range `edit` tool: one file per call, N anchored range
+   * items. Defaults to false. It shares the served anchors, the store and the
+   * mutation queue with `apply_patch`; both may be on at once.
    */
-  undo?: boolean;
+  edit?: boolean;
 }
 
 /** The three feature switches after the shipped defaults are applied. */
 export interface ResolvedSwitches {
   readonly read: boolean;
   readonly applyPatch: boolean;
-  readonly undo: boolean;
+  readonly edit: boolean;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -98,13 +101,13 @@ function switchValue(value: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
-/** Resolve the plugin's three switches with the shipped defaults: read and apply_patch on, undo off. */
+/** Resolve the plugin's three switches with the shipped defaults: read and apply_patch on, edit off. */
 export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   const fields = config as Record<string, unknown>;
   return {
     read: switchValue(fields.read, true),
     applyPatch: switchValue(fields.applyPatch, true),
-    undo: switchValue(fields.undo, false),
+    edit: switchValue(fields.edit, false),
   };
 }
 
@@ -174,30 +177,40 @@ export function installAgentTools(
         const spanProvider = createDefaultReadSpanProvider(coreIo);
         disposers.push(agentTools.register(buildReadTool(deps, { spanProvider })));
       }
+      const registered: string[] = [];
       if (switches.applyPatch) {
-        const applyPatch = registerApplyPatchTool(rootCtx, agent, deps);
+        const applyPatch = registerMutationTool(rootCtx, agent, deps, buildApplyPatchTool);
         if (applyPatch !== null) {
+          registered.push(applyPatch.name);
           disposers.push(applyPatch.dispose);
-          // WHY: the hide layer is installed only here — never before the
-          // WHY: replacement exists. It hides edit/str_replace_editor and the
-          // WHY: native apply_patch name, so exactly one model-facing apply_patch remains;
-          // WHY: the host's built-in write stays visible for whole-file rewrites.
-          disposers.push(
-            registerNativeToolHiding(rootCtx, agent.ctx, {
-              toolName: applyPatch.name,
-              scope: agent,
-            }),
-          );
         }
       }
-      if (switches.undo) {
-        disposers.push(agentTools.register(buildUndoTool(deps)));
+      if (switches.edit) {
+        const edit = registerMutationTool(rootCtx, agent, deps, buildEditTool);
+        if (edit !== null) {
+          registered.push(edit.name);
+          disposers.push(edit.dispose);
+        }
+      }
+      if (registered.length > 0) {
+        // WHY: the hide layer is installed only after a replacement registered — hiding the
+        // WHY: native editors without one would leave the profile with no precise-edit entry
+        // WHY: point. It denies the native `edit`/`str_replace_editor`/`apply_patch` names for
+        // WHY: this agent, and retires the native `tool:edit` guidance only when this plugin's
+        // WHY: own `edit` is absent; the host's built-in `write` stays visible.
+        disposers.push(
+          registerNativeToolHiding(rootCtx, agent.ctx, {
+            toolNames: registered,
+            guidanceToClear: registered.includes("edit") ? [] : ["tool:edit"],
+            scope: agent,
+          }),
+        );
       }
       disposers.push(registerGuidanceSections(rootCtx, agent.ctx, switches));
       // WHY: `write` stays visible, so its hook follows the anchor consumers, not
       // WHY: `read`: without it a served `HASH│` echo can be written back, and no
       // WHY: fresh anchors or post-write `fs/observed` follow a successful write.
-      if (switches.read || switches.applyPatch) {
+      if (switches.read || switches.applyPatch || switches.edit) {
         disposers.push(registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations));
       }
       if (switches.read) {
@@ -218,26 +231,28 @@ export function installAgentTools(
 }
 
 /**
- * Register the apply_patch definition, keeping the rest of the toolset alive
+/**
+ * Register one mutation tool definition, keeping the rest of the toolset alive
  * when its name is already taken. A scoped registration collision is a
- * composition fault, not a reason to leave the agent with no read/undo tools;
- * hiding the native editors without the replacement would be worse, so the
- * caller skips the hide layer when this returns null.
+ * composition fault, not a reason to leave the agent with no read tool; hiding
+ * the native editors without the replacement would be worse, so the caller
+ * skips the hide layer when this returns null.
  */
-function registerApplyPatchTool(
+function registerMutationTool(
   rootCtx: Context,
   agent: Agent,
   deps: ToolDependencies,
+  build: (deps: ToolDependencies) => ToolDefinition,
 ): { readonly name: string; readonly dispose: () => void } | null {
   try {
     const agentTools = toolsOfAgent(agent);
     if (agentTools === undefined) throw new Error("agent tools registry is unavailable");
-    const definition = buildApplyPatchTool(deps);
+    const definition = build(deps);
     return { name: definition.name, dispose: agentTools.register(definition) };
   } catch (error) {
     warnVia(
       rootCtx,
-      `apply_patch registration failed for agent ${agent.id}: ${
+      `mutation tool registration failed for agent ${agent.id}: ${
         error instanceof Error ? error.message : String(error)
       }; the tool and the native-tool hide layer stay off for this agent`,
     );
@@ -339,8 +354,8 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
         if (switches.applyPatch) {
           disposers.push(rootCtx.tools.register(buildApplyPatchTool(rootDeps)));
         }
-        if (switches.undo) {
-          disposers.push(rootCtx.tools.register(buildUndoTool(rootDeps)));
+        if (switches.edit) {
+          disposers.push(rootCtx.tools.register(buildEditTool(rootDeps)));
         }
       } catch (error) {
         disposeReverse(disposers);

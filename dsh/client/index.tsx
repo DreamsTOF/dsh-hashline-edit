@@ -1,7 +1,7 @@
 /**
  * The hashline bundle's browser half: one Plugins-page configuration card with
  * three live switches — read, apply_patch and undo.
- *
+ * three live switches — read, apply_patch and edit.
  * The row also carries the saved values (see cordis.patch.yml). Saving from this
  * card writes the row config; the host then reloads the row, and the host-plane
  * plugin re-mounts every live agent with the new switches — so a flip takes
@@ -43,7 +43,7 @@ type SettingsProps = PluginConfigViewProps & { readonly t: Translator };
 
 /** The three switches, each with its config key, label key, hint key and default. */
 interface SwitchSpec {
-  readonly key: "read" | "applyPatch" | "undo";
+  readonly key: "read" | "applyPatch" | "edit";
   readonly label: string;
   readonly hint: string;
   readonly fallback: boolean;
@@ -52,7 +52,7 @@ interface SwitchSpec {
 const SWITCHES: readonly SwitchSpec[] = [
   { key: "read", label: "swRead", hint: "swReadHint", fallback: true },
   { key: "applyPatch", label: "swApplyPatch", hint: "swApplyPatchHint", fallback: true },
-  { key: "undo", label: "swUndo", hint: "swUndoHint", fallback: false },
+  { key: "edit", label: "swEdit", hint: "swEditHint", fallback: false },
 ];
 
 const en = {
@@ -61,9 +61,9 @@ const en = {
   swApplyPatch: "Apply patch",
   swApplyPatchHint:
     "Expose apply_patch and hide the native edit / write / apply_patch / str_replace_editor tools.",
-  swUndo: "Undo",
-  swUndoHint:
-    "Expose undo_last_edit. Snapshots are always recorded; this only shows the tool to the model.",
+  swEdit: "Edit (anchored ranges)",
+  swEditHint:
+    "Expose the single-file edit tool: N anchored range items in one call. It shares anchors, the store and the mutation queue with apply_patch.",
   groupTools: "Hashline tools",
   groupToolsHint: "Toggle each tool live. Turning one off restores the host's own tool.",
   save: "Save",
@@ -73,7 +73,7 @@ const en = {
   rejected: "The host refused this save; reset and review your changes.",
   loading: "Loading host settings…",
   unavailable: "Enable this row with the built-in switch to edit its settings.",
-  rowSummary: "Read, apply_patch and undo switches.",
+  rowSummary: "Read, apply_patch and edit switches.",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -82,8 +82,9 @@ const zh: Record<keyof typeof en, string> = {
   swApplyPatch: "应用补丁",
   swApplyPatchHint:
     "启用 apply_patch，并隐藏原生 edit / write / apply_patch / str_replace_editor。",
-  swUndo: "撤销",
-  swUndoHint: "启用 undo_last_edit。快照始终记录，此项仅向模型暴露工具。",
+  swEdit: "区间编辑",
+  swEditHint:
+    "启用单文件 edit 工具：一次调用提交 N 处锚定区间修改；与 apply_patch 共用锚点、存储与变更队列。",
   groupTools: "Hashline 工具",
   groupToolsHint: "实时切换每个工具；关闭后恢复宿主自带工具。",
   save: "保存",
@@ -93,7 +94,7 @@ const zh: Record<keyof typeof en, string> = {
   rejected: "宿主拒绝了此次保存；请重置后重新检查更改。",
   loading: "正在加载宿主设置…",
   unavailable: "请先用内置开关启用此行后再编辑设置。",
-  rowSummary: "读取、apply_patch 与撤销开关。",
+  rowSummary: "读取、apply_patch 与区间编辑开关。",
 };
 
 const CSS = `

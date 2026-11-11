@@ -2,7 +2,7 @@
  * Host-plugin acceptance test.
  *
  * Proves the Cordis wiring without booting a real harness: `apply()` listens
- * for `agent/created`, installs exactly `read` / `apply_patch` / `undo_last_edit` on
+ * for `agent/created`, installs exactly the enabled subset of `read` / `apply_patch` / `edit` on
  * the fake agent's own scope, installs once per agent, and unwinds every
  * registration when the agent effect is disposed.
  */
@@ -125,7 +125,7 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(inject).toEqual(["agents", "tools", "systemPrompt"]);
   });
 
-  it("defaults to read + apply_patch only (undo off), and disposes them", () => {
+  it("defaults to read + apply_patch only (edit off), and disposes them", () => {
     const root = createFakeRoot();
     apply(root.context);
 
@@ -141,17 +141,33 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(fake.sectionNames()).toEqual([]);
   });
 
-  it("adds undo_last_edit when the undo switch is on", () => {
+  it("adds edit when the edit switch is on", () => {
     const root = createFakeRoot();
-    apply(root.context, { undo: true });
+    apply(root.context, { edit: true });
 
     const fake = createFakeAgent();
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", "undo_last_edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
+  });
+
+  it("registers edit alone when apply_patch is off, and nothing when both are off", () => {
+    const onlyEdit = createFakeRoot();
+    apply(onlyEdit.context, { applyPatch: false, edit: true });
+    const first = createFakeAgent("agent-edit-only");
+    onlyEdit.fire(first.agent);
+    expect(first.toolNames()).toEqual(["read", "edit"]);
+    first.dispose();
+
+    const neither = createFakeRoot();
+    apply(neither.context, { applyPatch: false, edit: false });
+    const second = createFakeAgent("agent-none");
+    neither.fire(second.agent);
+    expect(second.toolNames()).toEqual(["read"]);
+    second.dispose();
   });
 
   it("installs once per agent even when agent/created fires twice", () => {
@@ -193,5 +209,127 @@ describe("dsh-hashline-edit host plugin", () => {
     installAgentTools(root.context, fake.agent);
     expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
     fake.dispose();
+  });
+
+  it("registers the root-scope surface so the prompt UI sees every enabled tool", () => {
+    const tools: string[] = [];
+    const sections: string[] = [];
+    const root = {
+      on: () => () => {},
+      effect: (execute: () => () => void) => {
+        const dispose = execute();
+        return () => dispose();
+      },
+      get: () => undefined,
+      logger: { warn: () => {} },
+      tools: {
+        register(definition: { name: string }) {
+          tools.push(definition.name);
+          return () => {};
+        },
+      },
+      systemPrompt: {
+        section(section: { name: string }) {
+          sections.push(section.name);
+          return () => {};
+        },
+      },
+    } as unknown as Context;
+
+    apply(root, { edit: true });
+
+    expect(tools).toEqual(["read", "apply_patch", "edit"]);
+    expect(sections).toContain("tool:edit");
+    expect(sections).toContain("tool:apply_patch");
+  });
+
+  it("reads a volatile switch reference", () => {
+    const root = createFakeRoot();
+    apply(root.context, { read: { get: () => false } as unknown as boolean, edit: true });
+    const fake = createFakeAgent();
+    root.fire(fake.agent);
+    expect(fake.toolNames()).toEqual(["apply_patch", "edit"]);
+  });
+
+  it("falls back when a volatile switch resolves to a non-boolean", () => {
+    const root = createFakeRoot();
+    apply(root.context, { read: { get: () => "yes" } as unknown as boolean, edit: true });
+    const fake = createFakeAgent();
+    root.fire(fake.agent);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit"]);
+  });
+
+  it("re-mounts a live agent when the volatile switches update", () => {
+    const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+    const root = {
+      on: (event: string, handler: (...args: unknown[]) => unknown) => {
+        const list = handlers.get(event) ?? [];
+        list.push(handler);
+        handlers.set(event, list);
+        return () => {};
+      },
+      effect: (execute: () => () => void) => {
+        execute();
+        return () => {};
+      },
+      get: () => undefined,
+      logger: { warn: () => {} },
+    } as unknown as Context;
+    apply(root);
+    const fake = createFakeAgent();
+    for (const handler of handlers.get("agent/created") ?? []) handler({ agent: fake.agent });
+    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    for (const handler of handlers.get("loader/volatile-update") ?? []) handler();
+    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+  });
+
+  it("mounts the host-listed agents and unmounts a disposed one", () => {
+    const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+    const first = createFakeAgent("listed-1");
+    const second = createFakeAgent("listed-2");
+    const root = {
+      on: (event: string, handler: (...args: unknown[]) => unknown) => {
+        const list = handlers.get(event) ?? [];
+        list.push(handler);
+        handlers.set(event, list);
+        return () => {};
+      },
+      effect: (execute: () => () => void) => {
+        execute();
+        return () => {};
+      },
+      get: (name: string) =>
+        name === "agents" ? { list: () => [first.agent, second.agent] } : undefined,
+      logger: { warn: () => {} },
+    } as unknown as Context;
+    apply(root);
+    expect(first.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(second.toolNames()).toEqual(["read", "apply_patch"]);
+    for (const handler of handlers.get("agent/disposed") ?? []) handler({ agent: first.agent });
+    expect(first.toolNames()).toEqual([]);
+  });
+
+  it("installs nothing when every switch is off", () => {
+    const root = createFakeRoot();
+    apply(root.context, { read: false, applyPatch: false, edit: false });
+    const fake = createFakeAgent();
+    root.fire(fake.agent);
+    expect(fake.toolNames()).toEqual([]);
+  });
+
+  it("warns and keeps going when an agent has no tools registry", () => {
+    const root = createFakeRoot();
+    apply(root.context);
+    root.fire({ id: "broken", ctx: {} } as unknown as Agent);
+    expect(root.warnings.some((line) => line.includes("failed to install tools"))).toBe(true);
+  });
+
+  it("treats an unreachable agent service as no live agents", () => {
+    const root = createFakeRoot();
+    (root.context as unknown as { get: (name: string) => unknown }).get = (name) => {
+      if (name === "agents") throw new Error("agents gone");
+      return undefined;
+    };
+    expect(() => apply(root.context)).not.toThrow();
   });
 });

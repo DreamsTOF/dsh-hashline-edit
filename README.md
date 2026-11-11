@@ -2,7 +2,7 @@
 
 Hash-anchored file editing for [DeepSeek Harness](https://github.com/deepseek-ai) (dsh) on Windows.
 
-`dsh-hashline-edit` is a dsh bundle that shadows the host's built-in `read` with hash-anchored output, registers `apply_patch` for precise and batch text changes, and adds `undo_last_edit`. The host's built-in `write` stays visible and is integrated by the write hook; the native `edit`/`str_replace_editor` surface is hidden; there is no pi host support, because this package targets DeepSeek Harness only. Every line a served read shows carries a stable 3- or 4-character base62 anchor (`A–Z`, `a–z`, `0–9`; the width is a build-time setting, see [Anchor width](#anchor-width)) derived from the file's canonical path and the line's content. An `apply_patch` hunk either names served anchors or matches file content; the model never re-types existing code. Anchors for unchanged lines stay stable across edits, and every successful `apply_patch` call returns fresh anchors for the changed lines, so chained calls need no re-read.
+`dsh-hashline-edit` is a dsh bundle that shadows the host's built-in `read` with hash-anchored output and offers two write tools over the same served rows: `apply_patch` for Codex patch documents and `edit` for anchored range edits. The host's built-in `write` stays visible and is integrated by the write hook; while either plugin write tool is registered, the native `edit`/`str_replace_editor`/`apply_patch` surface is hidden. There is no pi host support, because this package targets DeepSeek Harness only. Every line a served read shows carries a stable 3- or 4-character base62 anchor (`A–Z`, `a–z`, `0–9`; the width is a build-time setting, see [Anchor width](#anchor-width)) derived from the file's canonical path and the line's content. `apply_patch` hunks either name served anchors or match file content; every `edit` item names served anchors. The model never re-types existing code. Anchors for unchanged lines stay stable across edits, and every successful mutation returns fresh anchors for the changed lines, so chained calls need no re-read.
 
 The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-edit) v2.16.0 hashline engine (MIT), carried as an internal engine; the pi host integration has been removed. The `dsh/` tree is this repository's DeepSeek Harness host layer: tool registration, filesystem bridge, UTF-8-only admission, prompt guidance, shell integration, write integration and telemetry. See [`dsh/README.md`](dsh/README.md) for the host-layer map.
 
@@ -28,6 +28,8 @@ The anchor width is baked into the build. Set `PI_BETTER_EDIT_ANCHOR_WIDTH` when
 | `4` | 4 chars | 14,766,336 | 1 |
 
 The value is inlined into the bundle at build time (`esbuild define`), so the installed plugin never reads an environment variable at runtime — a 3-char build stays 3-char. The persisted store is keyed by the anchor generation, so changing the build width is a hard cache miss (served rows are simply re-read), never a cross-width hit. Width 4 keeps generation 1, so existing stores keep working unchanged.
+
+Prompt prose is width-neutral: shipped prompt files use the `{{HASH_LEN}}` placeholder, resolved from the baked width, so a 3-char and a 4-char build each expose their own width through every prompt and guidance surface.
 
 Measured on the DeepSeek-V4.1 tokenizer, a 3-char anchor averages ~2.3 tokens and a 4-char anchor ~3.0 tokens per served line, and neither collapses to one token (see [ADR-0020](docs/adr/0020-configurable-anchor-width-3-4.md)). The default is 3; build with `PI_BETTER_EDIT_ANCHOR_WIDTH=4` to ship the 4-char artifact, whose generation-1 store keeps existing rows valid.
 
@@ -62,28 +64,51 @@ The bundle ships `lib/index.js` plus `lib/types/**`; `prompts/` must sit next to
 A served read looks like this (`│` is U+2502, the separator):
 
 ```text
-ve7x│function calculateTotal(items: CartItem[]): number {
-szJx│  let total = 0;
-kQmx│  for (const item of items) {
-m2zX│    total += item.price;
-d2xX│  }
-p9rX│  return total;
-a1bX│}
+ve7│function calculateTotal(items: CartItem[]): number {
+szJ│  let total = 0;
+kQm│  for (const item of items) {
+m2z│    total += item.price;
+d2x│  }
+p9r│  return total;
+a1b│}
 ```
 
-Copy only the 4 characters before `│` into `anchor_from` / `anchor_to`. An `apply_patch` identity hunk targets an inclusive served range; a successful call returns a diff whose modified and context rows carry fresh anchors:
+Copy only the build-width characters before `│` (3 by default; 4 in a 4-char build). `edit` passes them as `anchor_from` / `anchor_to`; `apply_patch` writes them as `@@<anchor>` for one row or `@@<from>-<to>` for a span. Both forms target an inclusive served range; a successful call returns a diff whose modified and context rows carry fresh anchors:
 
 ```text
-- szJx│  let total = 0;
-- kQmx│  for (const item of items) {
-- m2zX│    total += item.price;
-+w4kQ│  let total = items.reduce((sum, item) => sum + item.price, 0);
-  d2xX│  }
+- szJ│  let total = 0;
+- kQm│  for (const item of items) {
+- m2z│    total += item.price;
++w4k│  let total = items.reduce((sum, item) => sum + item.price, 0);
+ d2x│  }
 ```
 
 Served anchors are leased per session and per file. A stale, unknown, retired or foreign anchor is refused with a `[MODEL] [E_*]` message; range refusals return the current rows as a fresh read (`Current range (fresh read):`) so the model can retry from the rejection alone. An ordinary refusal writes nothing; a foreign-source cut is ordered and repair-backed rather than filesystem-atomic across a crash.
 
 ## Tools
+
+### Live switches and profiles
+
+`read`, `applyPatch` and `edit` are three live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool.
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `read` | `true` | Register the hash-anchored `read` tool and its shell/grep views. |
+| `applyPatch` | `true` | Register the `apply_patch` tool. |
+| `edit` | `false` | Register the anchored range `edit` tool. |
+
+The two mutation switches form three supported profiles. With both mutation switches off, neither write tool is registered and the native-hide layer is not installed; the native editors and the host's built-in `write` stay visible. Each snippet below is the `config` block of the `dsh-hashline-edit` row:
+
+```yaml
+# apply_patch only (the shipped default)
+config: { read: true, applyPatch: true, edit: false }
+
+# both mutation tools
+config: { read: true, applyPatch: true, edit: true }
+
+# edit only
+config: { read: true, applyPatch: false, edit: true }
+```
 
 ### `read`
 
@@ -100,14 +125,15 @@ read({
 })
 ```
 
-- **Served mode** returns one `HASH│content` row per line and records every shown row as a lease for this session. A windowed read also includes a `[Lines A-B of N total]` page header. Every row shown is usable by one subsequent `apply_patch`, even when the windows are far apart.
-- **Verbatim mode** returns the same page as plain text with no anchors and serves nothing; an `apply_patch` identity hunk cannot target those lines.
+- **Served mode** returns one `HASH│content` row per line and records every shown row as a lease for this session. A windowed read also includes a `[Lines A-B of N total]` page header. Every row shown is usable by one subsequent `apply_patch` or `edit`, even when the windows are far apart.
+- **Verbatim mode** returns the same page as plain text with no anchors and serves nothing; an `apply_patch` identity hunk or an `edit` item cannot target those lines.
 - A small requested window — up to 61 lines after folding — may widen to its enclosing function, method, class, section or paragraph; a `[widened …]` note names the block that was served. Expansion applies in both modes. Languages: TypeScript/TSX, Python, Go, Rust, Java and Vue through pinned tree-sitter wasm grammars (fetched lazily and verified against a committed SHA-256), plus Bash through the existing `unbash` parser (no wasm). Vue widens a top-level `template`/`script`/`style` block without parsing embedded JS/TS. SQL is not supported: real migrations largely fail to parse and `.tql` is a Java template, not SQL (see [`docs/spec/sql-vue-feasibility-gate.md`](docs/spec/sql-vue-feasibility-gate.md)).
 - `offset`/`limit` and `windows` are page requests, not anchors: only `served` output grants mutation leases.
 
 ### `apply_patch`
 
-The precise and batch file-mutation entry point; the host's built-in `write` stays
+One of the two write tools: the precise, batch patch-document surface. It shares
+the served anchors, lease store and mutation queue with `edit`; the host's built-in `write` stays
 available for whole-file rewrites. One call carries one Codex patch document and commits the whole
 batch as one correlated transaction (pre-mirror, undo rows, deterministic member order, all-or-nothing
 rollback, then per-file store commits).
@@ -129,30 +155,43 @@ Addressing works in two modes, and one patch may mix them:
   `@@ <one context line>` moves the window after that line's unique match. Body lines are
   ` ` (context), `-` (remove) and `+` (add). Matching is byte-exact and must be unique: zero or
   multiple matches reject the whole call and serve the candidate rows back.
-- **Identity hunks** use the `@@<a>` / `@@<a>-<b>` extension: two inclusive 4-char anchors from rows
-  this session served. The body is `+` lines only; an empty body deletes the span. A stale, unknown
+- **Identity hunks** use the `@@<a>` / `@@<a>-<b>` extension: two inclusive anchors of this build's
+  width (3 or 4 chars) from rows this session served. The body is `+` lines only; an empty body deletes the span. A stale, unknown
   or foreign anchor is rejected with the file's current rows served.
 - **Reference hunks** `*** Copy From: <path> <a>-<b>` / `*** Cut From: <path> <a>-<b>` take the
   bytes of another served span; a cut also retires the source span in the same transaction.
 - **Lifecycle** `*** Add File:`, `*** Delete File:` and `*** Move to:` join text edits in the same
   transaction and the same undo record. `*** End of File` pins a hunk to the file tail.
 
-`@@` followed by a space is Codex's context mode; `@@` immediately followed by four anchor
+`@@` followed by a space is Codex's context mode; `@@` immediately followed by `HASH_LEN` anchor
 characters is identity mode. Any rejection leaves every file byte-identical and reports every
 independent problem with its patch line number and `[E_*`] code. Success returns a file-level summary
 (A/M/R/D) followed by fresh `HASH│content` anchors for every changed line, so the next call can chain
 without a `read`. To replace a whole file, use one `*** Update File:` identity hunk spanning every served line.
-### `undo_last_edit`
 
-```ts
-undo_last_edit({ path: string })
+### `edit`
+
+The anchored range writer. One call targets one file and carries one ordered `edits` array, so N changes in that file are N items in the same call.
+
+```json
+{
+  "file": "src/config.ts",
+  "edits": [
+    { "anchor_from": "szJ", "anchor_to": "szJ", "text": "  retries: 5," },
+    {
+      "anchor_from": "d2x",
+      "anchor_to": "d2x",
+      "text_ref": { "anchor_from": "a1b", "anchor_to": "a1b", "file": "src/defaults.ts", "mode": "copy" }
+    }
+  ]
+}
 ```
 
-Restores the previous file content, BOM, line endings and original anchors from a snapshot-pinned undo record. The record survives agent restarts. A file changed externally after the patch is refused with `[E_UNDO_STALE]`. A correlated cut's undo restores every member of the transaction, not only the named path.
+Each item names two inclusive bare anchors and exactly one payload: `text` is the replacement content (`""` deletes the range), or `text_ref` is a served span read in `copy` or `cut` mode. Optional `at` is `in-place` by default; `before` / `after` insert at the boundary and require a single-line target. A `text_ref.file` may name another served file as the copy/cut source, and `cut` also retires those source lines; the call's own target remains one file. The retired item-level `file` field is not part of the payload — an old multi-file item shape is refused with `[E_BAD_PAYLOAD]`, and a different target file is a different call. The call commits as one transaction and writes one undo record for recovery; undo is not exposed as a model tool.
 
 ## Shell view
 
-The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash` and built-in `grep` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `apply_patch` can use them with no re-read. A built-in grep result whose matches are proven against disk is served the same way (see the table below).
+The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash` and built-in `grep` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `apply_patch` or `edit` can use them with no re-read. A built-in grep result whose matches are proven against disk is served the same way (see the table below).
 
 | Command shape | Served as |
 | --- | --- |
@@ -175,10 +214,10 @@ The dsh host reads and writes UTF-8. Read admission is one rule with one exempti
 
 A file that is not valid UTF-8 is refused with `[E_UNSUPPORTED_FILE]` naming the file path and telling the model to ask the user how to handle it — for example a GBK-encoded source file or a BOM-less UTF-16LE file. The host does not guess a code page, offers no reopen-with-encoding parameter, keeps no encoding/BOM memo, and does not re-encode on save. UTF-16/UTF-32 BOMs are still recognized by kind detection: they are named in the refusal (e.g. `UTF-16LE encoded text`) instead of being decoded. Convert a non-UTF-8 file with an external tool before editing it here.
 
-`apply_patch` and `undo_last_edit` speak the same contract: they write UTF-8, and every file this plugin serves is UTF-8. The built-in `write` integration keeps the same contract for a profile that deliberately keeps `write` visible.
+`apply_patch` and `edit` speak the same contract: they write UTF-8, and every file this plugin serves is UTF-8. The built-in `write` integration keeps the same contract for a profile that deliberately keeps `write` visible.
 ## Sandbox behavior
 
-`apply_patch` and `undo_last_edit` carry the host's optional escalation fields `sandbox_permissions` and `justification` only when a confining filesystem backend is mounted. `dsh/sandbox.ts` mirrors the built-in `@deepseek-ai/dsh-tool-fs` controller: it validates the field pairing, repeats the standing mode without approval, and resolves a strictly wider mode through the host's approval channel before touching the filesystem. A provider `FS_SANDBOX_DENIED` error is mapped to the standard model-facing denial marker plus escalation hint; other errors pass through unchanged.
+`apply_patch` and `edit` carry the host's optional escalation fields `sandbox_permissions` and `justification` only when a confining filesystem backend is mounted. `dsh/sandbox.ts` mirrors the built-in `@deepseek-ai/dsh-tool-fs` controller: it validates the field pairing, repeats the standing mode without approval, and resolves a strictly wider mode through the host's approval channel before touching the filesystem. A provider `FS_SANDBOX_DENIED` error is mapped to the standard model-facing denial marker plus escalation hint; other errors pass through unchanged.
 
 ### Host-side `0xC0000142` workspace-write finding
 
@@ -243,7 +282,7 @@ Range-family rejections render their current-row evidence exactly once: the head
 
 ## Current limitations
 
-- **Mutation stays on the local `node:fs` seam.** The read path consumes a `CoreReadIo` port (local or mounted `ctx.fs`), but `writeAtomic`, the `apply_patch` engine and undo remain local-only. `apply_patch` and `undo_last_edit` fail closed with `E_NOT_FOUND` when the target is reachable only through `ctx.fs`. A full mutation bridge needs target-keyed store state: the host's `ctx.fs` already exposes versioned writes in `0.2.2-alpha.3`, but the snapshot/lease store still keys on absolute paths and local stat identity (M6, see [`dsh/README.md`](dsh/README.md#ctxfs-deferral-m6)).
+- **Mutation stays on the local `node:fs` seam.** The read path consumes a `CoreReadIo` port (local or mounted `ctx.fs`), but `writeAtomic`, the shared mutation engine and undo records remain local-only. `apply_patch` and `edit` fail closed with `E_NOT_FOUND` when the target is reachable only through `ctx.fs`. A full mutation bridge needs target-keyed store state: the host's `ctx.fs` already exposes versioned writes in `0.2.2-alpha.3`, but the snapshot/lease store still keys on absolute paths and local stat identity (M6, see [`dsh/README.md`](dsh/README.md#ctxfs-deferral-m6)).
 - **UTF-8 only.** Non-UTF-8 files are refused on read and must be converted with an external tool; the plugin does not decode legacy code pages, does not re-encode on save, and keeps no encoding state.
 - **Windows-only.** The branch targets Windows; POSIX-only suites are excluded in `vitest.config.windows.ts`, and that exclusion list must shrink, never grow (see [`dsh/UPSTREAM.md`](dsh/UPSTREAM.md)).
 

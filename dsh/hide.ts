@@ -1,6 +1,7 @@
 /**
- * Hide the native editor tools so precise and batch text changes go through
- * `apply_patch`; the host's built-in `write` stays visible for whole-file rewrites.
+ * Hide the native write tools (`edit`, `str_replace_editor`, `apply_patch`) so
+ * precise and batch text changes go through this plugin's own `apply_patch` and
+ * `edit` tools; the host's built-in `write` stays visible for whole-file rewrites.
  *
  * DSH 0.2.2-rc.1 owns tool declarations in the tool registry, not in the
  * `system-prompt/assemble` waterfall: the waterfall receives sections, contexts
@@ -14,43 +15,40 @@
  * residual binding:
  *
  * 1. `tools.restrict({ deny })` drops the hidden schemas for this agent;
- * 2. `system-prompt/assemble` empties the `tool:edit` guidance section (its
- *    text is prose, never a tool mention) and deletes the hidden tools' member
- *    blocks from any rendered PTC `tools:sdk` section;
+ * 2. `system-prompt/assemble` empties the guidance section of a tool this
+ *    plugin does not provide, and deletes the hidden tools' member blocks from
+ *    any rendered PTC `tools:sdk` section;
  * 3. `tools.guard` is the monotonic execution backstop for a stale schema or
  *    any residual binding.
  *
- * Only `edit`/`str_replace_editor` are hidden. `apply_patch` still owns
- * whole-file replacement as one `*** Update File:` identity hunk spanning every
- * served line with `+` lines for the new content; the built-in `write` remains
- * the profile's own whole-file rewrite path, integrated by `write-hook.ts`.
- * The native `apply_patch` name is also denied in the inherited/preset layer
- * when it exists; the plugin's own scoped registration shadows it otherwise.
+ * This plugin's own tool names are never denied: a `tools.restrict` entry hides
+ * the native tool of the same name (the plugin's scoped registration is exempt),
+ * while the assembly transform and the guard keep using the names this plugin
+ * does not provide. The native `apply_patch` name is denied in the inherited
+ * layer too when it exists; the plugin's own registration shadows it otherwise.
  *
- * The layer is installed only when `apply_patch` actually registered: hiding
- * the native editors without the replacement would leave the profile with no
+ * The layer is installed only when at least one mutation tool registered: hiding
+ * the native editors without a replacement would leave the profile with no
  * precise-edit entry point.
  *
  * @module dsh-hashline-edit/hide
  */
-
-/** Native editor tools this plugin replaces: edit and the opt-in editor. */
-const NATIVE_EDITOR_TOOLS: readonly string[] = ["edit", "str_replace_editor"];
-
-/** Guidance sections owned by the hidden editor tools. */
-const GUIDANCE_SECTIONS: ReadonlySet<string> = new Set(["tool:edit"]);
+/** Native write tools this plugin replaces, unless it registers the same name. */
+const NATIVE_WRITE_TOOLS: readonly string[] = ["edit", "str_replace_editor", "apply_patch"];
 
 /** A boolean config value, or a live getter (used when a host exposes volatile config). */
 type BooleanSource = boolean | (() => boolean);
 
 /** The hide-layer configuration after the plugin-level defaults are applied. */
 export interface NativeHideConfig {
-  /** The registered replacement tool name, protected from `hiddenToolNames`. */
-  readonly toolName: string;
+  /** The tool names this plugin registered; never part of the hidden set. */
+  readonly toolNames: readonly string[];
   /** Hide `edit`/`str_replace_editor`; defaults to true. The host's `write` stays visible. */
   readonly hideNativeWriteTools?: BooleanSource;
   /** Extra global tool names to hide alongside the native set. */
   readonly hiddenToolNames?: readonly string[];
+  /** Guidance sections to empty because this plugin provides no such tool. */
+  readonly guidanceToClear?: readonly string[];
   /** The Agent scope key used for the agent-view probe; absent keeps the global probe. */
   readonly scope?: unknown;
 }
@@ -82,7 +80,7 @@ function sanitizeHiddenToolNames(config: NativeHideConfig): string[] {
   const seen = new Set<string>();
   for (const name of config.hiddenToolNames ?? []) {
     if (typeof name !== "string" || name.trim() === "") continue;
-    if (name === config.toolName || seen.has(name)) continue;
+    if (config.toolNames.includes(name) || seen.has(name)) continue;
     seen.add(name);
     names.push(name);
   }
@@ -95,9 +93,7 @@ function sanitizeHiddenToolNames(config: NativeHideConfig): string[] {
  * occurrence wins). The name this plugin actually registered is removed.
  */
 function hiddenNames(config: NativeHideConfig): string[] {
-  const names = readBooleanSource(config.hideNativeWriteTools, true)
-    ? [...NATIVE_EDITOR_TOOLS]
-    : [];
+  const names = readBooleanSource(config.hideNativeWriteTools, true) ? [...NATIVE_WRITE_TOOLS] : [];
   const seen = new Set(names);
   for (const name of sanitizeHiddenToolNames(config)) {
     if (!seen.has(name)) {
@@ -105,7 +101,7 @@ function hiddenNames(config: NativeHideConfig): string[] {
       names.push(name);
     }
   }
-  return names.filter((name) => name !== config.toolName);
+  return names.filter((name) => !config.toolNames.includes(name));
 }
 
 /**
@@ -113,11 +109,11 @@ function hiddenNames(config: NativeHideConfig): string[] {
  * tool error, not a prompt rewrite: the caller must be able to read why the
  * name it bound no longer resolves.
  */
-function nativeEditorDenial(toolName: string, name: string): string {
+function nativeEditorDenial(toolNames: readonly string[], name: string): string {
+  const replacements = toolNames.map((tool) => `\`${tool}\``).join(" or ");
   return (
-    `\`${name}\` is disabled in this profile: precise and batch text changes go through \`${toolName}\` operations. ` +
-    "Collect every planned file change into one call. Reading stays with `read`, `glob`, and `grep`; " +
-    "whole-file replacement is one `*** Update File:` identity hunk spanning every served line; " +
+    `\`${name}\` is disabled in this profile: precise and batch text changes go through ${replacements} operations. ` +
+    "Reading stays with `read`, `glob`, and `grep`; " +
     "the built-in `write` remains available for whole-file rewrites."
   );
 }
@@ -131,19 +127,24 @@ interface AssemblyLike {
 
 /**
  * One assembly's transform: filter a legacy tool list when present, retire the
- * `tool:edit` guidance text, strip SDK member blocks. Mutates nothing it does
+ * One assembly's transform: filter a legacy tool list when present, retire a
+ * guidance section this plugin provides no tool for, strip SDK member blocks.
  * not replace.
  * @param assembly - the assembled prompt.
  * @param hidden - the tool names to remove.
  */
-function transformAssembly(assembly: AssemblyLike, hidden: ReadonlySet<string>): void {
+function transformAssembly(
+  assembly: AssemblyLike,
+  hidden: ReadonlySet<string>,
+  clear: ReadonlySet<string>,
+): void {
   if (hidden.size === 0) return;
   if (Array.isArray(assembly.tools)) {
     assembly.tools = assembly.tools.filter((tool) => !hidden.has(tool.name));
   }
   if (Array.isArray(assembly.sections)) {
     assembly.sections = assembly.sections.map((section) => {
-      if (GUIDANCE_SECTIONS.has(String(section.name))) return { ...section, text: "" };
+      if (clear.has(String(section.name))) return { ...section, text: "" };
       if (section?.name === "tools:sdk" && typeof section.text === "string") {
         return { ...section, text: stripSdkMembers(section.text, hidden) };
       }
@@ -317,8 +318,8 @@ function toolExists(rootCtx: unknown, agentCtx: unknown, name: string, scope: un
 }
 
 /**
- * Install the hide layer for one agent. Only call this after `apply_patch`
- * registered successfully.
+ * Install the hide layer for one agent. Only call this after at least one
+ * mutation tool registered successfully.
  *
  * @param rootCtx - the plugin/root scope, used for the global-name probe and warnings.
  * @param agentCtx - the agent scope whose tool view is restricted.
@@ -344,11 +345,11 @@ export function registerNativeToolHiding(
   const disposers: Array<() => void> = [];
 
   if (restrictable.size > 0 || configured.length > 0) {
-    // WHY: include our own tool name in the deny probe to mask a native
-    // WHY: `apply_patch` in a preset layer. The plugin's own scoped
-    // WHY: registration is exempt from restrictions, so the model still sees
-    // WHY: exactly one `apply_patch` (the plugin's). When the running profile
-    // WHY: does not mount a native apply_patch, the probe is rejected as an
+    // WHY: include this plugin's own tool names in the deny probe: a native
+    // WHY: tool of the same name (a preset `apply_patch`, the native `edit`) is
+    // WHY: masked by that restriction while the plugin's own scoped registration
+    // WHY: is exempt, so the model still sees exactly the plugin's tool. When the
+    // WHY: running profile mounts no such native tool, the probe is rejected as an
     // WHY: unknown name and the retry denies only the tools that exist.
     let restrictError: unknown;
     const attemptRestrict = (names: readonly string[]): (() => void) | undefined => {
@@ -362,7 +363,7 @@ export function registerNativeToolHiding(
       }
     };
     const dispose =
-      attemptRestrict([...restrictable, config.toolName]) ?? attemptRestrict([...restrictable]);
+      attemptRestrict([...restrictable, ...config.toolNames]) ?? attemptRestrict([...restrictable]);
     if (dispose !== undefined) disposers.push(dispose);
     else if (restrictable.size > 0) {
       warn(
@@ -374,15 +375,16 @@ export function registerNativeToolHiding(
     }
   }
 
+  const clearSections = new Set(config.guidanceToClear ?? []);
   const disposeAssemble = agent.on?.("system-prompt/assemble", async (assembly, _context, next) => {
     const result = await next();
-    transformAssembly(result, hidden);
+    transformAssembly(result, hidden, clearSections);
     return result;
   });
   if (disposeAssemble !== undefined) disposers.push(disposeAssemble);
 
   const disposeGuard = tools?.guard?.((execution) =>
-    hidden.has(execution.name) ? nativeEditorDenial(config.toolName, execution.name) : undefined,
+    hidden.has(execution.name) ? nativeEditorDenial(config.toolNames, execution.name) : undefined,
   );
   if (disposeGuard !== undefined) disposers.push(disposeGuard);
 

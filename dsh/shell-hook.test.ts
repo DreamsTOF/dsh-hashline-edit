@@ -32,7 +32,7 @@ import {
   registerShellHook,
   type ShellHookDeps,
 } from "./shell-hook.js";
-import { buildEditTool } from "../test/support/dsh-edit-tool.js";
+import { buildEditTool } from "./tools/edit.js";
 
 import { HASH_LEN } from "../src/hashline/alphabet.js";
 const roots: string[] = [];
@@ -359,7 +359,7 @@ describe("dsh shell hook", () => {
     expect(handlers.size).toBe(0);
   });
 
-  it("announces and publishes every file a multi-file edit writes, the call's file first", async () => {
+  it("announces and publishes the single file a range edit writes", async () => {
     const dir = await tempDir();
     await writeFile(join(dir, "a.ts"), "aaa\nbbb\n", "utf-8");
     await writeFile(join(dir, "b.ts"), "ccc\nddd\n", "utf-8");
@@ -367,47 +367,47 @@ describe("dsh shell hook", () => {
     // WHY: serving publishes an observation of its own, so the serve uses a plain dependency set —
     // WHY: only the edit call's dialog belongs in `events`.
     const a = await serveThroughHook(dir, "a.ts", dependencies());
+    await serveThroughHook(dir, "b.ts", dependencies());
+
+    await buildEditTool(deps).execute(
+      { file: "a.ts", edits: [{ anchor_from: a[0], anchor_to: a[0], text: "AAA" }] },
+      makeExec({ cwd: dir, name: "edit" }),
+    );
+
+    expect(await readFile(join(dir, "a.ts"), "utf-8")).toBe("AAA\nbbb\n");
+    expect(await readFile(join(dir, "b.ts"), "utf-8")).toBe("ccc\nddd\n");
+    expect(events).toEqual([`intent ${join(dir, "a.ts")}`, `observed ${join(dir, "a.ts")}`]);
+  });
+
+  it("announces and publishes a cut reference's foreign source too", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "a.ts"), "aaa\nbbb\n", "utf-8");
+    await writeFile(join(dir, "b.ts"), "ccc\nddd\n", "utf-8");
+    const { deps, events } = observingDependencies();
+    const a = await serveThroughHook(dir, "a.ts", dependencies());
     const b = await serveThroughHook(dir, "b.ts", dependencies());
 
     await buildEditTool(deps).execute(
       {
         file: "a.ts",
         edits: [
-          { anchor_from: a[0], anchor_to: a[0], text: "AAA" },
-          { file: "b.ts", anchor_from: b[0], anchor_to: b[0], text: "CCC" },
+          {
+            anchor_from: a[0],
+            anchor_to: a[0],
+            text_ref: { file: "b.ts", anchor_from: b[0], anchor_to: b[0], mode: "cut" },
+          },
         ],
       },
       makeExec({ cwd: dir, name: "edit" }),
     );
 
-    expect(await readFile(join(dir, "a.ts"), "utf-8")).toBe("AAA\nbbb\n");
-    expect(await readFile(join(dir, "b.ts"), "utf-8")).toBe("CCC\nddd\n");
-    // WHY: every written file must reach the host's per-file state, or a built-in write over the
-    // WHY: non-main file stays refused forever — one intent before, one observation after, per file.
+    expect(await readFile(join(dir, "a.ts"), "utf-8")).toBe("ccc\nbbb\n");
+    expect(await readFile(join(dir, "b.ts"), "utf-8")).toBe("ddd\n");
     expect(events).toEqual([
       `intent ${join(dir, "a.ts")}`,
       `intent ${join(dir, "b.ts")}`,
       `observed ${join(dir, "a.ts")}`,
       `observed ${join(dir, "b.ts")}`,
     ]);
-  });
-
-  it("keeps a single-file edit to one intent and one observation even when an item names the file", async () => {
-    const dir = await tempDir();
-    await writeFile(join(dir, "a.ts"), "aaa\nbbb\n", "utf-8");
-    const { deps, events } = observingDependencies();
-    const rows = await serveThroughHook(dir, "a.ts", dependencies());
-
-    const result = (await buildEditTool(deps).execute(
-      {
-        file: "a.ts",
-        edits: [{ file: "a.ts", anchor_from: rows[0], anchor_to: rows[0], text: "AAA" }],
-      },
-      makeExec({ cwd: dir, name: "edit" }),
-    )) as { content: Array<{ type: string; text: string }> };
-
-    expect(result.content[0]?.text).toContain("Successfully edited");
-    expect(await readFile(join(dir, "a.ts"), "utf-8")).toBe("AAA\nbbb\n");
-    expect(events).toEqual([`intent ${join(dir, "a.ts")}`, `observed ${join(dir, "a.ts")}`]);
   });
 });

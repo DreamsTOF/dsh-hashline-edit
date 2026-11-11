@@ -1,0 +1,9 @@
+- edit: one call = one file and one transaction; N changes in that file are N items in the same call, and a different file is a different call.
+- edit: every item carries exactly one payload — `text` (literal content; `""` deletes the range) or `text_ref` (`mode: "copy"` or `"cut"`); never both, never neither.
+- edit: anchors are the bare `{{HASH_LEN}}` characters before `│` in served output — never the whole row, never a line number.
+- edit: both anchors are inclusive; `at` is `in-place` by default, while `before`/`after` insert at the boundary and require a single-line resolved target.
+- edit: `text_ref` copies a served span's bytes; `"cut"` also retires the source lines, and `text_ref.file` may name another served file as that source.
+- edit: anchors already in hand need no re-read — a rejection serves the current rows back, so repair from the `HASH│content` rows instead of guessing.
+- edit: change only what the task changes — one item per intended range, and unchanged rows stay out of the payload.
+- edit: a stale or unknown anchor, an overlapping range, or a payload reproducing served rows in `general` mode rejects the whole call and writes nothing; `mode: "literal"` declares reproduced rows as intended content.
+- edit: `write` is the whole-file path — a new file or an every-line rewrite stays with `write`, never an edit item.

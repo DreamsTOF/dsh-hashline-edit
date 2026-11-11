@@ -1,1 +1,0 @@
-Undo the last `apply_patch` batch on the file at `path`

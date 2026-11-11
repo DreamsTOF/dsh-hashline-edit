@@ -1,10 +1,9 @@
 /**
  * Hashline guidance sections for the dsh host layer.
  *
- * Four prompt sections are owned here — `tool:read`, `tool:write`,
- * `tool:apply_patch` and `tool:undo_last_edit` — because the hashline tools
- * shadow the preset's built-ins and must bring their own brief.
- * built-ins and must bring their own brief. The compiled default text IS the
+ * Prompt sections are owned here — `tool:read`, `tool:write`, `tool:apply_patch`
+ * and `tool:edit` — because the hashline tools shadow the preset's built-ins and
+ * must bring their own brief. The compiled default text IS the
  * pi-side guidance (`prompts/*.md`) loaded through `src/prompts.ts`, so the dsh
  * and pi hosts cannot drift about the tool contract.
  *
@@ -68,13 +67,11 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
       ),
   },
   {
-    name: "tool:undo_last_edit",
+    name: "tool:edit",
     defaultOrder: 1360,
+    orderName: "TOOL_EDIT",
     renderDefault: () =>
-      guidanceText(
-        loadP("../prompts/undo-last-edit.md"),
-        loadGuide("../prompts/undo-last-edit-guidelines.md"),
-      ),
+      guidanceText(loadP("../prompts/edit.md"), loadGuide("../prompts/edit-guidelines.md")),
   },
 ];
 
@@ -132,16 +129,16 @@ function orderResolver(registry: SystemPromptRegistry): (section: GuidanceSectio
 export interface GuidanceToggles {
   readonly read: boolean;
   readonly applyPatch: boolean;
-  readonly undo: boolean;
+  readonly edit: boolean;
 }
 
 /** Whether one section belongs to an enabled tool. */
 function sectionEnabled(name: string, toggles: GuidanceToggles | undefined): boolean {
   if (toggles === undefined) return true;
   if (name === "tool:read") return toggles.read;
-  if (name === "tool:write") return toggles.applyPatch;
+  if (name === "tool:write") return toggles.applyPatch || toggles.edit;
   if (name === "tool:apply_patch") return toggles.applyPatch;
-  if (name === "tool:undo_last_edit") return toggles.undo;
+  if (name === "tool:edit") return toggles.edit;
   return true;
 }
 

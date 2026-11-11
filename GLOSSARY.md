@@ -1,12 +1,24 @@
 # Hashline Edit
 
-A hash-anchored file-editing extension for DeepSeek Harness (dsh): every line of a file carries a stable 3- or 4-char hash derived from (canonical path, line content), and modifications are expressed through the single `apply_patch` tool, failing closed rather than relocating silently. The width is fixed per build (`PI_BETTER_EDIT_ANCHOR_WIDTH`, 3 or 4, default 3 — ADR-0020) and inlined into the bundle, with the anchor generation keyed to it. There is no `edit` tool and no pi host support.
+A hash-anchored file-editing extension for DeepSeek Harness (dsh): every line of a file carries a stable 3- or 4-char hash derived from (canonical path, line content), and modifications are expressed through the enabled mutation tools — `apply_patch` for patch documents and `edit` for anchored range edits — over the same served rows, failing closed rather than relocating silently. The width is fixed per build (`PI_BETTER_EDIT_ANCHOR_WIDTH`, 3 or 4, default 3 — ADR-0020) and inlined into the bundle, with the anchor generation keyed to it. There is no pi host support.
 
 ## Language
 
 **apply_patch**:
-The precise and batch file-mutation entry point; the host's built-in `write` stays available for whole-file rewrites. One call carries one Codex patch document (`*** Begin Patch` … `*** End Patch`) and commits all of its file operations as one correlated transaction, in one undo record. Syntax: official Codex hunks plus the `@@<a>` identity extension.
-_Avoid_: edit, replace tool, patch batch tool
+One of the two write tools: the patch-document surface for precise and batch text changes, while `edit` is the anchored-range surface. The host's built-in `write` stays available for whole-file rewrites. One call carries one Codex patch document (`*** Begin Patch` … `*** End Patch`) and commits all of its file operations as one correlated transaction, in one undo record. Syntax: official Codex hunks plus the `@@<a>` / `@@<a>-<b>` identity extension.
+_Avoid_: the only write tool, replace tool, patch batch tool
+
+**edit**:
+The anchored-range write tool: one call targets one file and carries one ordered `edits` array, so N changes in that file are N items. Each item names inclusive `anchor_from`/`anchor_to` and exactly one payload: `text` (literal replacement; `""` deletes the range) or `text_ref` (a served span in `copy` or `cut` mode). `text_ref.file` may name another served file as the copy/cut source; a cut also retires those source rows. A different target file is a different call, and the retired item-level `file` field is not part of the payload.
+_Avoid_: replace, batch_edit, multi-file edit
+
+**live switches**:
+The three per-agent booleans that select the tool surface at runtime: `read` (default on), `applyPatch` (default on) and `edit` (default off). A change remounts the agent's tool set without rebuilding the package.
+_Avoid_: release flags, modes
+
+**mutation profile**:
+One of the three supported combinations of the two mutation switches: apply_patch only, both write tools, or edit only. With both mutation switches off, no write tool is registered and the native-hide layer is not installed; the host's `write` remains visible.
+_Avoid_: build variant, tool mode
 
 **patch line**:
 A 1-based line number in the submitted patch text. Every syntax, matching and served-anchor problem names the patch line that caused it.
@@ -17,7 +29,7 @@ A content-addressed hunk opened by `@@` or `@@ <context line>`. Its body mixes `
 _Avoid_: context hunk, search hunk
 
 **identity hunk**:
-An anchor-addressed hunk opened by `@@<a>` or `@@<a>-<b>`, where both 4-char anchors must belong to rows this session served for the same file. Its body is `+` lines only; an empty body deletes the span. Identity hunks do not content-verify the served span before commit.
+An anchor-addressed hunk opened by `@@<a>` or `@@<a>-<b>`, where both anchors (3 or 4 chars, per build) must belong to rows this session served for the same file. Its body is `+` lines only; an empty body deletes the span. Identity hunks do not content-verify the served span before commit.
 _Avoid_: anchored edit, range hunk
 
 **reference hunk**:
@@ -40,6 +52,14 @@ _Avoid_: error message, retry hint
 One `apply_patch` call's correlated commit: validate every member first, write pre-images and undo rows, publish members in deterministic order, roll back the whole batch on failure. File lifecycle actions (add/delete/move) and text edits share the transaction and the undo record.
 _Avoid_: batch write, multi-step save
 
+
+**anchor**:
+The short base62 token at the start of a served row, before the `│` separator. It is a presentation token, not the line identity; its width is fixed per build (3 or 4 characters), and the model copies only the token, never the row. `apply_patch` writes one as `@@<anchor>`; `edit` passes two as `anchor_from`/`anchor_to`.
+_Avoid_: hash (unqualified), line number, anchor id
+
+**served row**:
+A line of tool output in the form `HASH│content`, where the leading hash is a session anchor for that line. A served read, shell/grep view, post-patch diff or fresh-read rejection can carry served rows; only a served row's anchor is usable in the mutation tools.
+_Avoid_: read row, output line, hashed line
 
 **serve**:
 To deliver a line's `HASH│content` row into the model's context through tool output. A default (`served`) read serves the rows it shows; a post-patch diff serves its rows; an error's fresh-anchor feedback serves its rows.
@@ -140,7 +160,7 @@ A model-visible signal the tool must include in `content` for correctness (e.g. 
 A model-visible signal informative for the human only, emitted in `details`/`warnings` and rendered collapsed in TUI (e.g. drift notice). Not in model content.
 
 **line identity**:
-A line's stable identity across the file's materialized versions: the immutable `line_id` allocated for its content, plus its ancestry in `line_lineage`. Identity follows content, not coordinate — an exterior insert or delete shifts line numbers without changing `line_id`, which is exactly what lets an edit rebase silently ([ADR-0001](docs/adr/0001-content-addressed-line-identity-cas-mvcc.md)). Distinct from the 4-char `anchor`, which is a presentation token the model copies out of a served row. Supersedes heuristic healing and legacy position-dependent concurrency (`strictPos` and `pos-free` modes).
+A line's stable identity across the file's materialized versions: the immutable `line_id` allocated for its content, plus its ancestry in `line_lineage`. Identity follows content, not coordinate — an exterior insert or delete shifts line numbers without changing `line_id`, which is exactly what lets an edit rebase silently ([ADR-0001](docs/adr/0001-content-addressed-line-identity-cas-mvcc.md)). Distinct from the short `anchor`, which is a presentation token the model copies out of a served row. Supersedes heuristic healing and legacy position-dependent concurrency (`strictPos` and `pos-free` modes).
 _Avoid_: anchor identity, hash identity, epoch, strict pos, pos-free, orphaned serve, orphaning re-serve
 
 **dynamic rebase**:
@@ -172,7 +192,7 @@ The principle that the payload's `mode` field, not the tool name, selects the mo
 _Avoid_: —
 
 **payload contract**:
-The model-facing tool input is exactly `apply_patch({ input: string })`: the patch document is the wire contract. The host may append `sandbox_permissions`/`justification`; no other field is part of the tool. Syntax and diagnostics are owned by the grammar layer (spec §4).
+Each write tool has one canonical input. `apply_patch` is exactly `apply_patch({ input: string })`; `edit` is `edit({ file, edits, mode? })`, with every item carrying exactly one of `text`/`text_ref` and no item-level `file`. The host may append sandbox fields; no other field is part of either tool.
 _Avoid_: patch language, command language, operation tag
 
 **patch document**:
@@ -180,11 +200,11 @@ The text between `*** Begin Patch` and `*** End Patch`; it names one or more fil
 _Avoid_: edits array, batch payload
 
 **inclusive anchor range**:
-A pair of boundary anchors (`anchor_from`, `anchor_to`) identifying the first and last lines of a model-facing range; both boundaries are included.
+A pair of boundary anchors (`anchor_from`, `anchor_to`) identifying the first and last lines of a model-facing range; both boundaries are included. In `apply_patch` the same range is written `@@<a>` for one row or `@@<a>-<b>` for a span.
 _Avoid_: hunk, region
 
 **separator**:
-The `│` character dividing a served row into `HASH│content`. The model copies only the 4 chars before it into `anchor_from`/`anchor_to` and never emits it — in `text`, in anchors, or anywhere in the call — except under a `literal declaration`, which asserts the bytes are content.
+The `│` character dividing a served row into `HASH│content`. The model copies only the build-width characters before it (3 or 4) into `anchor_from`/`anchor_to` for `edit`, or into `@@<anchor>` for `apply_patch`, and never emits the separator — in `text`, in anchors, or anywhere in the call — except under a `literal declaration`, which asserts the bytes are content.
 _Avoid_: pipe, delimiter
 
 **patch path**:
@@ -216,7 +236,7 @@ The invariant that a hunk replaces exactly the resolved range with exactly the s
 _Avoid_: smart patch, autocorrection, dedup, autofix
 
 **blocked hashes**:
-The per-session set of 4-character hashes freed by mutations since the last full `read`. Allocation (`HashIdentity`) treats `used = bitset(oldHashes) ∪ bitset(blockedHashes)` so a freed anchor never re-binds for the session prior to a full re-read ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)).
+The per-session set of configured-width anchors freed by mutations since the last full `read`. Allocation (`HashIdentity`) treats `used = bitset(oldHashes) ∪ bitset(blockedHashes)` so a freed anchor never re-binds for the session prior to a full re-read ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)).
 _Avoid_: blocked, reserved, tombstone
 
 **canon digest**:
@@ -231,11 +251,11 @@ The `stat(2)` version stamp a served read observes and stamps on the snapshot ro
 _Avoid_: mtime check, file fingerprint (the content checksum is the fingerprint; the stat key names the version, not the bytes)
 
 **canon** (canon_at_serve):
-The whitespace-stripped form `line.replace(CANON_RE, "")` where `CANON_RE` is the frozen 28-code-point whitespace class (see `whitespace class` and [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)), used to detect `S@3==S@3` whole-span where `hash==` still passes but `canon` differs → `E_STALE_RANGE`. Alone not enough without the `blocked hashes` whole-span signal (retired from verification with the mirror seam, #10; the set lives on as the hash-allocation guard). A canon is **file-scoped**: a 4-char anchor is unique only inside one file's allocation, so it travels with the anchor's lease and there is no process-wide hash→canon lookup ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). Canon evidence is compared as a **canon digest** — `String(xxh32(canon(line)))`, exactly the value `line_lineage.canon_hash` / `served_leases.canon_hash` persist — so no canon text is stored: `served.canons` is written by no v7 code path and survives only as a legacy v6 storage shell (issue #151). An absent digest is absent evidence, so an evidence scan stays silent rather than refusing on the shape of a line.
+The whitespace-stripped form `line.replace(CANON_RE, "")` where `CANON_RE` is the frozen 28-code-point whitespace class (see `whitespace class` and [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)), used to detect `S@3==S@3` whole-span where `hash==` still passes but `canon` differs → `E_STALE_RANGE`. Alone not enough without the `blocked hashes` whole-span signal (retired from verification with the mirror seam, #10; the set lives on as the hash-allocation guard). A canon is **file-scoped**: an anchor is unique only inside one file's allocation at the build width, so it travels with the anchor's lease and there is no process-wide hash→canon lookup ([ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). Canon evidence is compared as a **canon digest** — `String(xxh32(canon(line)))`, exactly the value `line_lineage.canon_hash` / `served_leases.canon_hash` persist — so no canon text is stored: `served.canons` is written by no v7 code path and survives only as a legacy v6 storage shell (issue #151). An absent digest is absent evidence, so an evidence scan stays silent rather than refusing on the shape of a line.
 _Avoid_: content (byte-level, not canon)
 
 **E_LARGE_FILE**:
-Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/apply_patch load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the 14,766,336-line ceiling for allocatable 4-char anchors — 62^4 minus the 10,000 reserved all-digit spellings, carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
+Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/apply_patch load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the allocatable-anchor ceiling at the build width (14,766,336 at 4 chars, 237,328 at 3 chars) — `62^HASH_LEN` minus the 10,000 reserved all-digit spellings, carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
 _Avoid_: E_TOO_BIG (unclaimed code)
 
 **E_UNKNOWN**:

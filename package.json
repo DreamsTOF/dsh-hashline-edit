@@ -1,7 +1,7 @@
 {
   "name": "dsh-hashline-edit",
   "version": "0.3.12",
-  "description": "Hash-anchored read/apply_patch tools for DeepSeek Harness (dsh). Every line gets a unique 3- or 4-char hash (A-Za-z0-9, configurable) that stays stable across edits; apply_patch is the only file-mutation entry point and commits one patch batch per transaction. Undo persists across restarts.",
+  "description": "Hash-anchored read/apply_patch/edit tools for DeepSeek Harness (dsh). Every line gets a unique 3- or 4-char hash (A-Za-z0-9, configurable) that stays stable across edits; apply_patch and the anchored range edit tool are the file-mutation entry points, each committing its whole batch as one transaction.",
   "keywords": [
     "anchors",
     "apply-patch",
@@ -9,6 +9,7 @@
     "deepseek-harness",
     "dsh",
     "dsh-plugin",
+    "edit",
     "file-editing",
     "hash",
     "hash-anchored",

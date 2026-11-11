@@ -39,7 +39,7 @@ import {
   registerShellHook,
   type ShellHookDeps,
 } from "./shell-hook.js";
-import { buildEditTool } from "../test/support/dsh-edit-tool.js";
+import { buildEditTool } from "./tools/edit.js";
 
 import { HASH_LEN } from "../src/hashline/alphabet.js";
 const roots: string[] = [];

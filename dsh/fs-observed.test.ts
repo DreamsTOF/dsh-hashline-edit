@@ -44,9 +44,9 @@ import { withTempDir, withTempFile } from "../test/support/fixtures.js";
 import type { FsObservationChannel, SandboxController, ToolDependencies } from "./contracts.js";
 import { createCtxFsBridge, createLocalFileIO } from "./fs.js";
 import { createShellHooks, defaultShellHookDeps } from "./shell-hook.js";
-import { buildEditTool } from "../test/support/dsh-edit-tool.js";
+import { buildEditTool } from "./tools/edit.js";
 import { buildReadTool } from "./tools/read.js";
-import { buildUndoTool } from "./tools/undo.js";
+
 import { createWriteHooks, defaultWriteHookDeps } from "./write-hook.js";
 
 import { HASH_LEN } from "../src/hashline/alphabet.js";
@@ -351,7 +351,7 @@ describe("host observation channel", () => {
     });
   });
 
-  it("publishes exactly once per successful read, edit, undo, view and write read-back", async () => {
+  it("publishes exactly once per successful read, view, edit and write read-back", async () => {
     await withTempFile("sample.ts", "aaa\nbbb\nccc\n", async ({ cwd, path }) => {
       const h = harness();
       const warn = (message: string): void => {
@@ -363,18 +363,6 @@ describe("host observation channel", () => {
         makeExec(cwd, "read"),
       )) as { text: string };
       expect(h.policy.observedFor(path)).toBe(1);
-
-      const anchor = anchorAt(value.text, 1);
-      await buildEditTool(h.deps).execute(
-        { file: "sample.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BBB" }] },
-        makeExec(cwd, "edit"),
-      );
-      expect(h.policy.observedFor(path)).toBe(2);
-      expect(h.policy.intentsFor(path)).toBe(1);
-
-      await buildUndoTool(h.deps).execute({ path: "sample.ts" }, makeExec(cwd, "undo_last_edit"));
-      expect(h.policy.observedFor(path)).toBe(3);
-      expect(h.policy.intentsFor(path)).toBe(2);
 
       const hooks = createShellHooks(defaultShellHookDeps(h.deps, warn));
       const view = await hooks.postExecute(
@@ -388,7 +376,15 @@ describe("host observation channel", () => {
         async (): Promise<PostToolDecision> => ({ kind: "accept" }),
       );
       expect(view.kind).toBe("accept");
-      expect(h.policy.observedFor(path)).toBe(4);
+      expect(h.policy.observedFor(path)).toBe(2);
+
+      const anchor = anchorAt(value.text, 1);
+      await buildEditTool(h.deps).execute(
+        { file: "sample.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BBB" }] },
+        makeExec(cwd, "edit"),
+      );
+      expect(h.policy.observedFor(path)).toBe(3);
+      expect(h.policy.intentsFor(path)).toBe(1);
 
       const writeHooks = createWriteHooks(defaultWriteHookDeps(warn, h.deps.io, h.observations));
       const written = await writeHooks.postExecute(
@@ -400,7 +396,7 @@ describe("host observation channel", () => {
         async (): Promise<PostToolDecision> => ({ kind: "accept" }),
       );
       expect(written.kind).toBe("accept");
-      expect(h.policy.observedFor(path)).toBe(5);
+      expect(h.policy.observedFor(path)).toBe(4);
       expect(h.warnings).toEqual([]);
     });
   });

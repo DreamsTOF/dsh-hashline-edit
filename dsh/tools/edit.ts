@@ -2,7 +2,7 @@
  * dsh `edit` — the hashline range edit, registered as a native dsh tool.
  *
  * This module is host wiring only: `createEditTool()` owns admission, anchor resolution and the
- * mutation pipeline (the pi registration in `src/edit.ts` is the other adapter over the same seam).
+ * mutation pipeline (`src/edit-tool.ts`), and this adapter maps the dsh call onto that seam.
  * The dsh-specific work is:
  *
  * - the wire payload is the upstream item (`text` / `text_ref` / `at`), admitted through
@@ -20,10 +20,11 @@ import { EDITS_MAX_ITEMS } from "../../src/constants.js";
 import { DomainError } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
-import { createEditTool } from "./edit-use-case.js";
-import { prepareEditArguments } from "./payload-contract.js";
-import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../../dsh/contracts.js";
-import { stopwatch } from "../../dsh/metrics/events.js";
+import { createEditTool } from "../../src/edit-tool.js";
+import { prepareEditArguments } from "../../src/payload-contract.js";
+import { loadP } from "../../src/prompts.js";
+import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
+import { stopwatch } from "../metrics/events.js";
 import {
   changedLinesOf,
   contentChars,
@@ -33,22 +34,18 @@ import {
   servedLinesOf,
   warningCodeOf,
   warningsOf,
-} from "../../dsh/metrics/instrument.js";
+} from "../metrics/instrument.js";
 import {
   announcePluginWrites,
   publishPluginWrites,
   resolveToolContext,
   upstreamContext,
-} from "../../dsh/tools/context.js";
-import { toDshToolError } from "../../dsh/tools/errors.js";
-import {
-  diffResultView,
-  HASHLINE_RESULT_OUTPUT,
-  toCanonicalValue,
-} from "../../dsh/tools/output.js";
+} from "./context.js";
+import { toDshToolError } from "./errors.js";
+import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `edit`. */
-export const EDIT_TOOL_NAME = "edit";
+const EDIT_TOOL_NAME = "edit";
 
 /**
  * The dsh parameter schema.
@@ -75,16 +72,6 @@ const EDIT_PARAMETERS = {
       type: "object",
       additionalProperties: true,
       properties: {
-        file: {
-          oneOf: [
-            {
-              type: "string",
-              description:
-                'File THIS item edits; omit it (or null) to edit the call\'s "file". A served file may be named so one call crosses files',
-            },
-            { type: "null" },
-          ],
-        },
         anchor_from: {
           type: "string",
           required: true,
@@ -170,12 +157,12 @@ const EDIT_PARAMETERS = {
 } as const;
 
 /**
- * Every file one edit call writes, in write order with the call's own `file` first. t14 lets an
- * item name its own `file`, so one call may cross files; every such file is a write this call
- * owns. The admitted request is the normalized form, so a reference lives under `payload`; the
- * wire shape is tolerated for callers that pass the payload through admission unchanged.
- * Duplicates collapse: an item naming the call's file, or a cut whose source is already a member,
- * must not be announced or published twice.
+ * Every file one edit call writes, in write order with the call's own `file` first. One call edits
+ * one file, so the call's `file` is always the target; a `cut` reference may name a second served
+ * file as its source, and that retirement is a write this call owns too. The admitted request is
+ * the normalized form, so a reference lives under `payload`; the wire shape is tolerated for
+ * callers that pass the payload through admission unchanged. Duplicates collapse: a cut whose
+ * source is the call's own file must not be announced or published twice.
  */
 function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
   const files: string[] = [];
@@ -187,11 +174,9 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
   if (!Array.isArray(edits)) return files;
   for (const edit of edits) {
     const item = edit as {
-      file?: unknown;
       payload?: { kind?: unknown; mode?: unknown; span?: { file?: unknown } };
       text_ref?: { file?: unknown; mode?: unknown };
     };
-    add(item.file);
     const payload = item.payload;
     if (payload?.kind === "reference" && payload.mode === "cut") add(payload.span?.file);
     const ref = item.text_ref;
@@ -205,9 +190,8 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
  * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
  * @returns a registry-ready dsh tool definition named `edit`.
  */
-/** Local description for the retired edit tool kept as an internal test seam. */
-const EDIT_TOOL_DESCRIPTION =
-  "Edit a range of lines in a text file via the anchored { file, edits } range payload.";
+/** The tool description, compiled from `prompts/edit.md` into the shipped bundle. */
+const EDIT_TOOL_DESCRIPTION = loadP("../prompts/edit.md");
 
 export function buildEditTool(deps: ToolDependencies): ToolDefinition {
   const tool = createEditTool();
