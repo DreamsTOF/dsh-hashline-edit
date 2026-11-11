@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.0] - 2026-11-11
+
+### Features
+
+* **edit:** ship the anchored range `edit` tool as production code: one target file per call, N anchored items per file, `text_ref` copy/cut with an optional foreign source file, and `in-place`/`before`/`after` placement. The retired item-level `file` is refused with `E_BAD_PAYLOAD`.
+* **dsh:** add the `edit` switch (default off) next to `read` and `applyPatch`, so one bundle exposes the three cross-validation profiles — apply_patch only, both write tools, or edit only. With both mutation switches off, neither tool registers and no native-hide layer is installed.
+* **dsh:** hide the native `edit`/`str_replace_editor`/`apply_patch` names only after a replacement tool registers, keep this plugin's own names out of the assembly and guard set, and retire the native `tool:edit` guidance only when the plugin provides no `edit` of its own.
+* **prompts:** add `edit.md` and `edit-guidelines.md` in the apply_patch brief style — width-neutral `{{HASH_LEN}}` anchors, served `HASH│content` rows, symmetric with the `apply_patch` brief and silent about the other tool.
+
+### Code Refactoring
+
+* **dsh:** retire `undo_last_edit` from the model surface: tool, prompts, config switch and client toggle are gone, while the core still writes an undo row on every commit.
+* **edit:** move the retired edit seam (`src/edit-tool.ts`, `src/payload-contract.ts`, `src/mutation-engine/engine.ts`, `src/mutation-result.ts`, `dsh/tools/edit.ts`) back into production and drop the multi-file preview fork that only the retired item-level `file` could reach.
+
+### Documentation
+
+* **docs:** add ADR-0021 (one bundle, three switches, symmetric briefs, one file per `edit`), and sync `README.md`, `GLOSSARY.md` and `dsh/README.md` with the three-state surface, the retired undo tool and the restored `edit` payload.
+
 ## [0.3.12] - 2026-11-10
 
 ### Bug Fixes
