@@ -416,24 +416,41 @@ describe("apply_patch tool definition", () => {
   });
 });
 
-describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
-  it("registers read/apply_patch/edit when both switches are on, hides native write tools and keeps write", () => {
+describe("native file-tool hiding is scoped to each replacement tool", () => {
+  it("both mutation tools: hides native edit, str_replace_editor and apply_patch, keeps write", () => {
     const harness = createHarness();
     installAgentTools(harness.root, harness.agent, undefined, { edit: true });
 
     const names = harness.visibleToolNames();
     expect(names).toContain("read");
-    expect(names).toContain("apply_patch");
-    expect(names).toContain("edit");
+    expect(names).toContain("apply_patch"); // the plugin's own scoped tool
+    expect(names).toContain("edit"); // the plugin's own scoped tool
     expect(names).toContain("write");
-    expect(names).not.toContain("str_replace_editor");
+    expect(names).not.toContain("str_replace_editor"); // native sibling hidden with `edit`
     expect(harness.restrictCalls).toEqual([
       { deny: ["str_replace_editor", "apply_patch", "edit"] },
     ]);
     expect(harness.warnings).toEqual([]);
   });
 
-  it("registers edit alone, hides the native apply_patch and keeps write", () => {
+  it("apply_patch only: hides only the native apply_patch and leaves the native edit tools visible", () => {
+    const harness = createHarness();
+    installAgentTools(harness.root, harness.agent, undefined, {});
+
+    const names = harness.visibleToolNames();
+    expect(names).toContain("read");
+    expect(names).toContain("apply_patch");
+    expect(names).toContain("edit"); // the native edit stays visible
+    expect(names).toContain("str_replace_editor"); // and so does its native sibling
+    expect(names).toContain("write");
+    // Only the native apply_patch is masked, through the same-name deny probe.
+    expect(harness.restrictCalls).toEqual([{ deny: ["apply_patch"] }]);
+    expect(harness.guards).toHaveLength(1);
+    expect(harness.guards[0]?.({ name: "edit" })).toBeUndefined();
+    expect(harness.guards[0]?.({ name: "str_replace_editor" })).toBeUndefined();
+  });
+
+  it("edit only: hides native edit and str_replace_editor but keeps the native apply_patch visible", () => {
     const harness = createHarness();
     installAgentTools(harness.root, harness.agent, undefined, {
       applyPatch: false,
@@ -443,15 +460,32 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     const names = harness.visibleToolNames();
     expect(names).toContain("read");
     expect(names).toContain("edit");
+    expect(names).toContain("apply_patch"); // native apply_patch is NOT hidden
     expect(names).toContain("write");
-    expect(names).not.toContain("apply_patch");
     expect(names).not.toContain("str_replace_editor");
-    expect(harness.restrictCalls).toEqual([
-      { deny: ["str_replace_editor", "apply_patch", "edit"] },
-    ]);
+    expect(harness.restrictCalls).toEqual([{ deny: ["str_replace_editor", "edit"] }]);
+    expect(harness.guards[0]?.({ name: "edit" })).toBeUndefined();
+    expect(harness.guards[0]?.({ name: "str_replace_editor" })).toContain("`edit`");
   });
 
-  it("keeps the native tool:edit section retired only when this plugin provides no edit", async () => {
+  it("neither mutation tool: installs no hide layer and keeps every native tool visible", () => {
+    const harness = createHarness();
+    installAgentTools(harness.root, harness.agent, undefined, {
+      applyPatch: false,
+      edit: false,
+    });
+
+    const names = harness.visibleToolNames();
+    expect(names).toContain("read");
+    expect(names).toContain("apply_patch");
+    expect(names).toContain("edit");
+    expect(names).toContain("str_replace_editor");
+    expect(names).toContain("write");
+    expect(harness.restrictCalls).toEqual([]);
+    expect(harness.guards).toEqual([]);
+  });
+
+  it("keeps the plugin's tool:edit guidance while stripping the hidden str_replace_editor member", async () => {
     const harness = createHarness();
     harness.setSection("tool:write", "BUILT-IN WRITE GUIDANCE");
     harness.setSection("tool:edit", "BUILT-IN EDIT GUIDANCE");
@@ -482,7 +516,7 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     const apply = assembly.sections.find((section) => section.name === "tool:apply_patch");
     const sdk = assembly.sections.find((section) => section.name === "tools:sdk");
     expect(write?.text).toBe(renderSectionDefault("tool:write"));
-    expect(edit?.text).toBe(renderSectionDefault("tool:edit"));
+    expect(edit?.text).toBe(renderSectionDefault("tool:edit")); // the plugin's own brief stays
     expect(apply?.text).toContain("apply_patch");
     expect(sdk?.text).toContain("  edit:");
     expect(sdk?.text).not.toContain("  str_replace_editor:");
@@ -504,11 +538,9 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     expect(names).toContain("edit");
     expect(names).toContain("write");
     expect(names).toContain("read");
-    expect(names).not.toContain("apply_patch"); // the native apply_patch is denied too
+    expect(names).toContain("apply_patch"); // native apply_patch stays visible: only `edit` registered
     expect(names).not.toContain("str_replace_editor");
-    expect(harness.restrictCalls).toEqual([
-      { deny: ["str_replace_editor", "apply_patch", "edit"] },
-    ]);
+    expect(harness.restrictCalls).toEqual([{ deny: ["str_replace_editor", "edit"] }]);
     expect(harness.guards).toHaveLength(1);
     expect(
       harness.warnings.some((line) => line.includes("mutation tool registration failed")),
@@ -520,42 +552,30 @@ describe("native file-tool hiding on the 0.2.2-rc.1 surface", () => {
     );
   });
 
-  it("applyPatch=false keeps every native mutation tool and installs no hide layer", () => {
+  it("drops the restriction, the guard and the assembly listener on dispose", async () => {
     const harness = createHarness();
-    installAgentTools(harness.root, harness.agent, undefined, { applyPatch: false });
+    installAgentTools(harness.root, harness.agent);
+    expect(harness.restrictCalls).toHaveLength(1);
+    expect(harness.visibleToolNames()).toContain("read"); // scoped read mounted
 
-    const names = harness.visibleToolNames();
-    expect(names).toContain("edit");
-    expect(names).toContain("write");
-    expect(names).toContain("str_replace_editor");
-    expect(names).toContain("apply_patch"); // native apply_patch stays visible
-    expect(names).toContain("read"); // hashline read still shadows when read is on
-    expect(names).toContain("edit"); // the native edit stays visible when no mutation tool is on
+    harness.dispose();
     expect(harness.restrictCalls).toEqual([]);
     expect(harness.guards).toEqual([]);
+    expect(harness.visibleToolNames()).not.toContain("read"); // scoped tools unwound
+    const assembly = await harness.assemble();
+    expect(assembly.sections).toEqual([]);
   });
 
-  it("read=false installs no hashline read while apply_patch still hides natives", () => {
+  it("read=false installs no hashline read while apply_patch hides only the native apply_patch", () => {
     const harness = createHarness();
     installAgentTools(harness.root, harness.agent, undefined, { read: false });
 
     const names = harness.visibleToolNames();
     expect(names).not.toContain("read"); // hashline read not registered
     expect(names).toContain("apply_patch");
-    expect(names).not.toContain("edit");
-  });
-
-  it("drops the restriction, the guard and the assembly listener on dispose", async () => {
-    const harness = createHarness();
-    installAgentTools(harness.root, harness.agent);
-    expect(harness.visibleToolNames()).not.toContain("edit");
-
-    harness.dispose();
-    expect(harness.visibleToolNames()).toContain("edit");
-    expect(harness.restrictCalls).toEqual([]);
-    expect(harness.guards).toEqual([]);
-    const assembly = await harness.assemble();
-    expect(assembly.sections).toEqual([]);
+    expect(names).toContain("edit"); // native edit stays visible with apply_patch only
+    expect(names).toContain("str_replace_editor");
+    expect(harness.restrictCalls).toEqual([{ deny: ["apply_patch"] }]);
   });
 
   it("keeps the write hook installed when read is off but apply_patch is on", () => {
@@ -688,7 +708,7 @@ describe("hide helpers", () => {
     const dispose = registerNativeToolHiding(
       { logger: { warn: (message: string) => warnings.push(message) } },
       ctx,
-      { toolNames: ["apply_patch"] },
+      { toolNames: ["edit"] },
     );
     expect(warnings.some((line) => line.includes("could not restrict native tools"))).toBe(true);
     expect(guards).toHaveLength(1);
@@ -707,12 +727,12 @@ describe("hide helpers", () => {
       },
     };
     registerNativeToolHiding({ logger: { warn: () => {} } }, ctx, {
-      toolNames: ["apply_patch"],
+      toolNames: ["edit"],
       guidanceToClear: ["tool:edit"],
     });
     expect(assemble).toBeTypeOf("function");
     const result = (await assemble!({}, {}, async () => ({
-      tools: [{ name: "edit" }, { name: "read" }],
+      tools: [{ name: "str_replace_editor" }, { name: "read" }],
       sections: [{ name: "tool:edit", text: "native brief" }],
     }))) as {
       tools: Array<{ name: string }>;

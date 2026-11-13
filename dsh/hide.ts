@@ -1,7 +1,13 @@
 /**
- * Hide the native write tools (`edit`, `str_replace_editor`, `apply_patch`) so
- * precise and batch text changes go through this plugin's own `apply_patch` and
+ * Hide the native editor tools that this plugin's own replacement covers, so
+ * precise and batch text changes go through this plugin's `apply_patch` and
  * `edit` tools; the host's built-in `write` stays visible for whole-file rewrites.
+ *
+ * The hidden set is derived from the tool names this plugin actually registered,
+ * never from a fixed list: registering `edit` hides the native `edit` (masked by
+ * the same-name deny probe) and `str_replace_editor`; registering `apply_patch`
+ * hides only the native `apply_patch` (again by the same-name probe). A native
+ * tool with no registered replacement stays visible.
  *
  * DSH 0.2.2-rc.1 owns tool declarations in the tool registry, not in the
  * `system-prompt/assemble` waterfall: the waterfall receives sections, contexts
@@ -33,8 +39,12 @@
  *
  * @module dsh-hashline-edit/hide
  */
-/** Native write tools this plugin replaces, unless it registers the same name. */
-const NATIVE_WRITE_TOOLS: readonly string[] = ["edit", "str_replace_editor", "apply_patch"];
+/**
+ * Native editor tools the plugin's own `edit` replaces. `edit` itself is masked by
+ * the same-name deny probe, so only its sibling joins the derived hidden set; a
+ * plugin that does not register `edit` never hides either of these.
+ */
+const EDIT_FAMILY_NATIVE: readonly string[] = ["edit", "str_replace_editor"];
 
 /** A boolean config value, or a live getter (used when a host exposes volatile config). */
 type BooleanSource = boolean | (() => boolean);
@@ -88,18 +98,29 @@ function sanitizeHiddenToolNames(config: NativeHideConfig): string[] {
 }
 
 /**
- * The hidden tool names for one config snapshot: the native editor set when
- * hiding is on, always plus the configured extras (deduplicated, first
- * occurrence wins). The name this plugin actually registered is removed.
+ * The hidden tool names for one config snapshot: the native editor names that the
+ * plugin's registered `edit` replaces (only when `edit` is actually registered),
+ * always plus the configured extras (deduplicated, first occurrence wins). Names
+ * this plugin itself registered are removed — the same-name deny probe masks those.
  */
 function hiddenNames(config: NativeHideConfig): string[] {
-  const names = readBooleanSource(config.hideNativeWriteTools, true) ? [...NATIVE_WRITE_TOOLS] : [];
-  const seen = new Set(names);
-  for (const name of sanitizeHiddenToolNames(config)) {
-    if (!seen.has(name)) {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  // WHY: a native editor name is only hidden when `edit` is registered to replace
+  // it. `edit` itself is masked by the same-name deny probe, so only its sibling
+  // `str_replace_editor` joins the set; `apply_patch` never hides the edit family,
+  // and registering `edit` never hides the native `apply_patch`.
+  if (readBooleanSource(config.hideNativeWriteTools, true) && config.toolNames.includes("edit")) {
+    for (const name of EDIT_FAMILY_NATIVE) {
+      if (seen.has(name)) continue;
       seen.add(name);
       names.push(name);
     }
+  }
+  for (const name of sanitizeHiddenToolNames(config)) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
   }
   return names.filter((name) => !config.toolNames.includes(name));
 }
@@ -344,7 +365,7 @@ export function registerNativeToolHiding(
   );
   const disposers: Array<() => void> = [];
 
-  if (restrictable.size > 0 || configured.length > 0) {
+  if (restrictable.size > 0 || config.toolNames.length > 0) {
     // WHY: include this plugin's own tool names in the deny probe: a native
     // WHY: tool of the same name (a preset `apply_patch`, the native `edit`) is
     // WHY: masked by that restriction while the plugin's own scoped registration

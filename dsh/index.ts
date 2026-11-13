@@ -195,13 +195,17 @@ export function installAgentTools(
       if (registered.length > 0) {
         // WHY: the hide layer is installed only after a replacement registered — hiding the
         // WHY: native editors without one would leave the profile with no precise-edit entry
-        // WHY: point. It denies the native `edit`/`str_replace_editor`/`apply_patch` names for
-        // WHY: this agent, and retires the native `tool:edit` guidance only when this plugin's
-        // WHY: own `edit` is absent; the host's built-in `write` stays visible.
+        // WHY: point. It denies only the native names this plugin replaces: registering
+        // WHY: `edit` hides the native `edit`/`str_replace_editor`, and the same-name probe
+        // WHY: hides the native `apply_patch` only when the plugin registers its own; the
+        // WHY: host's built-in `write` stays visible.
         disposers.push(
           registerNativeToolHiding(rootCtx, agent.ctx, {
             toolNames: registered,
-            guidanceToClear: registered.includes("edit") ? [] : ["tool:edit"],
+            // WHY: never empty `tool:edit`: the native `edit` is hidden only while this
+            // WHY: plugin registers its own `edit` brief, and stays visible (with its
+            // WHY: brief) otherwise, so the section is never a stale native leftover.
+            guidanceToClear: [],
             scope: agent,
           }),
         );
