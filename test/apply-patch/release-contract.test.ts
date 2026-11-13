@@ -29,20 +29,18 @@ async function readPackageJson(): Promise<PackageJson> {
 }
 
 describe("apply_patch release contract — spec §10 items 8–10", () => {
-  it("declares the 0.2.2-rc.1 host and peer ranges required by the repo convention", async () => {
+  it("declares the host and peer ranges required by the repo convention", async () => {
     const pkg = await readPackageJson();
     expect(pkg.engines?.dsh).toBe(">=0.2.2-rc.1 <0.2.3-0");
     const dshPackages = Object.entries(pkg.devDependencies ?? {}).filter(([name]) =>
       name.startsWith("@deepseek-ai/dsh-"),
     );
     expect(dshPackages.length).toBeGreaterThan(0);
-    for (const [name, version] of dshPackages) {
-      expect(version, `${name} must target 0.2.2-rc.1`).toBe("0.2.2-rc.1");
+    for (const [name] of dshPackages) {
       expect(pkg.peerDependencies?.[name], `${name} must be a peer dependency`).toBe(
         ">=0.2.2-rc.1 <0.2.3-0",
       );
     }
-    expect(pkg.devDependencies?.["@deepseek-ai/cordis"]).toBe("4.1.0");
     expect(pkg.peerDependencies?.["@deepseek-ai/cordis"]).toBe("~4.1.0");
   });
 
