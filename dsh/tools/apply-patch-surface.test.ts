@@ -450,7 +450,7 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(harness.guards[0]?.({ name: "str_replace_editor" })).toBeUndefined();
   });
 
-  it("edit only: hides native edit and str_replace_editor but keeps the native apply_patch visible", () => {
+  it("edit only: hides native edit, str_replace_editor and apply_patch, keeps write", () => {
     const harness = createHarness();
     installAgentTools(harness.root, harness.agent, undefined, {
       applyPatch: false,
@@ -460,10 +460,12 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     const names = harness.visibleToolNames();
     expect(names).toContain("read");
     expect(names).toContain("edit");
-    expect(names).toContain("apply_patch"); // native apply_patch is NOT hidden
+    expect(names).not.toContain("apply_patch"); // native apply_patch is denied in an edit-only profile
     expect(names).toContain("write");
     expect(names).not.toContain("str_replace_editor");
-    expect(harness.restrictCalls).toEqual([{ deny: ["str_replace_editor", "edit"] }]);
+    expect(harness.restrictCalls).toEqual([
+      { deny: ["str_replace_editor", "apply_patch", "edit"] },
+    ]);
     expect(harness.guards[0]?.({ name: "edit" })).toBeUndefined();
     expect(harness.guards[0]?.({ name: "str_replace_editor" })).toContain("`edit`");
   });
@@ -538,9 +540,11 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(names).toContain("edit");
     expect(names).toContain("write");
     expect(names).toContain("read");
-    expect(names).toContain("apply_patch"); // native apply_patch stays visible: only `edit` registered
+    expect(names).not.toContain("apply_patch"); // native apply_patch is denied when this plugin's apply_patch failed to register
     expect(names).not.toContain("str_replace_editor");
-    expect(harness.restrictCalls).toEqual([{ deny: ["str_replace_editor", "edit"] }]);
+    expect(harness.restrictCalls).toEqual([
+      { deny: ["str_replace_editor", "apply_patch", "edit"] },
+    ]);
     expect(harness.guards).toHaveLength(1);
     expect(
       harness.warnings.some((line) => line.includes("mutation tool registration failed")),

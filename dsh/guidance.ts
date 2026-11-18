@@ -7,17 +7,17 @@
  * pi-side guidance (`prompts/*.md`) loaded through `src/prompts.ts`, so the dsh
  * and pi hosts cannot drift about the tool contract.
  *
- * Injection is STATIC: each section registers its bundled default text once, the
+ * Injection is STATIC: each section registers its prompt text once, the
  * same way the agent-teams plugin registers its constant `systemPrompt` section.
  * There are no runtime user-override files and no per-step re-resolution — the
- * guidance a session sees is exactly what the installed bundle ships, so the
+ * guidance a session sees is exactly what the installed package ships, so the
  * single control point is `prompts/*.md` + a rebuild/upgrade.
  *
  * @module dsh-hashline-edit/guidance
  */
 import type { Context } from "@deepseek-ai/cordis";
 
-import { loadGuide, loadP } from "../src/prompts.js";
+import { loadGuide } from "../src/prompts.js";
 
 /** One overridable tool section. */
 export interface GuidanceSection {
@@ -32,12 +32,13 @@ export interface GuidanceSection {
 }
 
 /**
- * Render one tool's guidance as its intro line, a blank line, then bullets —
- * the same shape the pi host renders, so the dsh host reads identically.
+ * Render one tool's guidance as its `-` bullets. A non-empty `intro`, when a
+ * caller supplies one, leads the bullets after a blank line; an empty intro
+ * renders the bullets alone, with no leading blank line.
  */
 function guidanceText(intro: string, lines: readonly string[]): string {
   const bullets = lines.map((line) => `- ${line}`).join("\n");
-  return `${intro}\n\n${bullets}`;
+  return intro.trim() === "" ? bullets : `${intro}\n\n${bullets}`;
 }
 
 /** The four sections, in default-order sequence. */
@@ -46,32 +47,25 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
     name: "tool:read",
     defaultOrder: 1100,
     orderName: "TOOL_READ",
-    renderDefault: () =>
-      guidanceText(loadP("../prompts/read.md"), loadGuide("../prompts/read-guidelines.md")),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/read-guidelines.md")),
   },
   {
     name: "tool:write",
     defaultOrder: 1300,
     orderName: "TOOL_WRITE",
-    renderDefault: () =>
-      guidanceText(loadP("../prompts/write.md"), loadGuide("../prompts/write-guidelines.md")),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/write-guidelines.md")),
   },
   {
     name: "tool:apply_patch",
     defaultOrder: 1350,
     orderName: "TOOL_APPLY_PATCH",
-    renderDefault: () =>
-      guidanceText(
-        loadP("../prompts/apply-patch.md"),
-        loadGuide("../prompts/apply-patch-guidelines.md"),
-      ),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/apply-patch-guidelines.md")),
   },
   {
     name: "tool:edit",
     defaultOrder: 1360,
     orderName: "TOOL_EDIT",
-    renderDefault: () =>
-      guidanceText(loadP("../prompts/edit.md"), loadGuide("../prompts/edit-guidelines.md")),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/edit-guidelines.md")),
   },
 ];
 

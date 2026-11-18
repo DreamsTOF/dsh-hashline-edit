@@ -25,7 +25,7 @@ services, it belongs here.
 | `sandbox.ts` | `FsSandboxController`: the `sandbox_permissions`/`justification` escalation fields, per-call policy resolution, approval choreography and denial-marker mapping. |
 | `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the enabled tools (`read`, and whichever of `apply_patch`/`edit` are on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
 | `tools/` | `read` / `apply_patch` / `edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses and the per-agent read-expansion provider; `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `edit.ts` admits the upstream `{ file, edits[] }` payload and projects its diffs. |
-| `guidance.ts` | The four static prompt sections (`tool:read`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1300 / 1350 / 1360. Text is bundled from `prompts/*.md`; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
+| `guidance.ts` | The four static prompt sections (`tool:read`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1300 / 1350 / 1360. Text is read from `prompts/*.md` at load time; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
 | `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row auto-read over the strict-UTF-8 read seam, and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
 | `shell-view.ts` | The pwsh/bash shell-view planner: parse a whitelisted read-only file command, align its stdout to disk lines, then serve the aligned lines through the read tool's seam. |
 | `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a built-in `grep` result with the served match rows; every failure or ambiguity passes the raw output through. |
@@ -45,9 +45,11 @@ services, it belongs here.
 - `apply(rootCtx, config?)` — subscribes to `agent/created`; each agent is
   installed at most once and every registration lives in that agent's own
   effect. The built-in `read` is shadowed when `read` is on; `apply_patch` and
-  `edit` register independently from their switches. Once at least one mutation
-  tool registers, the native editor names are hidden for that agent (see
-  [Native tool hiding](#native-tool-hiding)). The host's built-in `write` stays
+  `edit` register independently from their switches. Each native editor is
+  hidden only when its replacement registers — `edit` hides the native
+  `edit`/`str_replace_editor` (and, in an edit-only profile, the native
+  `apply_patch`), `apply_patch` hides only the native `apply_patch`
+  (see [Native tool hiding](#native-tool-hiding)). The host's built-in `write` stays
   visible and is integrated by `write-hook.ts`. Every registration unwinds on disposal.
 
 The lane module contract is fixed by `contracts.ts`:
@@ -75,14 +77,16 @@ both mutation tools, or edit only.
 ## Native tool hiding
 
 The hide layer is installed only after at least one mutation tool registers. It
-denies the native `edit`, `str_replace_editor` and `apply_patch` names for that
-agent; the host's built-in `write` is never hidden.
+hides the native `edit`/`str_replace_editor` only when this plugin's own `edit`
+registers, the native `apply_patch` only when its own `apply_patch` registers,
+and — in an edit-only profile — the native `apply_patch` as well; the host's
+built-in `write` is never hidden.
 
 The plugin's own registered names are removed from the hide set. A scoped
 registration shadows a native tool of the same name and is exempt from the
 restriction; the assembly transform and the execution guard use only the names
-this plugin does not provide. When the plugin's own `edit` is registered, its
-`tool:edit` guidance stays; when it is not, that guidance section is cleared.
+this plugin does not provide. A native `edit` is hidden only alongside the
+plugin's own `edit` brief, so no `tool:edit` guidance section is ever cleared.
 Registration collision skips the hide layer rather than leaving the agent with
 no precise-edit entry point.
 
@@ -170,18 +174,18 @@ default order:
 | `tool:apply_patch` | 1350 | `applyPatch` is on |
 | `tool:edit` | 1360 | `edit` is on |
 
-The text is bundled from `prompts/*.md` through `src/prompts.ts`. Injection is
-static: the guidance a session sees is exactly what the installed bundle ships,
-so the single control point is `prompts/*.md` plus a rebuild or upgrade. A
+The text is read from `prompts/*.md` through `src/prompts.ts` when each section
+registers. Injection is static: a section's text is resolved once at registration,
+so the single control point is editing `prompts/*.md` and reloading the plugin —
+there is no separate override file. A
 registry that exposes `getSectionOrder` keeps each section in the harness slot it
 shadows (`TOOL_READ`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`); otherwise
 the compiled default order applies.
 
 The `tool:apply_patch` and `tool:edit` briefs are symmetric: both address their
-own tool only, neither names or prefers the other, and both use the bundled
-anchor width (`{{HASH_LEN}}` in the prompt source). The `tool:write` brief goes dark when the host's `write` is not
-visible. The hide layer clears `tool:edit` guidance only while the plugin's own
-`edit` is not registered.
+own tool only, neither names or prefers the other, and both use the
+anchor width (`{{HASH_LEN}}` resolved from the build's `HASH_LEN`). The `tool:write` brief goes dark when the host's `write` is not
+visible.
 
 ## Write hook
 

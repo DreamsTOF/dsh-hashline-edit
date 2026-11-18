@@ -2,9 +2,10 @@
 # Installed via `dsh plugin --profile <name> add dsh-hashline-edit` (or a
 # profile's bundle list). The row carries three feature switches, edited on the
 # Plugins page: `read` shadows the built-in read, `applyPatch` exposes the
-# `apply_patch` tool, `edit` exposes the anchored range `edit` tool. Either
-# mutation tool hides the native write/editor surface (`edit`, `apply_patch`,
-# `str_replace_editor`) for the agent and leaves the built-in `write` visible;
+# `apply_patch` tool, `edit` exposes the anchored range `edit` tool. `edit` hides
+# the native `edit`/`str_replace_editor` (and, in an edit-only profile, the native
+# `apply_patch`); `apply_patch` hides only the native `apply_patch`; the built-in
+# `write` stays visible;
 # both may be on at once. Each toggles live: the host reloads this row and the
 # plugin re-mounts every live agent. Defaults: read on, apply_patch on, edit off.
 - insert:

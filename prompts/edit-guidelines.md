@@ -1,9 +1,8 @@
-- edit: one call = one file and one transaction; N changes in that file are N items in the same call, and a different file is a different call.
-- edit: every item carries exactly one payload — `text` (literal content; `""` deletes the range) or `text_ref` (`mode: "copy"` or `"cut"`); never both, never neither.
-- edit: anchors are the bare `{{HASH_LEN}}` characters before `│` in served output — never the whole row, never a line number.
-- edit: both anchors are inclusive; `at` is `in-place` by default, while `before`/`after` insert at the boundary and require a single-line resolved target.
-- edit: `text_ref` copies a served span's bytes; `"cut"` also retires the source lines, and `text_ref.file` may name another served file as that source.
-- edit: anchors already in hand need no re-read — a rejection serves the current rows back, so repair from the `HASH│content` rows instead of guessing.
-- edit: change only what the task changes — one item per intended range, and unchanged rows stay out of the payload.
-- edit: a stale or unknown anchor, an overlapping range, or a payload reproducing served rows in `general` mode rejects the whole call and writes nothing; `mode: "literal"` declares reproduced rows as intended content.
-- edit: `write` is the whole-file path — a new file or an every-line rewrite stays with `write`, never an edit item.
+- edit: one call targets one `file` in one transaction — batch all N changes to that file as N items in the same call, and use parallel `edit` calls for different target files.
+- edit: every item carries exactly one payload — `text` (literal content; `""` deletes the range when `at` is `"in-place"`, and is a no-op for `"before"`/`"after"`) or `text_ref` (with required non-null `mode`: `"copy"` re-inserts the served span's bytes, `"cut"` also deletes the source lines); never both, never neither.
+- edit: when `text_ref` uses `mode: "cut"` (same file or another served file via `text_ref.file`), the source lines are deleted automatically in the same correlated transaction — never send a second `edit` to delete the source span.
+- edit: anchors are strictly the bare `{{HASH_LEN}}` characters before `│` in served `HASH│content` rows — never a line number, full row, or null. Both `anchor_from` and `anchor_to` are required and inclusive; for a single-line target (mandatory when `at` is `"before"` or `"after"`), pass the identical hash for both (`anchor_from === anchor_to`).
+- edit: change only what the task changes — one item per intended range, keeping unchanged boundary rows and `HASH│` prefixes out of `text`.
+- edit: a stale or unknown anchor, or an overlapping range, rejects the whole call and writes nothing. A `text` payload echoing served rows in default top-level `mode: "general"` is refused (`E_SUSPICIOUS_TEXT`); prefer `text_ref` to duplicate or move served spans, or set top-level `mode: "literal"` when `text` must intentionally reproduce served lines.
+- edit: anchors already in context (from `read`, an auto-read, or an intercepted shell view that output `HASH│content` rows) need no re-read; an anchor rejection serves the current `HASH│content` rows back, so repair directly from those rows instead of re-reading or guessing.
+- edit: `write` is the whole-file path — use `write` to create a new file or replace every line, never `edit`.

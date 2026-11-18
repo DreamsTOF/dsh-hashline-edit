@@ -349,7 +349,7 @@ describe("anchor width single owner", () => {
   });
 
   it("only names supported anchor widths in shipped prose", () => {
-    // WHY: `prompts/read.md` and `package.json` state the width statically
+    // WHY: `prompts/*.md` and `package.json` state the width statically
     // WHY: (they cannot import `HASH_LEN`), so consistency — not absence — is
     // WHY: the pin: at width 3 every `N-char` must read `3`, and after T2's
     // WHY: flip every leftover `3` fails loudly instead of shipping a

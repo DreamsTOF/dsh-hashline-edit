@@ -19,16 +19,14 @@ A tool may present **three surfaces** to a model, and they have different lifesp
 | **guidelines** | a conditional reminder block | cheap — no cap |
 | **snippet** | compact listings | must stand alone if it can be shown alone |
 
-**Find the source of truth for each.** In this repo there are two architectures and they are not interchangeable:
-
-- **Constant-is-source.** `edit`'s three surfaces live in `src/payload-contract.ts`; `loadP`/`loadGuide` intercept the prompt
-  paths and return the constants; the `prompts/*.md` files are **generated mirrors** with a parity test. Edit the constant, then
-  regenerate — editing the mirror alone leaves the served text unchanged and reddens the parity test.
-- **File-is-source.** `read` and `undo_last_edit` load their mirror files directly with no interception set.
-  **Editing the mirror IS editing the served text** — no generator step, no parity test, and no `src/` change permitted.
+**Find the source of truth for each.** In this repo there is one architecture: **file-is-source**. `src/prompts.ts`
+reads `prompts/*.md` from disk at load time (`loadP`/`loadGuide`) and substitutes the build's `{{HASH_LEN}}`; nothing is
+compiled into a constant table and there is no generated mirror. **Editing a `prompts/*.md` file IS editing the served
+text** — reload the plugin and it reads the new body. The three tool descriptions resolve their own markdown
+(`read` → `prompts/read-description.md`, `apply_patch` → `prompts/apply-patch.md`, `edit` → `prompts/edit.md`; the host's `write` has no plugin description). A guidance section renders its `<tool>-guidelines.md` **bullets only** — no intro paragraph is repeated there, because the `<tool>.md` prose is already the tool description.
 
 ```bash
-grep -n 'loadP\|loadGuide\|_PROMPT_FILES\|_GUIDE_FILES' src/prompts.ts
+grep -n 'loadP\|loadGuide' src/prompts.ts
 ```
 
 **Read the domain model before you name anything.** `CONTEXT.md` binds one term to one concept, and the prompt is where a

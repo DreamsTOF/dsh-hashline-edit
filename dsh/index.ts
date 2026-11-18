@@ -4,10 +4,11 @@
  * On every `agent/created`, install the hashline tools on the AGENT's
  * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
- * when the agent is disposed. The native `edit`, `str_replace_editor` and
- * native `apply_patch` names are hidden on the same scope once the plugin's own
- * replacement registers, so this plugin's `apply_patch` and `edit` tools own
- * precise and batch text changes. The host's built-in `write` stays visible and
+ * when the agent is disposed. The native `edit`/`str_replace_editor` are hidden
+ * only while this plugin's own `edit` registers, and the native `apply_patch`
+ * only while this plugin's own `apply_patch` registers — in an edit-only profile
+ * the native `apply_patch` is hidden too — so the plugin's own tools own precise
+ * and batch text changes; the host's built-in `write` stays visible and
  * is integrated by the write hook.
  *
  * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
@@ -63,9 +64,12 @@ export interface PluginConfig {
    */
   read?: boolean;
   /**
-   * Expose the hashline `apply_patch` tool. Defaults to true. With either
-   * mutation tool on, the native `edit`/`apply_patch`/`str_replace_editor`
-   * names are hidden for the agent; the host's `write` is never hidden.
+   * Expose the hashline `apply_patch` tool. Defaults to true. Registering it
+   * hides only the native `apply_patch` (by the same-name probe); the native
+   * `edit`/`str_replace_editor` stay visible unless this plugin's `edit` is on.
+   * With it off while `edit` is on, the hide layer also denies the native
+   * `apply_patch`, so the edit-only profile has no apply_patch surface. The
+   * host's `write` is never hidden.
    */
   applyPatch?: boolean;
   /**

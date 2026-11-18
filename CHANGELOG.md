@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.4.2] - 2026-11-18
+
+### Bug Fixes
+
+* **prompts:** read the tool prose from the shipped `prompts/*.md` files at load time instead of a build-time `src/prompts-bundled.ts` table; `prompts/` is back in the package `files`, and the `read` tool description now loads `prompts/read-description.md` so all three tool descriptions resolve their own markdown.
+* **prompts:** drop the guidance-section intro paragraph (it duplicated the tool description for `edit`/`apply_patch`) so every `tool:*` section renders its `-` guidelines only; `guidanceText` now handles an empty intro. `prompts/read.md` and `prompts/write.md` were pure intros — their non-duplicate sentences move into `read-description.md` / `write-guidelines.md` and the two files are removed. The `read`/`write` briefs now reference `edit` only (the `apply_patch` tool is being trialed as hidden), so the surviving mutation surface reads coherently.
+* **dsh:** correct the native-editor hiding docs — the native `edit`/`str_replace_editor` are hidden only while this plugin's own `edit` registers, and `apply_patch` never hides them.
+* **dsh:** when this plugin's `apply_patch` is off while `edit` is on, the hide layer now also denies the native `apply_patch`, so an edit-only profile does not re-expose the host's `apply_patch`.
+
+### Documentation
+
+* **docs:** add ADR-0022 (prompt prose reads the shipped markdown at runtime) and ADR-0023 (native editor hiding is per replacement tool); sync `README.md`, `dsh/README.md`, `cordis.patch.yml` and ADR-0021.
+
 ## [0.4.0] - 2026-11-11
 
 ### Features

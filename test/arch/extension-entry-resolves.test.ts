@@ -93,10 +93,12 @@ describe("dsh entry is installable from the local package", () => {
   });
 
   it("entry, types and patch are inside the npm files whitelist", () => {
-    // WHY no "prompts": the prose is compiled into `lib/index.js`, so shipping the markdown
-    // sources too would put a second, ignorable copy of the prompt text in the tarball.
+    // WHY "prompts": the runtime loaders read the shipped markdown through `src/prompts.ts`, so
+    // WHY the markdown IS the served prompt text; omitting it from `files` lets an installed copy
+    // WHY ship with no prompts at all.
     const paths = [...entries, bundlePatch ?? ""];
     if (typesEntry !== undefined) paths.push(typesEntry);
+    paths.push("prompts/read-description.md", "prompts/write-guidelines.md");
     for (const path of paths) {
       expect(
         isCoveredByFiles(path, pkg.files ?? []),

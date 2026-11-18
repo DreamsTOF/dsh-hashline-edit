@@ -35,17 +35,18 @@ function ctxWithSystemPrompt(registry: object): Context {
 }
 
 describe("compiled defaults", () => {
-  it("renders an intro plus bullets for every section", () => {
+  it("renders bullets only, with no intro paragraph, for every section", () => {
     for (const section of GUIDANCE_SECTIONS) {
       const text = section.renderDefault();
       expect(text.length).toBeGreaterThan(0);
-      expect(text).toContain("\n\n- ");
+      expect(text.startsWith("- ")).toBe(true);
+      expect(text).not.toContain("\n\n");
     }
   });
 
-  it("steers the model toward served-anchor identity hunks in intro and bullets", () => {
+  it("steers the model toward served-anchor identity hunks in the guidelines", () => {
     const text = renderSectionDefault("tool:apply_patch");
-    expect(text).toContain("every hunk MUST be an identity hunk");
+    expect(text).toContain("- apply_patch: an identity hunk is");
     expect(text).toContain("- apply_patch: served beats text");
   });
 

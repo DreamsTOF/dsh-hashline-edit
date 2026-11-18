@@ -35,7 +35,7 @@ import { announcePluginWrites, publishPluginWrites, resolveToolContext } from ".
 import { toDshToolError } from "./errors.js";
 import { HASHLINE_RESULT_OUTPUT, toCanonicalValue, type ToolResultOutput } from "./output.js";
 
-/** The model-facing description; the compiled prompt source is 'prompts/apply-patch.md'. */
+/** The model-facing description; the prompt source is `prompts/apply-patch.md`, read at load time. */
 const APPLY_PATCH_DESCRIPTION = loadP("../prompts/apply-patch.md");
 
 /** The dsh parameter schema: one raw patch string, plus the sandbox host's escalation fields. */

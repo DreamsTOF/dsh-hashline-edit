@@ -4,10 +4,10 @@
  * `edit` tools; the host's built-in `write` stays visible for whole-file rewrites.
  *
  * The hidden set is derived from the tool names this plugin actually registered,
- * never from a fixed list: registering `edit` hides the native `edit` (masked by
- * the same-name deny probe) and `str_replace_editor`; registering `apply_patch`
- * hides only the native `apply_patch` (again by the same-name probe). A native
- * tool with no registered replacement stays visible.
+ * the same-name deny probe) and `str_replace_editor`, and in an edit-only profile
+ * (no plugin `apply_patch`) also the native `apply_patch`; registering
+ * `apply_patch` hides only the native `apply_patch` (again by the same-name
+ * probe). A native tool with no registered replacement stays visible.
  *
  * DSH 0.2.2-rc.1 owns tool declarations in the tool registry, not in the
  * `system-prompt/assemble` waterfall: the waterfall receives sections, contexts
@@ -98,24 +98,35 @@ function sanitizeHiddenToolNames(config: NativeHideConfig): string[] {
 }
 
 /**
- * The hidden tool names for one config snapshot: the native editor names that the
- * plugin's registered `edit` replaces (only when `edit` is actually registered),
- * always plus the configured extras (deduplicated, first occurrence wins). Names
- * this plugin itself registered are removed — the same-name deny probe masks those.
+ * The hidden tool names for one config snapshot: the native editor names the
+ * plugin's registered `edit` replaces (only when `edit` registers), always plus
+ * the configured extras (deduplicated, first occurrence wins). An edit-only
+ * profile (`edit` without `apply_patch`) also hides the native `apply_patch`, so
+ * turning this plugin's `apply_patch` off never re-exposes the host's. Names this
+ * plugin registered are removed — the same-name deny probe masks those.
  */
 function hiddenNames(config: NativeHideConfig): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
-  // WHY: a native editor name is only hidden when `edit` is registered to replace
-  // it. `edit` itself is masked by the same-name deny probe, so only its sibling
-  // `str_replace_editor` joins the set; `apply_patch` never hides the edit family,
-  // and registering `edit` never hides the native `apply_patch`.
+  // WHY: `edit` registration hides the edit family (`edit` masks itself via the
+  // WHY: same-name deny probe; `str_replace_editor` joins it). With no
+  // WHY: `apply_patch` registered to shadow the native one, deny the native
+  // WHY: `apply_patch` too, so an edit-only profile has no apply_patch surface.
   if (readBooleanSource(config.hideNativeWriteTools, true) && config.toolNames.includes("edit")) {
     for (const name of EDIT_FAMILY_NATIVE) {
       if (seen.has(name)) continue;
       seen.add(name);
       names.push(name);
     }
+  }
+  if (
+    readBooleanSource(config.hideNativeWriteTools, true) &&
+    config.toolNames.includes("edit") &&
+    !config.toolNames.includes("apply_patch") &&
+    !seen.has("apply_patch")
+  ) {
+    seen.add("apply_patch");
+    names.push("apply_patch");
   }
   for (const name of sanitizeHiddenToolNames(config)) {
     if (seen.has(name)) continue;

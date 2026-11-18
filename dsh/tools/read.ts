@@ -71,6 +71,7 @@ import { contentChecksum } from "../../src/hashline/hasher.js";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { toCwd } from "../../src/paths.js";
+import { loadP } from "../../src/prompts.js";
 import type { CoreReadIo } from "../../src/io-port.js";
 import {
   recordReadExpansion,
@@ -107,8 +108,7 @@ import { resolveToolContext, upstreamContext } from "./context.js";
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `read`. */
 const READ_TOOL_NAME = "read";
 
-const READ_DESCRIPTION =
-  'Read a UTF-8 text file as hash-anchored `HASH│content` rows; each anchor is the `apply_patch` identity for that line. Served mode is the default; `mode: "verbatim"` returns plain text with no anchors. Supports offset/limit pages and `windows` (offset/limit or around_anchor).';
+const READ_DESCRIPTION = loadP("../prompts/read-description.md");
 /** The render modes admission accepts; `served` is the default. */
 const RENDER_MODES = ["served", "verbatim"] as const;
 

@@ -22,6 +22,7 @@ interface PackageJson {
   readonly engines?: Record<string, string>;
   readonly devDependencies?: Record<string, string>;
   readonly peerDependencies?: Record<string, string>;
+  readonly files?: string[];
 }
 
 async function readPackageJson(): Promise<PackageJson> {
@@ -51,13 +52,25 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
     expect(released[0]).toBe(pkg.version);
   });
 
-  it("ships both mutation prompts inline", async () => {
-    // WHY the bundled module, not a `prompts/*.md` path: the prose is compiled into the package,
-    // WHY so the shipped artifact IS this module. Asserting a markdown path would audit a build
-    // WHY input that no longer exists.
-    const bundled = await readFile(join(repoRoot, "src", "prompts-bundled.ts"), "utf-8");
-    expect(bundled).toContain('"apply-patch.md"');
-    expect(bundled).toContain('"edit.md"');
+  it("ships the tool prompt markdown and lists prompts/ in the package files", async () => {
+    // WHY the `prompts/` tree, not a bundled module: the runtime loaders read the shipped markdown
+    // WHY through `src/prompts.ts`, so the markdown IS the served artifact. The package `files` list
+    // WHY must include `prompts/` or an installed copy ships no prompt text at all.
+    const pkg = await readPackageJson();
+    expect(pkg.files ?? []).toContain("prompts");
+    for (const name of [
+      "read-description.md",
+      "read-guidelines.md",
+      "apply-patch.md",
+      "apply-patch-guidelines.md",
+      "edit.md",
+      "edit-guidelines.md",
+      "write-guidelines.md",
+    ]) {
+      expect(await pathExists(join(repoRoot, "prompts", name)), `prompts/${name} must ship`).toBe(
+        true,
+      );
+    }
   });
 
   it("documents apply_patch in README and GLOSSARY", async () => {

@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
+
 import { HASH_LEN } from "./hashline/alphabet.js";
-import { BUNDLED_PROMPTS } from "./prompts-bundled.js";
 
 /**
  * Resolve template variables in shipped prompt prose. Beyond caller-supplied replacements, the
@@ -16,30 +17,14 @@ function applyReplacements(content: string, replacements?: Record<string, string
   return out.split("{{HASH_LEN}}").join(String(HASH_LEN));
 }
 
-/**
- * Resolve one prompt path to its bundled body.
- *
- * WHY a path rather than a bare name: callers have always named the prompt by its `prompts/`
- * path, and that argument IS the lookup key, so a typo fails at the call site instead of
- * silently serving an empty prompt. Nothing is read from disk — see `prompts-bundled.ts`.
- */
-function bundled(relativePath: string): string {
-  const name = relativePath.slice(relativePath.lastIndexOf("/") + 1);
-  const body = BUNDLED_PROMPTS[name];
-  if (body === undefined) {
-    throw new Error(
-      `unknown bundled prompt: ${relativePath} (bundled: ${Object.keys(BUNDLED_PROMPTS).join(", ")})`,
-    );
-  }
-  return body;
-}
-
 export function loadP(relativePath: string, replacements?: Record<string, string>): string {
-  return applyReplacements(bundled(relativePath).trim(), replacements);
+  const content = readFileSync(new URL(relativePath, import.meta.url), "utf-8").trim();
+  return applyReplacements(content, replacements);
 }
 
 export function loadGuide(relativePath: string, replacements?: Record<string, string>): string[] {
-  return applyReplacements(bundled(relativePath), replacements)
+  const content = readFileSync(new URL(relativePath, import.meta.url), "utf-8");
+  return applyReplacements(content, replacements)
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.startsWith("- "))

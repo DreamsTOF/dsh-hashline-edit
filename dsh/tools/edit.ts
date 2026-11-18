@@ -190,7 +190,7 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
  * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
  * @returns a registry-ready dsh tool definition named `edit`.
  */
-/** The tool description, compiled from `prompts/edit.md` into the shipped bundle. */
+/** The tool description; the prompt source is `prompts/edit.md`, read at load time. */
 const EDIT_TOOL_DESCRIPTION = loadP("../prompts/edit.md");
 
 export function buildEditTool(deps: ToolDependencies): ToolDefinition {
