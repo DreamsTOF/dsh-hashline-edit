@@ -23,14 +23,15 @@ services, it belongs here.
 | `contracts.ts` | Shared lane contract: `ToolContext`, `FileIO`, `FileStat`, `SandboxArgs`, `SandboxDecision`, `SandboxController`, `ToolDependencies` (`io`, `sandbox`, optional `coreIo` and `metrics`), `ToolDefinitionFactory`. |
 | `fs.ts` | Local `node:fs/promises` implementation of `FileIO` with boundary validation (absolute path, null byte, access-mode bitmask), the two M5 `CoreReadIo` bridges (`createCoreReadIo(io)` over the local seam and `createCtxFsCoreReadIo(fs)` over a mounted `ctx.fs`), and the observation channel (`createCtxFsObservations`): `fs/observed` publication plus `fs/write-intent` dispatch, both fail-open. |
 | `sandbox.ts` | `FsSandboxController`: the `sandbox_permissions`/`justification` escalation fields, per-call policy resolution, approval choreography and denial-marker mapping. |
-| `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the enabled tools (`read`, whichever of `apply_patch`/`edit` are on, the codegraph tools when `codegraph` is on, and the `diagnostics` tool when `diagnostics` is on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
+| `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the enabled tools (`read`, whichever of `apply_patch`/`edit` are on, the `rg` tool when `rg` is on, the codegraph tools when `codegraph` is on, and the `diagnostics` tool when `diagnostics` is on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
 | `tools/` | `read` / `apply_patch` / `edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses, the per-agent read-expansion provider and the folded-view admission and page rendering (`read-folded.ts`); `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `edit.ts` admits the upstream `{ file, edits[] }` payload (including the `indent` and `expand` modifiers) and projects its diffs. |
 | `codegraph/` | Optional graph-query surface, off unless the `codegraph` switch is on: `cli.ts` resolves and spawns the external `codegraph` executable (1.6.4+) once per call, `project.ts` bounds project resolution to the repository, `view.ts` re-reads printed source and serves it through the read seam, `tools.ts` builds the eight `codegraph_*` definitions. |
 | `diagnostics/` | The anchored diagnostics surface, off unless the `diagnostics` switch is on: `cli.ts` resolves and runs the toolchain (no shell, 120 s budget), `parse.ts` turns cargo/tsc output into structured diagnostics, `messages.ts` renders the expected-failure guidance, `view.ts` serves each reported line ± context through the read seam, `tools.ts` builds the `diagnostics` definition. |
-| `guidance.ts` | The six static prompt sections (`tool:read`, `tool:codegraph`, `tool:diagnostics`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1200 / 1250 / 1300 / 1350 / 1360. Text is read from `prompts/*.md` at load time; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
+| `rg/` | The system-`rg` search surface, off unless the `rg` switch is on: `cli.ts` locates and spawns the `rg` executable (no shell, 30 s budget, 8 MB capture ceiling), `command.ts` owns argument admission and the `--json` transport, `view.ts` renders the model-facing text and the search-card metadata, `tools.ts` builds the `rg` definition on the native grep's value shape so the shell hook's grep view still serves the rows. |
+| `guidance.ts` | The seven static prompt sections (`tool:read`, `tool:rg`, `tool:codegraph`, `tool:diagnostics`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1500 / 1200 / 1250 / 1300 / 1350 / 1360. Text is read from `prompts/*.md` at load time; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
 | `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row auto-read over the strict-UTF-8 read seam, and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
 | `shell-view.ts` | The pwsh/bash shell-view planner: parse a whitelisted read-only file command, align its stdout to disk lines, then serve the aligned lines through the read tool's seam. |
-| `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a built-in `grep` result with the served match rows; every failure or ambiguity passes the raw output through. |
+| `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a `grep` result with the served match rows; every failure or ambiguity passes the raw output through. |
 | `host-compat.ts` | Host shim for the host-neutral utilities the core imports from pi (`formatSize`, `truncateHead`, `withFileMutationQueue`); aliased in by the dsh build only. |
 | `metrics/` | JSONL tool-call telemetry (`events.ts`), the boundary instrumentation (`instrument.ts`), the global `tools/execute` observer (`observer.ts`) and the offline summarizer (`summary.ts`). |
 | `baseline/` | Milestone measurement baselines M0–M5. |
@@ -51,7 +52,9 @@ services, it belongs here.
   hidden only when its replacement registers — `edit` hides the native
   `edit`/`str_replace_editor` (and, in an edit-only profile, the native
   `apply_patch`), `apply_patch` hides only the native `apply_patch`
-  (see [Native tool hiding](#native-tool-hiding)). The host's built-in `write` stays
+  (see [Native tool hiding](#native-tool-hiding)); while `rg` is on, the native `grep`
+  and its `tool:grep` brief are hidden through the same lane, and the replacement owns the
+  `tool:rg` brief. The host's built-in `write` stays
   visible and is integrated by `write-hook.ts`. Every registration unwinds on disposal.
 
 The lane module contract is fixed by `contracts.ts`:
@@ -63,9 +66,10 @@ against a fake agent context.
 
 ## Switches and mutation profiles
 
-`Config` exports five volatile booleans: `read` (default `true`), `applyPatch`
-(default `true`), `edit` (default `false`), `codegraph` (default `false`) and
-`diagnostics` (default `false`), plus the string key `codegraphPath` (default `""`).
+`Config` exports six volatile booleans: `read` (default `true`), `applyPatch`
+(default `true`), `edit` (default `false`), `rg` (default `true`), `codegraph`
+(default `false`) and `diagnostics` (default `false`), plus the string keys
+`codegraphPath` and `rgPath` (both default `""`).
 The host reloads the bundle row and remounts every live agent, so a switch change
 takes effect without a rebuild.
 
@@ -73,11 +77,13 @@ takes effect without a rebuild.
 - `applyPatch` registers `apply_patch`; `edit` registers `edit`.
 - `codegraph` registers the eight codegraph graph tools and the `tool:codegraph` brief; `codegraphPath` pins the executable they spawn.
 - `diagnostics` registers the `diagnostics` tool and the `tool:diagnostics` brief.
+
+- `rg` registers the system-`rg` search tool and hides the native `grep` and its brief; `rgPath` pins the executable it spawns.
 - The write hook runs when `read`, `applyPatch` or `edit` is on; neither `codegraph` nor `diagnostics` alone installs it.
 - With both mutation switches off, no write tool is registered and the
   native-hide layer is not installed. The native editors and the host's built-in `write` stay visible.
 
-`codegraph` and `diagnostics` are the two optional surfaces and never change the mutation profile. `codegraphPath` is a string key, not a switch: empty uses the first runnable `codegraph` on `PATH`, and a value pins an executable outside `PATH`. Both surfaces need something outside the package — an index for `codegraph`, a project toolchain for `diagnostics` — so they stay opt-in even though the shipped patch enables them.
+`codegraph` and `diagnostics` are the two optional surfaces and never change the mutation profile. `codegraphPath` and `rgPath` are string keys, not switches: empty uses the first runnable executable on `PATH`, and a value pins one outside `PATH`. Both optional surfaces need something outside the package — an index for `codegraph`, a project toolchain for `diagnostics` — so they stay opt-in even though the shipped patch enables them; `rg` needs only ripgrep and defaults on.
 
 The two mutation switches form the three supported profiles: apply_patch only,
 both mutation tools, or edit only.
@@ -172,7 +178,7 @@ round-trip UTF-8 is still refused by the core's mutation admission (`E_LOSSY_TEX
 
 ## Guidance
 
-`dsh/guidance.ts` registers up to six static prompt sections per agent, in this
+`dsh/guidance.ts` registers up to seven static prompt sections per agent, in this
 default order:
 
 | Section | Default order | Registered when |
@@ -241,7 +247,7 @@ value field is copied); a failed call, truncated capture, unmodelled command —
 including a `;` statement or a `$var` path — or ambiguous alignment passes the
 raw output through untouched. The hook never guesses.
 
-A built-in `grep` result (`@deepseek-ai/dsh-tool-fs-search`) is the second
+A `grep`-shaped result (the native grep's, or this plugin's `rg` tool's) is the second
 served surface: matches are grouped by file, each hit line is verified byte-for-byte
 against the file on disk, and the grouped rows are served through the same
 `serveFileLines` seam under `[Bash search (anchors)]`. The host's spill policy is

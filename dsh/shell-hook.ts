@@ -23,7 +23,7 @@ import type { FsObservationChannel, ToolDependencies } from "./contracts.js";
 import { stopwatch } from "./metrics/events.js";
 import type { ToolMetrics } from "./metrics/instrument.js";
 import {
-  GREP_TOOL_NAME,
+  GREP_TOOL_NAMES,
   plan,
   planGrepView,
   type GrepViewMatch,
@@ -38,7 +38,7 @@ import { toCwd } from "../src/paths.js";
 const SHELL_TOOL_NAMES: readonly string[] = ["pwsh", "bash"];
 
 /**
- * Narrow the built-in `grep` canonical value (`{ matches: [{ path, lineNumber, line }] }`).
+ * Narrow the `grep`-shaped canonical value (the native grep's or this plugin's `rg` tool's) (`{ matches: [{ path, lineNumber, line }] }`).
  * A value of any other shape is not this tool's result, so the hook passes it through.
  */
 function grepMatchesOf(value: unknown): GrepViewMatch[] | undefined {
@@ -210,7 +210,7 @@ function execContext(exec: ToolExecution): {
 }
 
 /**
- * Rewrite one built-in `grep` result into anchored rows. Passes through unless the call
+ * Rewrite one `grep`-shaped result (the native grep's or this plugin's `rg` tool's) into anchored rows. Passes through unless the call
  * succeeded, the composed decision is a plain accept (no policy already replaced a
  * projection), the value is the grep match list, and the shared serve seam can align
  * and price every matched line.
@@ -286,7 +286,7 @@ export function createShellHooks(deps: ShellHookDeps): ShellHooks {
     async postExecute(exec, result, next) {
       const elapsed = deps.metrics === undefined ? undefined : stopwatch();
       const decision = await next();
-      if (exec.name === GREP_TOOL_NAME)
+      if (GREP_TOOL_NAMES.includes(exec.name))
         return grepPostExecute(deps, exec, result, decision, elapsed);
       if (!SHELL_TOOL_NAMES.includes(exec.name)) return decision;
       if (result.isError || decision.kind !== "accept") return decision;

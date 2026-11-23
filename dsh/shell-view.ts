@@ -594,11 +594,17 @@ export async function plan(
 }
 
 // WHY: ---------------------------------------------------------------------------
-// WHY: Built-in grep view — the host search tool's matches become anchored rows
+// WHY: Grep view — the native grep's and this plugin's `rg` tool's matches become anchored rows
 // WHY: ---------------------------------------------------------------------------
 
-/** The host tool whose canonical value is `{ matches: [{ path, lineNumber, line }] }`. */
-export const GREP_TOOL_NAME = "grep";
+/** The native host search tool whose canonical value is `{ matches: [{ path, lineNumber, line }] }`. */
+const GREP_TOOL_NAME = "grep";
+
+/** This plugin's system-`rg` search tool: the same value shape under its own name. */
+const RG_TOOL_NAME = "rg";
+
+/** Every tool whose result this view serves — the native grep and this plugin's `rg`. */
+export const GREP_TOOL_NAMES: readonly string[] = [GREP_TOOL_NAME, RG_TOOL_NAME];
 
 /** The host `grepMaxMatches` default (`@deepseek-ai/dsh-tool-fs-search` `Config`). */
 export const GREP_INLINE_MAX_MATCHES = 250;

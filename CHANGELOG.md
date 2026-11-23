@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Features
+
+* **dsh:** add the sixth live switch `rg` (schema default `true`; `cordis.patch.yml` ships `true`) and the `rg` tool — file-content search executed by the system `rg` on `PATH` (or the `rgPath` executable) as one spawned process with a plain argv vector (`rg --json --regexp=… --glob=… -- <path>`), no shell, a 30 s budget and an 8 MB capture ceiling (`dsh/rg/`). It takes the host grep's `pattern`/`path`/`include` arguments plus `ignoreCase`, `fixedStrings`, `wordMatch`, `hidden` and `noIgnore`, and returns the host grep's canonical value shape, so the read switch's unchanged grep view still serves every matched line as `HASH│content` rows the mutation tools accept with no separate `read`; expected failures — no `rg`, a rejected pattern, an unreadable target, the deadline, a capture overflow — are successful text results, not tool errors (ADR-0033).
+* **dsh:** hide the native `grep` and its `tool:grep` brief while `rg` is on. The replacement deliberately uses a different name, so the native-hide lane removes the built-in tool through the deny probe instead of a same-name shadow, its guard answers a residual `grep` call with wording that names `rg`, and the assembly clears the stale brief; with `rg: false` the native `grep` and its brief return untouched. The built bundle proves the wiring: `restrict` denies `grep`, `tool:rg` registers, and a real `rg` call over `dsh/rg` returns matches with their search-card metadata.
+* **dsh:** ship the replacement brief `tool:rg` (`prompts/rg-guidelines.md`) in the native `TOOL_GREP` prompt slot at order 1500, so file-search guidance keeps its assembled-prompt position, and add the `rgPath` string key (`""` = first runnable `rg` on `PATH`; resolved per call, so a PATH change needs no re-registration).
 ## [0.5.1] - 2026-11-23
 
 ### Features
@@ -323,23 +328,3 @@
 * **edit:** return the anchored post-edit diff in the model-visible text — `content[0].text` is now the summary line, a blank line, then the same collapsed #174 single-projection diff, while `details.diff` stays byte-identical for TUI clients, so the summary the `tool_result` hook previously discarded and the diff the model edits against now travel together; a follow-up edit anchors on a row the previous edit modified with no intermediate `read`. (#79)
 * **read:** disclose non-printable control characters under the verbatim rows (C0 minus tab/LF/CR, plus DEL and the C1 block) instead of escaping the bytes, so the model is warned about characters it cannot see without tokenizer-hostile escapes. (#79)
 * **read:** serve many files and many windows in one call — `files: [{ file, windows: [{ offset, limit } | { around_anchor, radius }], mode }]` replaces the single-file shape (legacy `{ file/path, offset, limit }` and `windows: []` still fold, while the prompts publish only `files`), windows merge by interval and each file is walked once, a call carries at most 16 windows across all files and at most 10 files, every file draws on one shared `SERVED_MAX_LINES` budget, and an anchor resolves against the target file's active session lineage whether or not a sibling served rows — unknown/expired/foreign warns inline and the siblings still render, `mode: "verbatim"` renders a resolved window as plain rows and leases nothing, one failing file (or a failing mirror phase) is an inline section rather than a failed call, and each section carries its own `[path (N lines total)]` / `[path (verbatim, N lines, no anchors)]` header with a copy-pasteable `Use windows: [{ offset, limit }]` footer. (#79)
-* **bash-view:** intercept pure `grep`/`rg` searches — a strict eight-flag allowlist (`-n|--line-number`, `-i|--ignore-case`, `-F|--fixed-strings`, `-E|--extended-regexp`) over exactly one file operand, with `-n`/`--line-number` injected before execution and before any `--` separator, serves the matched lines as `HASH│content` rows under the frozen `--- Bash search (hashline anchors) ---` header and leases exactly the matched lines, and witnesses every match against a disk re-read, so a non-zero exit, an unparsable line, a forged or stale disk line, or more than `SEARCH_MAX_MATCHES` matches all fail closed to byte-identical raw output — every other flag, pipeline, redirection, compound, glob, tilde, directory and multi-file shape passes through untouched. (#79)
-
-### Build System
-* **deps-dev:** import and pin knip 6.40.0 for dead code and export hygiene, and prune unused semantic-release dependencies. (#79)
-
-## [2.10.1] - 2026-10-09
-
-### Bug Fixes
-* **edit:** read a null in the nested `text_ref.file` as absent and name the fields that are genuinely required, so a harness using strict structured output is no longer refused for a call it has no way to spell differently. (#77)
-
-## [2.10.0] - 2026-10-09
-
-### Features
-* **pi-lens:** retire the frozen v1 bridges and mirror through the unified v2 File I/O Lifecycle Bridge — a single `io-bridge` adapter records served spans (caller content sliced per single-range span, disk evidence only when the notification carried no bytes) and file mutations (whole-file authorship as `write`) via structural `Symbol.for("pi-lens:io-bridge")` detection with no pi-lens import; mutated-file notifications precede served-span notifications so facet-split records reflect post-mutation state; the integration stays optional (only the entry point wires it, removal recipe in README) with the boundary test pinning the v2 surface. (#66)
-
-### Code Refactoring
-* **errors:** revise all `E_*`/`W_*` refusal texts to concise single-fact STE100 sentences with structured bullets for batch failures and overlaps, and teach `mode: "literal"` on the refusal surface — no behavior change. (#61)
-
-### Bug Fixes
-* **edit:** fall back to git worktree root when outside git repository. (#59)

@@ -16,6 +16,7 @@ The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-e
 | DeepSeek Harness | plugin-capable build; developed and tested against **DSH 0.2.2-rc.3**; host packages are declared as peer dependencies with range `>=0.2.2-rc.1 <0.2.3-0` |
 | codegraph CLI | ≥ 1.6.4 — optional; needed only for the eight `codegraph_*` graph tools ([Codegraph tools](#codegraph-tools)) |
 | Rust / TypeScript toolchain | optional; needed only for the `diagnostics` tool — `cargo` on `PATH`, and TypeScript from the project's `node_modules/typescript` or a `tsc` on `PATH` |
+| ripgrep (`rg`) | optional; needed only for the `rg` tool — the first `rg` on `PATH`, or pin one with `rgPath` ([rg](#rg)); without it the call returns install guidance instead of searching |
 
 ### Anchor width (3 or 4)
 
@@ -91,7 +92,7 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 
 ### Live switches and profiles
 
-`read`, `applyPatch`, `edit`, `codegraph` and `diagnostics` are five live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `codegraph` registers the optional codegraph graph tools ([Codegraph tools](#codegraph-tools)); `diagnostics` registers the anchored `diagnostics` tool ([diagnostics](#diagnostics)).
+`read`, `applyPatch`, `edit`, `rg`, `codegraph` and `diagnostics` are six live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `rg` registers an `rg` tool that runs the system `rg` and hides the host's built-in `grep` (and its brief) ([rg](#rg)); `codegraph` registers the optional codegraph graph tools ([Codegraph tools](#codegraph-tools)); `diagnostics` registers the anchored `diagnostics` tool ([diagnostics](#diagnostics)).
 
 | Switch | Default | Effect |
 | --- | --- | --- |
@@ -100,6 +101,7 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 | `edit` | `false` | Register the anchored range `edit` tool. |
 | `codegraph` | `false` (`cordis.patch.yml` ships `true`) | Register the eight `codegraph_*` graph tools and the `tool:codegraph` prompt section. |
 | `diagnostics` | `false` (`cordis.patch.yml` ships `true`) | Register the `diagnostics` tool and the `tool:diagnostics` prompt section. |
+| `rg` | `true` | Register the `rg` tool over the system `rg` and hide the host's built-in `grep` tool and its brief; the read switch's grep view still serves its matches as `HASH│content` rows. |
 
 The two mutation switches form three supported profiles. With both mutation switches off, neither write tool is registered and the native-hide layer is not installed; the native editors and the host's built-in `write` stay visible. Each snippet below is the `config` block of the `dsh-hashline-edit` row:
 
@@ -114,11 +116,12 @@ config: { read: true, applyPatch: true, edit: true }
 config: { read: true, applyPatch: false, edit: true }
 ```
 
-`codegraph` and `diagnostics` are the two optional surfaces: neither changes which write tools register, both default to `false` in the schema while `cordis.patch.yml` ships them `true`, and both need something outside the package — an index for `codegraph` ([Codegraph tools](#codegraph-tools)), a project toolchain for `diagnostics` ([diagnostics](#diagnostics)). `codegraphPath` is a config key, not a switch: `""` (the default) uses the first runnable `codegraph` on `PATH`, and any other value pins an executable outside `PATH`.
+`codegraph` and `diagnostics` are the two optional surfaces: neither changes which write tools register, both default to `false` in the schema while `cordis.patch.yml` ships them `true`, and both need something outside the package — an index for `codegraph` ([Codegraph tools](#codegraph-tools)), a project toolchain for `diagnostics` ([diagnostics](#diagnostics)). `rg` needs only ripgrep on the machine and defaults to `true`; `codegraphPath` and `rgPath` are config keys, not switches: `""` (the default) uses the first runnable executable on `PATH`, and any other value pins one outside `PATH`.
 
 | Config key | Default | Effect |
 | --- | --- | --- |
 | `codegraphPath` | `""` | Config key (not a switch): pin an executable outside `PATH`; empty uses the first runnable `codegraph` on `PATH`. |
+| `rgPath` | `""` | Config key (not a switch): pin an `rg` outside `PATH`; empty uses the first runnable `rg` on `PATH`. |
 
 ### `read`
 
@@ -203,6 +206,29 @@ Each item names one inclusive bare anchor, `anchor_from`, and exactly one payloa
 - **`indent: "auto"`** (default `as-is`) re-bases the payload's indentation: the common leading-whitespace prefix of `text` is stripped and the leading whitespace of the `anchor_from` line is applied instead, with blank lines untouched. It is refused together with `text_ref` or a deletion (`text: ""`), and the applied change is reported in the call's notes channel ([ADR-0030](docs/adr/0030-edit-auto-indent.md)).
 - **`expand: "item"`** replaces the whole innermost enclosing syntax item — leading doc comment and attributes through the matching closing brace — instead of only the named rows. It names only `anchor_from` (an `anchor_to` is refused) and must be the only item in the call; an unsupported file or grammar refuses with `[E_EXPAND_UNAVAILABLE]` and writes nothing. Normal undo, diff and served rows still apply ([ADR-0031](docs/adr/0031-edit-expand-to-item.md)).
 
+### `rg`
+
+File-content search executed by the system `rg`, replacing the host's built-in `grep` (which spawns the ripgrep binary vendored in `@vscode/ripgrep` with one fixed argv). It is registered as `rg` — not `grep` — so no call can be confused with the built-in tool or with a shell command of the same name; while the switch is on, the native `grep` and its `tool:grep` brief are hidden through the native-hide lane, and this tool ships its own brief, `prompts/rg-guidelines.md`, in the native `TOOL_GREP` prompt slot ([ADR-0033](docs/adr/0033-system-rg-grep-tool.md)).
+
+| Parameter | Type | Effect |
+| --- | --- | --- |
+| `pattern` | required `string` | ripgrep regular expression, or literal text with `fixedStrings`. |
+| `path` | `string` | File or directory to search; defaults to the session working directory. |
+| `include` | `string` | One positive glob filter (e.g. `*.ts`, `*.{js,jsx}`); no lists, no negation. |
+| `ignoreCase` | `boolean` | `-i`; absent keeps ripgrep's smart case. |
+| `fixedStrings` | `boolean` | `-F`: literal text, not a regex. |
+| `wordMatch` | `boolean` | `-w`: whole words only. |
+| `hidden` | `boolean` | `--hidden`: also search hidden files and directories. |
+| `noIgnore` | `boolean` | `--no-ignore`: ignore `.gitignore`/`.ignore` rules. |
+
+```text
+rg({ pattern: "run_code", include: "*.ts", ignoreCase: true })
+```
+
+- **System `rg`, no shell.** One process, a plain argv vector (`rg --json --regexp=… --glob=… -- <path>`), both streams captured, a 30 s budget and an 8 MB capture ceiling. The user's own ripgrep runs, so `RIPGREP_CONFIG_PATH`, the installed version and the ignore rules are the ones they configured; `rgPath` pins an executable outside `PATH`.
+- **Anchored rows through the read switch.** The canonical value is the native grep's `{ matches: [{ path, lineNumber, line }] }`, so the unchanged grep view re-reads every matched line from disk, serves it as `HASH│content` and leases it — the next `edit`/`apply_patch` needs no separate `read`. Over 250 matches or over the inline token budget the view passes the result through and the rendered text reports `Found N of M matches` instead.
+- **Expected failures are text results, not tool errors.** No `rg` on `PATH`, a pattern ripgrep rejects, an unreadable target, the deadline and a capture overflow all return a normal successful result carrying guidance; only an empty `pattern` or a malformed `include` is a hard argument error.
+
 ### codegraph tools
 
 Eight read-only tools over a repository indexed by the external `codegraph` CLI, one process per call. Three return source, five return locations only:
@@ -240,9 +266,7 @@ Runs the project's own toolchain and serves what it reports as anchors — one c
 - **Expected failures are text results, not tool errors.** A missing toolchain, a missing `tsconfig.json`/`jsconfig.json` for `tsc`, the 120 s budget, a non-zero exit and output that does not parse (the raw tail is shown) all return a normal successful result carrying that guidance. Only a `tool` outside the enum is a hard argument error.
 - **No shell.** `cargo` comes from `PATH`; `tsc` prefers `node_modules/typescript/bin/tsc`, walking up from `cwd`, then a `tsc` on `PATH`. The tool is registered only while `diagnostics: true`, and its brief is `prompts/diagnostics-guidelines.md`.
 
-## Shell view
-
-The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash` and built-in `grep` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `apply_patch` or `edit` can use them with no re-read. A built-in grep result whose matches are proven against disk is served the same way (see the table below).
+The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash` and `grep` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `apply_patch` or `edit` can use them with no re-read. A `grep` result whose matches are proven against disk is served the same way (see the table below); the `grep` that reaches this listener is this plugin's own system-`rg` tool unless the `grep` switch is off.
 
 | Command shape | Served as |
 | --- | --- |
@@ -251,7 +275,7 @@ The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash
 | `Get-Content <file> \| Select-Object -Skip N -First M` (either order) | disk lines N+1 through N+M |
 | `Select-String <pattern> <file>` | the matched lines, with their line numbers |
 | `rg <pattern> <file>` (explicit single file, no switches) | the matched lines, with their line numbers |
-| built-in `grep` (`@deepseek-ai/dsh-tool-fs-search`) | the matched lines grouped per file, each row `HASH│content` |
+| `rg` (this plugin's system-`rg` tool) | the matched lines grouped per file, each row `HASH│content` |
 
 The grep view applies the host's spill policy: at most 250 matches and at most 12,500 inline tokens (the host estimate `ceil(chars / 4) + 4`). A result over either cap, a failed call, a forged or stale match line, or non-ascending coordinates passes through byte-for-byte with no lease.
 

@@ -127,14 +127,14 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(inject).toEqual(["agents", "tools", "systemPrompt"]);
   });
 
-  it("defaults to read + apply_patch only (edit off), and disposes them", () => {
+  it("defaults to read, apply_patch and the rg grep tool (edit off), and disposes them", () => {
     const root = createFakeRoot();
     apply(root.context);
 
     const fake = createFakeAgent();
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
     expect(root.warnings).toEqual([]);
 
     fake.dispose();
@@ -150,7 +150,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent();
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit", "rg"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
@@ -163,7 +163,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent("agent-codegraph");
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", ...CODEGRAPH_TOOL_NAMES]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", ...CODEGRAPH_TOOL_NAMES, "rg"]);
     expect(fake.sectionNames()).toContain("tool:codegraph");
 
     fake.dispose();
@@ -177,8 +177,21 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent("agent-diagnostics");
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", DIAGNOSTICS_TOOL_NAME]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", DIAGNOSTICS_TOOL_NAME, "rg"]);
     expect(fake.sectionNames()).toContain("tool:diagnostics");
+
+    fake.dispose();
+    expect(fake.toolNames()).toEqual([]);
+  });
+
+  it("drops the rg tool when the rg switch is off", () => {
+    const root = createFakeRoot();
+    apply(root.context, { rg: false });
+
+    const fake = createFakeAgent();
+    root.fire(fake.agent);
+
+    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
@@ -189,14 +202,14 @@ describe("dsh-hashline-edit host plugin", () => {
     apply(onlyEdit.context, { applyPatch: false, edit: true });
     const first = createFakeAgent("agent-edit-only");
     onlyEdit.fire(first.agent);
-    expect(first.toolNames()).toEqual(["read", "edit"]);
+    expect(first.toolNames()).toEqual(["read", "edit", "rg"]);
     first.dispose();
 
     const neither = createFakeRoot();
     apply(neither.context, { applyPatch: false, edit: false });
     const second = createFakeAgent("agent-none");
     neither.fire(second.agent);
-    expect(second.toolNames()).toEqual(["read"]);
+    expect(second.toolNames()).toEqual(["read", "rg"]);
     second.dispose();
   });
 
@@ -208,7 +221,7 @@ describe("dsh-hashline-edit host plugin", () => {
     root.fire(fake.agent);
     root.fire(fake.agent);
 
-    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
@@ -219,7 +232,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const fake = createFakeAgent("agent-direct");
 
     installAgentTools(root.context, fake.agent);
-    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);
@@ -237,7 +250,7 @@ describe("dsh-hashline-edit host plugin", () => {
     ctx.get = (name: string) => (name === "tools" ? tools : undefined);
 
     installAgentTools(root.context, fake.agent);
-    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
     fake.dispose();
   });
 
@@ -268,7 +281,7 @@ describe("dsh-hashline-edit host plugin", () => {
 
     apply(root, { edit: true });
 
-    expect(tools).toEqual(["read", "apply_patch", "edit"]);
+    expect(tools).toEqual(["read", "apply_patch", "edit", "rg"]);
     expect(sections).toContain("tool:edit");
     expect(sections).toContain("tool:apply_patch");
   });
@@ -278,7 +291,7 @@ describe("dsh-hashline-edit host plugin", () => {
     apply(root.context, { read: { get: () => false } as unknown as boolean, edit: true });
     const fake = createFakeAgent();
     root.fire(fake.agent);
-    expect(fake.toolNames()).toEqual(["apply_patch", "edit"]);
+    expect(fake.toolNames()).toEqual(["apply_patch", "edit", "rg"]);
   });
 
   it("falls back when a volatile switch resolves to a non-boolean", () => {
@@ -286,7 +299,7 @@ describe("dsh-hashline-edit host plugin", () => {
     apply(root.context, { read: { get: () => "yes" } as unknown as boolean, edit: true });
     const fake = createFakeAgent();
     root.fire(fake.agent);
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit", "rg"]);
   });
 
   it("re-mounts a live agent when the volatile switches update", () => {
@@ -308,9 +321,9 @@ describe("dsh-hashline-edit host plugin", () => {
     apply(root);
     const fake = createFakeAgent();
     for (const handler of handlers.get("agent/created") ?? []) handler({ agent: fake.agent });
-    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
     for (const handler of handlers.get("loader/volatile-update") ?? []) handler();
-    expect(fake.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
   });
 
   it("mounts the host-listed agents and unmounts a disposed one", () => {
@@ -333,18 +346,79 @@ describe("dsh-hashline-edit host plugin", () => {
       logger: { warn: () => {} },
     } as unknown as Context;
     apply(root);
-    expect(first.toolNames()).toEqual(["read", "apply_patch"]);
-    expect(second.toolNames()).toEqual(["read", "apply_patch"]);
+    expect(first.toolNames()).toEqual(["read", "apply_patch", "rg"]);
+    expect(second.toolNames()).toEqual(["read", "apply_patch", "rg"]);
     for (const handler of handlers.get("agent/disposed") ?? []) handler({ agent: first.agent });
     expect(first.toolNames()).toEqual([]);
   });
 
   it("installs nothing when every switch is off", () => {
     const root = createFakeRoot();
-    apply(root.context, { read: false, applyPatch: false, edit: false });
+    apply(root.context, { read: false, applyPatch: false, edit: false, rg: false });
     const fake = createFakeAgent();
     root.fire(fake.agent);
     expect(fake.toolNames()).toEqual([]);
+  });
+
+  it("hides the native grep and its brief while the rg tool is on", async () => {
+    const denied: string[][] = [];
+    const guards: Array<(execution: { name: string }) => string | undefined> = [];
+    const assemblies: Array<
+      (assembly: unknown, context: unknown, next: () => Promise<unknown>) => Promise<unknown>
+    > = [];
+    const sections = new Map<string, unknown>();
+    const ctx = {
+      tools: {
+        register: () => () => {},
+        get: (toolName: string) => (toolName === "grep" ? {} : undefined),
+        restrict: (filter: { deny: readonly string[] }) => {
+          denied.push([...filter.deny]);
+          return () => {};
+        },
+        guard: (guard: (execution: { name: string }) => string | undefined) => {
+          guards.push(guard);
+          return () => {};
+        },
+      },
+      systemPrompt: {
+        section: (section: { name: string }) => {
+          sections.set(section.name, section);
+          return () => {};
+        },
+        getSectionOrder: () => 1500,
+      },
+      on: (event: string, handler: never) => {
+        if (event === "system-prompt/assemble") assemblies.push(handler);
+        return () => {};
+      },
+      effect: (execute: () => () => void) => {
+        const dispose = execute();
+        return () => dispose();
+      },
+    };
+    const agent = {
+      id: "agent-rg",
+      ctx,
+      session: { id: "s", header: { cwd: process.cwd() } },
+    } as unknown as Agent;
+    installAgentTools(createFakeRoot().context, agent);
+
+    // The native search tool the `rg` tool replaces is a DIFFERENT name, so only the deny
+    // probe can remove it — and only while the switch is on.
+    expect(denied.flat()).toContain("grep");
+    expect(sections.has("tool:rg")).toBe(true);
+    const guard = guards[0];
+    if (guard === undefined) throw new Error("the hide layer must install an execution guard");
+    expect(guard({ name: "grep" })).toContain("`rg`");
+    expect(guard({ name: "edit" })).toBeUndefined();
+
+    // The native brief describes a tool this profile no longer has; the assembly drops it.
+    const handler = assemblies[0];
+    if (handler === undefined)
+      throw new Error("the hide layer must transform the assembled prompt");
+    const assembly = { sections: [{ name: "tool:grep", text: "Use the grep tool." }] };
+    await handler(assembly, undefined, async () => assembly);
+    expect(assembly.sections[0]?.text).toBe("");
   });
 
   it("warns and keeps going when an agent has no tools registry", () => {

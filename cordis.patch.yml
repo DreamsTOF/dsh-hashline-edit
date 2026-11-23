@@ -7,7 +7,10 @@
 # `apply_patch`); `apply_patch` hides only the native `apply_patch`; the built-in
 # `write` stays visible;
 # both may be on at once. Each toggles live: the host reloads this row and the
-# plugin re-mounts every live agent. Defaults: read on, apply_patch on, edit off.
+# plugin re-mounts every live agent. Defaults: read on, apply_patch on, edit off, rg on.
+# `rg` registers an `rg` tool over the system `rg` and disables the built-in `grep` (and its
+# brief); the tool's matches keep the built-in value shape, so the read switch's grep view still
+# serves them as `HASH│content` rows. `rgPath` pins an `rg` executable outside PATH.
 - insert:
     # `codegraph` adds the eight graph tools (explore/node/context/search/callers/callees/
     # impact/implementations); the three source tools serve `HASH│content` rows. It needs the
@@ -25,3 +28,8 @@
         # as `HASH│content` rows. It needs that toolchain on the machine, and reports a
         # missing one (or a missing tsconfig) as call text.
         diagnostics: true
+        # `rg` replaces the built-in grep with a tool over the system `rg`, exposing ripgrep's
+        # matching switches and hiding the built-in grep and its brief; the read switch's grep
+        # view still serves its matches as anchors.
+        rg: true
+        rgPath: ""

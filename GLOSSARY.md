@@ -13,7 +13,7 @@ The anchored-range write tool: one call targets one file and carries one ordered
 _Avoid_: replace, batch_edit, multi-file edit
 
 **live switches**:
-The five per-agent booleans that select the tool surface at runtime: `read` (default on), `applyPatch` (default on), `edit` (default off), `codegraph` (default off) and `diagnostics` (default off). A change remounts the agent's tool set without rebuilding the package.
+The six per-agent booleans that select the tool surface at runtime: `read` (default on), `applyPatch` (default on), `edit` (default off), `rg` (default on), `codegraph` (default off) and `diagnostics` (default off). A change remounts the agent's tool set without rebuilding the package.
 _Avoid_: release flags, modes
 
 **mutation profile**:
@@ -39,6 +39,11 @@ _Avoid_: whole-block edit, scope replace, block replace
 **diagnostics tool**:
 The optional `diagnostics` tool that runs a project toolchain — `cargo check`, `cargo clippy` or `tsc` — with no shell and a 120 s budget, then serves each reported line ± `contextLines` through the read seam, so the rows are `HASH│content` anchors `edit`/`apply_patch` accept with no separate `read`. Expected failures (missing toolchain, missing `tsconfig.json`/`jsconfig.json`, timeout, non-zero exit, unparseable output) are successful text results; only an out-of-enum `tool` is a hard argument error. Registered only while the `diagnostics` switch is on ([ADR-0032](docs/adr/0032-anchored-diagnostics-tool.md)).
 _Avoid_: linter, compile check, error report
+
+
+**rg tool** (system-`rg` search):
+The `rg` tool in `dsh/rg/`: file-content search executed by the `rg` on `PATH` (or the `rgPath` executable) as one spawned process with a plain argv vector, returning the host grep's `{ matches: [{ path, lineNumber, line }] }` value so the read switch's grep view still serves every matched line as a `HASH│content` row with a lease. It is named `rg`, not `grep`: while the `rg` switch is on the native `grep` tool and its `tool:grep` brief are hidden through the native-hide lane, and this tool ships its own `tool:rg` brief in the native `TOOL_GREP` prompt slot. Matching switches: `ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`, `noIgnore`. Expected failures — no `rg`, a rejected pattern, an unreadable target, the 30 s deadline, a capture overflow — are successful text results ([ADR-0033](docs/adr/0033-system-rg-grep-tool.md)).
+_Avoid_: grep tool (that is the native one this replaces), ripgrep tool, search tool
 
 **patch line**:
 A 1-based line number in the submitted patch text. Every syntax, matching and served-anchor problem names the patch line that caused it.

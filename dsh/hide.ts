@@ -57,6 +57,12 @@ export interface NativeHideConfig {
   readonly hideNativeWriteTools?: BooleanSource;
   /** Extra global tool names to hide alongside the native set. */
   readonly hiddenToolNames?: readonly string[];
+  /**
+   * The denial text for one hidden name when the default editor wording would be wrong.
+   * The caller that configured the name is the only party that knows what replaces it;
+   * this layer only knows the names. Returning `undefined` keeps the editor wording.
+   */
+  readonly denialText?: ((name: string) => string | undefined) | undefined;
   /** Guidance sections to empty because this plugin provides no such tool. */
   readonly guidanceToClear?: readonly string[];
   /** The Agent scope key used for the agent-view probe; absent keeps the global probe. */
@@ -416,7 +422,10 @@ export function registerNativeToolHiding(
   if (disposeAssemble !== undefined) disposers.push(disposeAssemble);
 
   const disposeGuard = tools?.guard?.((execution) =>
-    hidden.has(execution.name) ? nativeEditorDenial(config.toolNames, execution.name) : undefined,
+    hidden.has(execution.name)
+      ? (config.denialText?.(execution.name) ??
+        nativeEditorDenial(config.toolNames, execution.name))
+      : undefined,
   );
   if (disposeGuard !== undefined) disposers.push(disposeGuard);
 

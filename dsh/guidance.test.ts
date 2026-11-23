@@ -90,6 +90,30 @@ describe("registerGuidanceSections (static bundled text)", () => {
     expect(registered.map((section) => section.name)).toEqual(["tool:write", "tool:edit"]);
   });
 
+  it("registers tool:rg only when the rg switch is on", () => {
+    const { registry, registered } = fakeRegistry();
+    registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
+      read: false,
+      applyPatch: false,
+      edit: false,
+      rg: true,
+    });
+    expect(registered.map((section) => section.name)).toEqual(["tool:rg"]);
+  });
+
+  it("places tool:rg in the native grep slot", () => {
+    const { registry, registered } = fakeRegistry({
+      getSectionOrder: (name) => (name === "TOOL_GREP" ? 1500 : Number.NaN),
+    });
+    registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
+      read: false,
+      applyPatch: false,
+      edit: false,
+      rg: true,
+    });
+    expect(registered[0]?.order).toBe(1500);
+  });
+
   it("uses the live harness slot order when the registry exposes it", () => {
     const { registry, registered } = fakeRegistry({
       getSectionOrder: (name) => (name === "TOOL_READ" ? 12 : Number.NaN),

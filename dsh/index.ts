@@ -34,8 +34,10 @@ import { buildApplyPatchTool } from "./tools/apply-patch.js";
 import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
 import { buildEditTool } from "./tools/edit.js";
 import { resolveCodegraphInvocation } from "./codegraph/cli.js";
+import { resolveRgInvocation } from "./rg/cli.js";
 import { buildCodegraphTools } from "./codegraph/tools.js";
 import { buildDiagnosticsTools } from "./diagnostics/tools.js";
+import { buildRgTool } from "./rg/tools.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
 
@@ -60,6 +62,8 @@ export const Config = Schema.object({
   codegraph: Schema.boolean().default(false).volatile(),
   codegraphPath: Schema.string().default("").volatile(),
   diagnostics: Schema.boolean().default(false).volatile(),
+  rg: Schema.boolean().default(true).volatile(),
+  rgPath: Schema.string().default("").volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -104,6 +108,19 @@ export interface PluginConfig {
    * it needs that toolchain on the machine, and a missing one is reported as call text.
    */
   diagnostics?: boolean;
+  /**
+   * Expose the `rg` tool: file-content search executed by the system `rg`, so the user's own
+   * ripgrep, its version and its config are what runs. Defaults to true; while it is on the
+   * native `grep` tool and its `tool:grep` brief are hidden in favour of this surface, and
+   * its matches come back in the native grep's value shape so the read switch's grep view
+   * still serves them as `HASH│content` rows.
+   */
+  rg?: boolean;
+  /**
+   * Executable used for `rg` calls. Empty uses the first `rg` on `PATH`; set it when
+   * ripgrep lives outside `PATH` or a specific install must be pinned.
+   */
+  rgPath?: string;
 }
 
 /** The feature switches after the shipped defaults are applied. */
@@ -114,6 +131,8 @@ export interface ResolvedSwitches {
   readonly codegraph: boolean;
   readonly codegraphPath: string;
   readonly diagnostics: boolean;
+  readonly rg: boolean;
+  readonly rgPath: string;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -152,7 +171,7 @@ function stringValue(value: unknown, fallback: string): string {
   return fallback;
 }
 
-/** Resolve the plugin's switches with the shipped defaults: read and apply_patch on, edit, codegraph and diagnostics off. */
+/** Resolve the plugin's switches with the shipped defaults: read, apply_patch and rg on; edit, codegraph and diagnostics off. */
 export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   const fields = config as Record<string, unknown>;
   return {
@@ -162,6 +181,8 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     codegraph: switchValue(fields.codegraph, false),
     codegraphPath: stringValue(fields.codegraphPath, ""),
     diagnostics: switchValue(fields.diagnostics, false),
+    rg: switchValue(fields.rg, true),
+    rgPath: stringValue(fields.rgPath, ""),
   };
 }
 
@@ -265,20 +286,42 @@ export function installAgentTools(
           if (dispose !== undefined) disposers.push(dispose);
         }
       }
-      if (registered.length > 0) {
+      if (switches.rg) {
+        // WHY: the same lane as codegraph and diagnostics — a machine without `rg` must not lose
+        // WHY: the schema (the call itself returns install guidance), and the ripgrep location is
+        // WHY: resolved per call so a PATH or `rgPath` change is seen without a re-registration.
+        const rg = buildRgTool({
+          resolveRg: () => resolveRgInvocation({ explicitPath: switches.rgPath }),
+        });
+        const dispose = registerToolQuietly(rootCtx, agent, rg, "rg");
+        if (dispose !== undefined) disposers.push(dispose);
+      }
+      if (registered.length > 0 || switches.rg) {
         // WHY: the hide layer is installed only after a replacement registered — hiding the
         // WHY: native editors without one would leave the profile with no precise-edit entry
-        // WHY: point. It denies only the native names this plugin replaces: registering
-        // WHY: `edit` hides the native `edit`/`str_replace_editor`, and the same-name probe
-        // WHY: hides the native `apply_patch` only when the plugin registers its own; the
-        // WHY: host's built-in `write` stays visible.
+        // WHY: point — and also while `rg` is on, because the native `grep` it replaces is a
+        // WHY: DIFFERENT name: no scoped registration can shadow it, so the hide lane owns its
+        // WHY: removal and the brief it used to carry. It denies only the native names this
+        // WHY: plugin replaces: registering `edit` hides the native `edit`/`str_replace_editor`,
+        // WHY: and the same-name probe hides the native `apply_patch` only when the plugin
+        // WHY: registers its own; the host's built-in `write` stays visible.
         disposers.push(
           registerNativeToolHiding(rootCtx, agent.ctx, {
             toolNames: registered,
-            // WHY: never empty `tool:edit`: the native `edit` is hidden only while this
-            // WHY: plugin registers its own `edit` brief, and stays visible (with its
-            // WHY: brief) otherwise, so the section is never a stale native leftover.
-            guidanceToClear: [],
+            // WHY: the `rg` lane replaces the native search tool under a different name, which
+            // WHY: no same-name probe can mask.
+            hiddenToolNames: switches.rg ? ["grep"] : [],
+            // WHY: the native `grep` brief describes a tool this profile no longer has; the
+            // WHY: replacement carries its own `tool:rg` brief.
+            guidanceToClear: switches.rg ? ["tool:grep"] : [],
+            ...(switches.rg
+              ? {
+                  denialText: (name: string) =>
+                    name === "grep"
+                      ? "`grep` is disabled in this profile: file-content search goes through the `rg` tool. Call `rg` — not a shell `grep` or `rg` command."
+                      : undefined,
+                }
+              : {}),
             scope: agent,
           }),
         );
@@ -487,6 +530,23 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
                 }`,
               );
             }
+          }
+        }
+        if (switches.rg) {
+          try {
+            disposers.push(
+              rootCtx.tools.register(
+                buildRgTool({
+                  resolveRg: () => resolveRgInvocation({ explicitPath: switches.rgPath }),
+                }),
+              ),
+            );
+          } catch (error) {
+            rootCtx.logger.warn(
+              `dsh-hashline-edit: root rg tool registration failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
           }
         }
       } catch (error) {

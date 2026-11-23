@@ -129,13 +129,16 @@ function fakeDefinition(name: string): ToolDefinition {
   } as unknown as ToolDefinition;
 }
 
-function createHarness(options: { failApplyPatch?: boolean } = {}): Harness {
+function createHarness(options: { failApplyPatch?: boolean; nativeGrep?: boolean } = {}): Harness {
   const globalTools = new Map<string, ToolDefinition>([
     ["apply_patch", fakeDefinition("apply_patch")],
     ["edit", fakeDefinition("edit")],
     ["str_replace_editor", fakeDefinition("str_replace_editor")],
     ["write", fakeDefinition("write")],
   ]);
+  // WHY: only the cases that exercise the `rg` lane mount the native search tool this profile
+  // WHY: replaces; every other case keeps the pre-`rg` native set it pins.
+  if (options.nativeGrep === true) globalTools.set("grep", fakeDefinition("grep"));
   const scoped = new Map<string, ToolDefinition>();
   const restrictions: Array<{ deny?: readonly string[] }> = [];
   const guards: Array<(execution: { name: string }) => string | undefined> = [];
@@ -475,6 +478,7 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     installAgentTools(harness.root, harness.agent, undefined, {
       applyPatch: false,
       edit: false,
+      rg: false,
     });
 
     const names = harness.visibleToolNames();
@@ -485,6 +489,21 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(names).toContain("write");
     expect(harness.restrictCalls).toEqual([]);
     expect(harness.guards).toEqual([]);
+  });
+
+  it("rg on alone hides the native grep and its brief", () => {
+    const harness = createHarness({ nativeGrep: true });
+    installAgentTools(harness.root, harness.agent, undefined, { applyPatch: false, edit: false });
+
+    // The replacement has a different name, so only the deny probe can remove the native tool —
+    // and the guard can describe the replacement without touching the plugin's own `rg` tool.
+    expect(harness.restrictCalls.some((call) => call.deny?.includes("grep") === true)).toBe(true);
+    expect(harness.visibleToolNames()).not.toContain("grep");
+    expect(harness.visibleToolNames()).toContain("rg");
+    const guard = harness.guards[0];
+    if (guard === undefined) throw new Error("expected an execution guard");
+    expect(guard({ name: "grep" })).toContain("`" + "rg" + "`");
+    expect(guard({ name: "edit" })).toBeUndefined();
   });
 
   it("keeps the plugin's tool:edit guidance while stripping the hidden str_replace_editor member", async () => {

@@ -1,7 +1,7 @@
 /**
  * Hashline guidance sections for the dsh host layer.
  *
- * Prompt sections are owned here — `tool:read`, `tool:codegraph`, `tool:diagnostics`,
+ * Prompt sections are owned here — `tool:read`, `tool:rg`, `tool:codegraph`, `tool:diagnostics`,
  * `tool:write`, `tool:apply_patch` and `tool:edit` — because the hashline tools
  * must bring their own brief. The compiled default text IS the
  * pi-side guidance (`prompts/*.md`) loaded through `src/prompts.ts`, so the dsh
@@ -26,7 +26,7 @@ export interface GuidanceSection {
   /** Order used when the harness registry names no slot for this section. */
   readonly defaultOrder: number;
   /** The `systemPrompt.getSectionOrder` slot this section shadows, when one exists. */
-  readonly orderName?: "TOOL_READ" | "TOOL_WRITE" | "TOOL_EDIT" | "TOOL_APPLY_PATCH";
+  readonly orderName?: "TOOL_READ" | "TOOL_WRITE" | "TOOL_EDIT" | "TOOL_APPLY_PATCH" | "TOOL_GREP";
   /** The compiled default text. */
   renderDefault(): string;
 }
@@ -41,13 +41,20 @@ function guidanceText(intro: string, lines: readonly string[]): string {
   return intro.trim() === "" ? bullets : `${intro}\n\n${bullets}`;
 }
 
-/** The six sections, in default-order sequence. */
+/** The seven sections, in default-order sequence. */
 export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
   {
     name: "tool:read",
     defaultOrder: 1100,
     orderName: "TOOL_READ",
     renderDefault: () => guidanceText("", loadGuide("../prompts/read-guidelines.md")),
+  },
+  {
+    name: "tool:rg",
+    // WHY: this tool replaces the native grep, so its brief belongs in that tool's prompt slot.
+    defaultOrder: 1500,
+    orderName: "TOOL_GREP",
+    renderDefault: () => guidanceText("", loadGuide("../prompts/rg-guidelines.md")),
   },
   {
     name: "tool:codegraph",
@@ -134,6 +141,8 @@ export interface GuidanceToggles {
   readonly read: boolean;
   readonly applyPatch: boolean;
   readonly edit: boolean;
+  /** Whether the system-`rg` search tool registered; absent keeps its section dark. */
+  readonly rg?: boolean;
   /** Whether the codegraph tool set registered; absent keeps its section dark. */
   readonly codegraph?: boolean;
   /** Whether the diagnostics tool registered; absent keeps its section dark. */
@@ -144,6 +153,7 @@ export interface GuidanceToggles {
 function sectionEnabled(name: string, toggles: GuidanceToggles | undefined): boolean {
   if (toggles === undefined) return true;
   if (name === "tool:read") return toggles.read;
+  if (name === "tool:rg") return toggles.rg === true;
   if (name === "tool:write") return toggles.applyPatch || toggles.edit;
   if (name === "tool:apply_patch") return toggles.applyPatch;
   if (name === "tool:edit") return toggles.edit;

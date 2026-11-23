@@ -33,6 +33,7 @@ import {
   estimateTextTokens,
   type GrepViewMatch,
 } from "./shell-view.js";
+import { buildRgTool } from "./rg/tools.js";
 import {
   createShellHooks,
   defaultShellHookDeps,
@@ -419,5 +420,39 @@ describe("dsh grep view", () => {
 
     dispose();
     expect(handlers.size).toBe(0);
+  });
+
+  it("serves the plugin's own rg grep tool value through the same seam", async () => {
+    const dir = await tempDir();
+    const file = join(dir, "sample.ts");
+    await writeFile(file, "alpha\nbeta\n", "utf-8");
+    const deps = dependencies();
+    const record = (lineNumber: number, line: string): string =>
+      JSON.stringify({
+        type: "match",
+        data: {
+          path: { text: "./sample.ts" },
+          lines: { text: line + "\n" },
+          line_number: lineNumber,
+        },
+      });
+    const tool = buildRgTool({
+      resolveRg: () => ({ ok: true, invocation: { command: "rg", prefixArgs: [], source: "rg" } }),
+      run: async () => ({
+        stdout: [record(1, "alpha"), record(2, "beta")].join("\n"),
+        stderr: "",
+        code: 0,
+        timedOut: false,
+        overflow: false,
+      }),
+    });
+    const exec = makeExec({ cwd: dir, name: "rg" });
+    const value = await tool.execute({ pattern: "alpha|beta" }, exec);
+
+    // The tool's own value is the native grep's shape, so the unchanged hook serves it.
+    const { decision } = await runHook(exec, value, hookDeps(deps));
+    const rows = rowsOf(contentText(decision));
+    expect(rows.map((row) => row.replace(HASH_ROW, "$2"))).toEqual(["alpha", "beta"]);
+    expect(await leaseAnchors(TEST_SESSION, file)).toEqual(anchorsOf(rows).sort());
   });
 });
