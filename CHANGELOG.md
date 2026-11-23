@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-11-21
+
 ### Features
 
 * **edit:** make `anchor_to` optional — an item that names only `anchor_from` edits that single line, and an explicit `null` reads as omitted like every other optional slot. A multi-line range still names both bounds and a `text_ref` span always requires both, so recorded history keeps validating (the old two-anchor shape stays accepted) while a single-line edit no longer repeats the same hash twice.
