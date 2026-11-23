@@ -16,7 +16,7 @@ The 2026-11-03 request analysis over the local served-read population changes it
 
 `TRIGGER_MAX` is 61, a single constant in `src/read-expansion/span-expansion.ts`. Folding still happens before the trigger test, the caps stay 80 lines of code, 80 lines of Markdown and 40 lines of plain text, and a block over its cap is still refused rather than clamped (the Markdown clamp remains the one exception).
 
-Language coverage is unchanged except for the additions: TypeScript/TSX, Python, Go, Rust, Java and Vue (pinned tree-sitter wasm, lazily fetched and SHA-256 verified) plus Bash through the existing `unbash` parser. Vue widens only top-level `template`/`script`/`style` blocks and does not parse embedded JS/TS; a malformed SFC whose root has a parse error never widens. SQL is not adopted: real migrations largely fail to parse and `.tql` is a Java template, not SQL (`docs/spec/sql-vue-feasibility-gate.md`).
+Language coverage is unchanged except for the additions: TypeScript/TSX, Python, Go, Rust, Java and Vue (pinned tree-sitter wasm, SHA-256 verified; shipped in the package since [ADR-0026](0026-bundled-tree-sitter-grammars.md), fetched lazily only for a manifest entry with no shipped asset) plus Bash through the existing `unbash` parser. Vue widens only top-level `template`/`script`/`style` blocks and does not parse embedded JS/TS; a malformed SFC whose root has a parse error never widens. SQL is not adopted: real migrations largely fail to parse and `.tql` is a Java template, not SQL (`docs/spec/sql-vue-feasibility-gate.md`).
 
 ### Considered Options
 

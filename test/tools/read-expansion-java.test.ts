@@ -11,6 +11,7 @@ import {
   GRAMMAR_MANIFEST,
   grammarLanguageForFile,
 } from "../../src/read-expansion/grammar-manifest";
+import type { GrammarManifest } from "../../src/read-expansion/grammar-manifest";
 import {
   anchorRows,
   getText,
@@ -51,9 +52,19 @@ function mismatchFetch(): typeof fetch {
   }) as typeof fetch;
 }
 
-function reader(cacheRoot: string, fetchImpl: typeof fetch = fixtureFetch()) {
+function reader(
+  cacheRoot: string,
+  fetchImpl: typeof fetch = fixtureFetch(),
+  manifest?: GrammarManifest,
+) {
   const { pi, getTool } = makeFakePiRegistry();
-  regRead(pi, { spanProvider: createReadSpanProvider({ cacheRoot, fetchImpl }) });
+  regRead(pi, {
+    spanProvider: createReadSpanProvider({
+      cacheRoot,
+      fetchImpl,
+      ...(manifest === undefined ? {} : { manifest }),
+    }),
+  });
   return getTool("read") as {
     execute(
       callId: string,
@@ -63,6 +74,12 @@ function reader(cacheRoot: string, fetchImpl: typeof fetch = fixtureFetch()) {
       ctx: unknown,
     ): Promise<ReadResult>;
   };
+}
+
+/** A pin whose digest names no shipped asset, so only a fetch can satisfy it. */
+function unbundledManifest() {
+  const entry = GRAMMAR_MANIFEST.java!;
+  return { java: { ...entry, sha256: "00".repeat(32) } };
 }
 
 function plainReader() {
@@ -198,14 +215,18 @@ describe("read expansion: Java boundaries", () => {
     });
   });
 
-  it("returns the exact pre-change bytes when the grammar is offline or its digest differs", async () => {
+  it("returns the exact pre-change bytes when no grammar can be obtained", async () => {
     await withRealGrammar(async (cacheRoot) => {
       await withTempFile("Demo.java", CLASS_SOURCE, async ({ cwd, path }) => {
         const params = { file: path, windows: [{ offset: 6, limit: 1 }] };
         const baseline = await runRead(plainReader(), cwd, params);
 
         for (const fetchImpl of [offlineFetch(), mismatchFetch()]) {
-          const result = await runRead(reader(cacheRoot, fetchImpl), cwd, params);
+          const result = await runRead(
+            reader(cacheRoot, fetchImpl, unbundledManifest()),
+            cwd,
+            params,
+          );
           expect(getText(result)).toBe(getText(baseline));
           expect(notes(result)).toEqual([]);
         }

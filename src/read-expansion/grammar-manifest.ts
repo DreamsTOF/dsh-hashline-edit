@@ -6,7 +6,9 @@
  * cache file, so a manifest bump cannot keep serving the previous grammar.
  *
  * WHY nothing here is imported as a module: the runtime (`web-tree-sitter`) is the only dependency;
- * grammar `.wasm` files are fetched on first use and are never part of the published package.
+ * WHY nothing here is imported as a module: the runtime (`web-tree-sitter`) is the only dependency;
+ * the pinned `.wasm` files ship inside this package under `grammars/` (ADR-0026) and are fetched only
+ * when that copy is missing, so a first read parses offline and never waits on the network.
  */
 export interface GrammarManifestEntry {
   readonly language: string;

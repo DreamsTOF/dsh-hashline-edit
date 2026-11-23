@@ -1,7 +1,9 @@
 /**
  * Lazy, hash-pinned grammar cache.
  *
- * WHY fetch on first use instead of bundling: the full grammar set measured megabytes against a
+ * WHY bundled first and fetched only as a fallback: ADR-0026 ships all seven grammars inside the
+ * package (`grammars/`), so a first read never waits on — and never needs — the network. Bytes are
+ * digest-verified whichever source they come from; the committed manifest stays the trust anchor.
  * small extension bundle, and most sessions never touch most languages. The committed manifest is
  * the trust anchor: bytes are cached only after their SHA-256 matches, and a cache entry whose
  * digest no longer matches is deleted rather than parsed.
@@ -14,6 +16,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stateRoot } from "../config-dir.js";
+import { readBundledAsset } from "../bundled-assets.js";
 import {
   GRAMMAR_MANIFEST,
   type GrammarManifest,
@@ -179,6 +182,13 @@ export async function requestGrammar(
   const path = grammarCachePath(language, entry, options.cacheRoot);
   const cached = readVerifiedCache(path, entry.sha256);
   if (cached !== undefined) return { status: "ready", artifact: { language, path, bytes: cached } };
+  // WHY: bundled before the network — the shipped grammars are the common path now, so a first
+  // WHY: read never waits on a fetch. A miss falls through to the lazy download below.
+  const bundled = bundledGrammarBytes(language, entry);
+  if (bundled !== undefined) {
+    writeCache(path, bundled);
+    return { status: "ready", artifact: { language, path, bytes: bundled } };
+  }
 
   let pending = inFlight.get(path);
   if (pending === undefined) {
@@ -206,4 +216,26 @@ export async function ensureGrammar(
 ): Promise<GrammarArtifact | undefined> {
   const result = await requestGrammar(language, options);
   return result.status === "ready" ? result.artifact : undefined;
+}
+
+/**
+ * Verified bytes taken from this package's own `grammars/` directory, or undefined.
+ *
+ * WHY bundle AND keep the fetch: the shipped artifact must work offline and instantly, but a
+ * language can enter the manifest before it enters the tarball, so the download stays as the
+ * fallback for that window.
+ * @param language - manifest key.
+ * @param entry - the pinned version and digest for that key.
+ * @returns the verified bytes, or undefined when the asset is absent or no longer matches the pin.
+ */
+function bundledGrammarBytes(
+  language: string,
+  entry: GrammarManifestEntry,
+): Uint8Array | undefined {
+  const name = `${language}-${entry.version}-${entry.sha256.slice(0, 16)}.wasm`;
+  const bytes = readBundledAsset(`grammars/${name}`);
+  if (bytes === undefined) return undefined;
+  // WHY: bundled bytes are verified too — a truncated download, a bad publish or a hand-edited
+  // WHY: file in the tarball must never reach the parser, exactly as for a fetched grammar.
+  return sha256Hex(bytes) === entry.sha256 ? bytes : undefined;
 }

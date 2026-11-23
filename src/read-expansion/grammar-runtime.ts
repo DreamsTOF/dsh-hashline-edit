@@ -6,7 +6,7 @@
  * the wasm host. `hasWebTreeSitterRuntime` is the cheap preflight; grammar bytes are only fetched
  * after it answered yes, and a resolution failure is the same answer as an offline grammar.
  *
- * WHY the runtime is the only dependency: grammars are fetched bytes, so the package grows only by
+ * WHY the runtime is the only DEPENDENCY: grammar bytes ship in this package (`grammars/`, ADR-0026)
  * the wasm host, never by a grammar set. `Language.load` accepts the verified bytes directly, so no
  * second disk read is needed after the cache check.
  */
