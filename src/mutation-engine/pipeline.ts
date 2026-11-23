@@ -68,7 +68,12 @@ import { loadHashStore } from "../hash-store.js";
 import { snapshotIOFor, upsertSnapshotFor, snapshotHashFor } from "../snapshot-store";
 import { applyEdit } from "../hashline/apply.js";
 import { buildNeverServedEditHint } from "../served-session/serve-render.js";
-import { resEdit, type EditPlacement, type HEdit, type NEdit } from "../hashline/resolve.js";
+import {
+  resEdit,
+  type EditPlacement,
+  type HEdit,
+  type LeaseSpanSource,
+} from "../hashline/resolve.js";
 import { defaultHashIdentity, lineHashes } from "../hashline/hash-identity.js";
 import { HASH_LEN } from "../hashline/alphabet.js";
 import { denseServeRows, type ResolvedRange } from "../served-session/serve-render.js";
@@ -110,6 +115,14 @@ import type {
   MemberLifecycle,
   TransactionRecoveryReport,
 } from "./types.js";
+import type { ItemApplyOutcome } from "./types.js";
+import { applyExpandedItem } from "./edit-expand.js";
+import {
+  applyAutoIndent,
+  buildIndentNote,
+  leadingWhitespaceOf,
+  type IndentSummary,
+} from "./edit-indent.js";
 import {
   loadEditFile,
   loadForeignServedView,
@@ -192,34 +205,48 @@ interface ApplyOneEditInput {
    */
   currentIds?: (number | null)[];
   onRejected: (error: DomainError) => Promise<never>;
+  /** The item's admitted `indent` mode (ADR-0030); absent writes the payload as submitted. */
+  indent?: "auto";
 }
 
-type ApplyOneEditOutcome =
-  | {
-      kind: "applied";
-      content: string;
-      hashes: string[];
-      removedHashes: Set<string>;
-      range: ResolvedRange;
-      firstChangedLine: number | undefined;
-      lastChangedLine: number | undefined;
-      anchorWarnings: string[] | undefined;
-      literalBypass: boolean;
-      neverServedCount: number;
-      /** Span-ref move: the retired source span in pre-item coordinates. */
-      sourceRange: ResolvedRange | undefined;
-      /** Span-ref item: the mutated line regions the identity splice must apply. */
-      mutationSpans: { startLine: number; endLine: number; inserted: number }[] | undefined;
-      mutationStats: { addedLines: number; removedLines: number } | undefined;
-    }
-  | {
-      kind: "noop";
-      range: ResolvedRange;
-      noopEdit: NEdit | undefined;
-      anchorWarnings: string[] | undefined;
-      literalBypass: boolean;
-      neverServedCount: number;
-    };
+/** One item's outcome: the range path and the `expand: "item"` path return the same shape. */
+type ApplyOneEditOutcome = ItemApplyOutcome;
+
+/**
+ * Re-base one item's payload on the anchor line's indentation (`indent: "auto"`, ADR-0030).
+ *
+ * The anchor line is resolved through the same lease seam the apply path uses, on the same working
+ * buffer, so an anchor that cannot resolve rejects with the identical diagnostic before anything is
+ * written and a chained batch aligns against the buffer positions its anchors now name.
+ */
+function autoIndentedEdit(
+  input: ApplyOneEditInput,
+  identity: LeaseSpanSource,
+): { edit: HEdit; indent?: IndentSummary } {
+  if (input.edit.content_lines.length === 0) return { edit: input.edit };
+  const fileLines = splitLines(input.content);
+  const leased = resolveLeasedEdit({
+    edit: {
+      content_lines: [],
+      hash_bounds: [input.edit.hash_bounds[0], input.edit.hash_bounds[0]],
+    },
+    snapshot: { fileHashes: input.hashes, fileLines, filePath: input.absolutePath },
+    served: input.served,
+    source: identity,
+  });
+  const anchorLine = leased.resolved.hash_bounds[0].line;
+  const baseIndent = leadingWhitespaceOf(fileLines[anchorLine - 1] ?? "");
+  const rebased = applyAutoIndent(input.edit.content_lines.join("\n"), baseIndent);
+  if (!rebased.changed) return { edit: input.edit };
+  return {
+    edit: { ...input.edit, content_lines: rebased.text.split("\n") },
+    indent: {
+      baseIndent,
+      strippedPrefix: rebased.strippedPrefix,
+      changedLines: rebased.changedLines,
+    },
+  };
+}
 
 async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutcome> {
   abortIf(input.signal);
@@ -232,9 +259,13 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
     ...(input.currentIds !== undefined ? { currentIds: input.currentIds } : {}),
   });
 
+  let indent: IndentSummary | undefined;
   let anchorResult: ReturnType<typeof applyEdit>;
   try {
-    anchorResult = applyEdit(input.content, input.edit, input.signal, input.hashes, {
+    const prepared =
+      input.indent === "auto" ? autoIndentedEdit(input, identity) : { edit: input.edit };
+    indent = prepared.indent;
+    anchorResult = applyEdit(input.content, prepared.edit, input.signal, input.hashes, {
       // WHY: read/write agreement — the verify path is literally the same
       // WHY: canonical absolute path the `hashesFor` call below uses (one field).
       filePath: input.absolutePath,
@@ -272,6 +303,7 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
       anchorWarnings,
       literalBypass,
       neverServedCount,
+      ...(indent !== undefined ? { indent } : {}),
     };
   }
 
@@ -308,6 +340,7 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
     sourceRange: anchorResult.sourceRange,
     mutationSpans: anchorResult.mutationSpans,
     mutationStats: anchorResult.mutationStats,
+    ...(indent !== undefined ? { indent } : {}),
   };
 }
 
@@ -808,6 +841,7 @@ async function runMutations(
     hadUtf8DecodeErrors,
     absolutePath,
     served,
+    canonDigests,
   } = await loadEditFile({
     path,
     cwd,
@@ -928,28 +962,80 @@ async function runMutations(
     }
     const edit = parsedItem.edit;
 
-    const outcome = await applyOneEdit({
-      content: currentContent,
-      hashes: currentHashes,
-      edit,
-      ...(options?.signal !== undefined ? { signal: options.signal } : {}),
-      served,
-      blockedHashes: batchBlockedHashes,
-      canonDigests: baseCanonDigests,
-      sessionKey,
-      absolutePath,
-      store: hashStore,
-      isPreview,
-      mode,
-      // WHY: the intermediate buffer is in-memory only, so its identities come from the buffer map
-      // WHY: (`null` lines are the batch's own creations) — a re-diff of it against S_latest cannot
-      // WHY: tell which of two byte-identical lines carries a leased line_id.
-      ...(isPreview ? {} : { currentIds }),
-      onRejected: async (error) => {
+    let outcome: ApplyOneEditOutcome;
+    if (item.expand === "item") {
+      // WHY: (ADR-0031) an expanded item is applied by its own seam: the AST decides the span, the
+      // WHY: licensing anchor still resolves through the leases, and the outcome re-enters this loop so
+      // WHY: identity bookkeeping, counting, drift, undo, commit and serve stay shared.
+      try {
+        outcome = await applyExpandedItem({
+          edit,
+          ...(item.indent !== undefined ? { indent: item.indent } : {}),
+          content: currentContent,
+          hashes: currentHashes,
+          served,
+          canonDigests,
+          identity: leaseSpanSource({
+            store: hashStore,
+            sessionKey,
+            absolutePath,
+            content: currentContent,
+            ...(isPreview ? {} : { currentIds }),
+          }),
+          absolutePath,
+          filePath: path,
+          mode,
+          sessionKey,
+          store: hashStore,
+          blockedHashes: batchBlockedHashes,
+          provider: options?.spanProvider,
+          ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+        });
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+        await recordRejectionServe({
+          error,
+          sessionKey,
+          absolutePath,
+          isPreview,
+          lineCount: currentHashes.length,
+          contentHash: isPreview ? undefined : snapshotHashFor(currentContent),
+        });
         if (items.length === 1) throw error;
         throw batchAbortFor({ error, index: number, path });
-      },
-    });
+      }
+    } else {
+      outcome = await applyOneEdit({
+        content: currentContent,
+        hashes: currentHashes,
+        edit,
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+        served,
+        blockedHashes: batchBlockedHashes,
+        canonDigests: baseCanonDigests,
+        sessionKey,
+        absolutePath,
+        store: hashStore,
+        isPreview,
+        mode,
+        ...(item.indent !== undefined ? { indent: item.indent } : {}),
+        // WHY: the intermediate buffer is in-memory only, so its identities come from the buffer map
+        // WHY: (`null` lines are the batch's own creations) — a re-diff of it against S_latest cannot
+        // WHY: tell which of two byte-identical lines carries a leased line_id.
+        ...(isPreview ? {} : { currentIds }),
+        onRejected: async (error) => {
+          if (items.length === 1) throw error;
+          throw batchAbortFor({ error, index: number, path });
+        },
+      });
+    }
+
+    // WHY: (ADR-0030) the applied re-indentation is reported through the warnings channel: the diff
+    // WHY: shows the bytes but not that `indent: "auto"` is what produced them, and the model must not
+    // WHY: have to re-read to learn the depth it landed at.
+    if (outcome.kind === "applied" && outcome.indent !== undefined) {
+      warnings.push(buildIndentNote({ ref: `edit[${number}] (${path})`, summary: outcome.indent }));
+    }
 
     const range = outcome.range;
     // WHY: (ticket-02) a move's retired source is an edited interval too: the drift scan must

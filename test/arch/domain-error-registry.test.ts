@@ -192,6 +192,7 @@ const LIVE_CODES: DomainErrorCode[] = [
   "E_INTERNAL_INVARIANT",
   "E_PATCH_SYNTAX",
   "E_UNIQUE_MATCH",
+  "E_EXPAND_UNAVAILABLE",
 ];
 
 const EXAMPLES: { [K in DomainErrorCode]: ErrorPayloadMap[K] } = {
@@ -265,6 +266,11 @@ const EXAMPLES: { [K in DomainErrorCode]: ErrorPayloadMap[K] } = {
     message: 'patch line 4: "retries: 3" matches 2 places',
     patchLine: 4,
     path: "probe.ts",
+  },
+  E_EXPAND_UNAVAILABLE: {
+    path: "probe.ts",
+    line: 3,
+    reason: "no-enclosing-item",
   },
 };
 

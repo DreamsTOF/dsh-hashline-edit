@@ -8,6 +8,8 @@
 import type { LineEnding } from "../edit-diff.js";
 import type { ResolvedRange } from "../served-session/serve-render.js";
 import type { HashStore } from "../hash-store.js";
+import type { SpanProvider } from "../read-expansion/span-expansion.js";
+import type { IndentSummary } from "./edit-indent.js";
 
 // WHY: Re-export pipeline-facing options — validated once at admission (edit.ts),
 // WHY: trusted inside the engine. No `any`.
@@ -40,6 +42,11 @@ export interface PipelineOptions {
    * destination content is rewritten, so the rollback of that in-flight member is exercised.
    */
   onAfterMoveRename?: (toAbsolutePath: string) => void | Promise<void>;
+  /**
+   * Override seam for `expand: "item"` (ADR-0031): the AST span provider the expansion reads. Absent
+   * uses the lazily created AST provider, so a caller that never expands a node wires nothing.
+   */
+  spanProvider?: SpanProvider;
 }
 
 /**
@@ -135,3 +142,50 @@ export interface ProcessedEditFile {
    */
   lifecycle?: MemberLifecycle;
 }
+
+/** Where one item's replacement landed, in pre-item coordinates. */
+interface ItemMutationSpan {
+  startLine: number;
+  endLine: number;
+  inserted: number;
+}
+
+/**
+ * The outcome of applying ONE edit item. Both the range path (`applyOneEdit`) and the
+ * `expand: "item"` path (`applyExpandedItem`) return it, so the mutate loop's identity bookkeeping,
+ * counting, drift scan and commit are shared rather than forked per payload shape.
+ */
+interface AppliedItemOutcome {
+  kind: "applied";
+  content: string;
+  hashes: string[];
+  removedHashes: Set<string>;
+  range: ResolvedRange;
+  firstChangedLine: number | undefined;
+  lastChangedLine: number | undefined;
+  anchorWarnings: string[] | undefined;
+  literalBypass: boolean;
+  neverServedCount: number;
+  /** A span-ref move's retired source span, in pre-item coordinates. */
+  sourceRange: ResolvedRange | undefined;
+  /** Every line region the item mutated; the identity map splices exactly these. */
+  mutationSpans: ItemMutationSpan[] | undefined;
+  /** Honest per-item line counts for a span-ref item. */
+  mutationStats: { addedLines: number; removedLines: number } | undefined;
+  /** The applied auto-indentation, when `indent: "auto"` changed the payload. */
+  indent?: IndentSummary;
+}
+
+/** The outcome of an item whose replacement left the bytes unchanged. */
+interface NoopItemOutcome {
+  kind: "noop";
+  range: ResolvedRange;
+  noopEdit: { loc: string; currentContent: string } | undefined;
+  anchorWarnings: string[] | undefined;
+  literalBypass: boolean;
+  neverServedCount: number;
+  indent?: IndentSummary;
+}
+
+/** One item's outcome: applied, or a noop that wrote nothing. */
+export type ItemApplyOutcome = AppliedItemOutcome | NoopItemOutcome;

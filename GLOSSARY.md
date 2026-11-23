@@ -13,12 +13,32 @@ The anchored-range write tool: one call targets one file and carries one ordered
 _Avoid_: replace, batch_edit, multi-file edit
 
 **live switches**:
-The three per-agent booleans that select the tool surface at runtime: `read` (default on), `applyPatch` (default on) and `edit` (default off). A change remounts the agent's tool set without rebuilding the package.
+The five per-agent booleans that select the tool surface at runtime: `read` (default on), `applyPatch` (default on), `edit` (default off), `codegraph` (default off) and `diagnostics` (default off). A change remounts the agent's tool set without rebuilding the package.
 _Avoid_: release flags, modes
 
 **mutation profile**:
 One of the three supported combinations of the two mutation switches: apply_patch only, both write tools, or edit only. With both mutation switches off, no write tool is registered and the native-hide layer is not installed; the host's `write` remains visible.
 _Avoid_: build variant, tool mode
+
+**codegraph tools** (anchored graph query):
+The optional read-only tool surface over an index built by the external `codegraph` CLI (1.6.4+): `codegraph_explore`, `codegraph_node` and `codegraph_context` return source that is re-read from disk through the read tool's governed decode and served as `HASH│content` rows, while `codegraph_search`, `codegraph_callers`, `codegraph_callees`, `codegraph_impact` and `codegraph_implementations` answer with locations only and serve nothing. A block that does not verify byte-for-byte against disk is returned as the CLI printed it, never with a guessed anchor. The surface registers only while the `codegraph` switch is on ([ADR-0028](docs/adr/0028-codegraph-tools-spawn-cli-and-serve-anchors.md)).
+_Avoid_: codegraph MCP server, symbol graph, dependency graph
+
+**folded view**:
+A whole-file read mode (`mode: "folded"`) that serves the file's structural skeleton instead of its text: one row per syntax item in file order, the item's opening line verbatim, and its first and last anchors — `HASH│opening line` for a single-line item, `HASH1..HASH2│opening line` for a multi-line one. An item is the language's decorated scope (wrapper plus leading doc comment), so replacing a whole item owns its docs too. Contiguous lines no retained item covers collapse into ONE gap row, `HASH1..HASH2│… (N lines) …`: the edges are served, the interior is not. `foldDepth` (1–3, default 1) sets the fold depth and is refused unless `mode: "folded"`; folded is whole-file, so `offset`/`limit`/`windows` are refused, and it is fail-open — no grammar, a cold grammar, a parse failure or an empty file fall back to the served page with one note row naming the reason ([ADR-0029](docs/adr/0029-folded-read-mode-and-range-rows.md)).
+_Avoid_: outline read, skeleton dump, compressed read
+
+**auto indent** (`indent: "auto"`):
+An `edit` item modifier (default `as-is`) that re-bases the replacement's indentation: the payload's common leading-whitespace prefix is stripped and the leading whitespace of the `anchor_from` line is applied instead, with blank lines untouched. It is refused together with `text_ref` or a deletion (`text: ""`), and the applied change is reported in the call's notes channel ([ADR-0030](docs/adr/0030-edit-auto-indent.md)).
+_Avoid_: reformat, payload reindent, format-on-write
+
+**expand to item** (`expand: "item"`):
+An `edit` item modifier that replaces the whole innermost enclosing syntax item — leading doc comment and attributes through the matching closing brace — instead of only the named rows. The item names only `anchor_from` (an `anchor_to` is refused) and must be the only item in the call; an unsupported file or grammar refuses with `[E_EXPAND_UNAVAILABLE]` and writes nothing ([ADR-0031](docs/adr/0031-edit-expand-to-item.md)).
+_Avoid_: whole-block edit, scope replace, block replace
+
+**diagnostics tool**:
+The optional `diagnostics` tool that runs a project toolchain — `cargo check`, `cargo clippy` or `tsc` — with no shell and a 120 s budget, then serves each reported line ± `contextLines` through the read seam, so the rows are `HASH│content` anchors `edit`/`apply_patch` accept with no separate `read`. Expected failures (missing toolchain, missing `tsconfig.json`/`jsconfig.json`, timeout, non-zero exit, unparseable output) are successful text results; only an out-of-enum `tool` is a hard argument error. Registered only while the `diagnostics` switch is on ([ADR-0032](docs/adr/0032-anchored-diagnostics-tool.md)).
+_Avoid_: linter, compile check, error report
 
 **patch line**:
 A 1-based line number in the submitted patch text. Every syntax, matching and served-anchor problem names the patch line that caused it.

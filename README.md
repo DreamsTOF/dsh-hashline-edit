@@ -14,6 +14,8 @@ The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-e
 | Node.js | ≥ 24.0.0 |
 | pnpm | 12.x |
 | DeepSeek Harness | plugin-capable build; developed and tested against **DSH 0.2.2-rc.3**; host packages are declared as peer dependencies with range `>=0.2.2-rc.1 <0.2.3-0` |
+| codegraph CLI | ≥ 1.6.4 — optional; needed only for the eight `codegraph_*` graph tools ([Codegraph tools](#codegraph-tools)) |
+| Rust / TypeScript toolchain | optional; needed only for the `diagnostics` tool — `cargo` on `PATH`, and TypeScript from the project's `node_modules/typescript` or a `tsc` on `PATH` |
 
 ### Anchor width (3 or 4)
 
@@ -89,13 +91,15 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 
 ### Live switches and profiles
 
-`read`, `applyPatch` and `edit` are three live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool.
+`read`, `applyPatch`, `edit`, `codegraph` and `diagnostics` are five live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `codegraph` registers the optional codegraph graph tools ([Codegraph tools](#codegraph-tools)); `diagnostics` registers the anchored `diagnostics` tool ([diagnostics](#diagnostics)).
 
 | Switch | Default | Effect |
 | --- | --- | --- |
 | `read` | `true` | Register the hash-anchored `read` tool and its shell/grep views. |
 | `applyPatch` | `true` | Register the `apply_patch` tool. |
 | `edit` | `false` | Register the anchored range `edit` tool. |
+| `codegraph` | `false` (`cordis.patch.yml` ships `true`) | Register the eight `codegraph_*` graph tools and the `tool:codegraph` prompt section. |
+| `diagnostics` | `false` (`cordis.patch.yml` ships `true`) | Register the `diagnostics` tool and the `tool:diagnostics` prompt section. |
 
 The two mutation switches form three supported profiles. With both mutation switches off, neither write tool is registered and the native-hide layer is not installed; the native editors and the host's built-in `write` stay visible. Each snippet below is the `config` block of the `dsh-hashline-edit` row:
 
@@ -110,6 +114,12 @@ config: { read: true, applyPatch: true, edit: true }
 config: { read: true, applyPatch: false, edit: true }
 ```
 
+`codegraph` and `diagnostics` are the two optional surfaces: neither changes which write tools register, both default to `false` in the schema while `cordis.patch.yml` ships them `true`, and both need something outside the package — an index for `codegraph` ([Codegraph tools](#codegraph-tools)), a project toolchain for `diagnostics` ([diagnostics](#diagnostics)). `codegraphPath` is a config key, not a switch: `""` (the default) uses the first runnable `codegraph` on `PATH`, and any other value pins an executable outside `PATH`.
+
+| Config key | Default | Effect |
+| --- | --- | --- |
+| `codegraphPath` | `""` | Config key (not a switch): pin an executable outside `PATH`; empty uses the first runnable `codegraph` on `PATH`. |
+
 ### `read`
 
 ```ts
@@ -121,14 +131,16 @@ read({
     | { offset: number; limit: number }
     | { around_anchor: string; radius?: number }   // radius defaults to 10
   >,
-  mode?: "served" | "verbatim", // default "served"
+  mode?: "served" | "verbatim" | "folded", // default "served"
+  foldDepth?: number,           // 1-3, default 1; only with mode: "folded"
 })
 ```
 
 - **Served mode** returns one `HASH│content` row per line and records every shown row as a lease for this session. A windowed read also includes a `[Lines A-B of N total]` page header. Every row shown is usable by one subsequent `apply_patch` or `edit`, even when the windows are far apart.
 - **Verbatim mode** returns the same page as plain text with no anchors and serves nothing; an `apply_patch` identity hunk or an `edit` item cannot target those lines.
+- **Folded mode** is the whole-file structural skeleton (`mode: "folded"`): one row per syntax item in file order, the item's opening line verbatim, and the item's first and last anchors — `HASH│opening line` for a single-line item, `HASH1..HASH2│opening line` for a multi-line one. An item is the language's decorated scope (wrapper plus leading doc comment), so a whole-item replacement owns the docs too. Lines no retained item covers collapse into ONE gap row per contiguous run, `HASH1..HASH2│… (N lines) …`: the edges are served, the interior is not. `foldDepth` (1–3, default 1) sets the fold depth; it is refused unless `mode: "folded"`, and `offset`/`limit`/`windows` are refused with folded (`E_BAD_PAYLOAD`). The page header is `[Folded view, N items, M lines elided: file (X lines total)]`. Folded is fail-open: no grammar, a cold grammar, a parse failure or an empty file fall back to the ordinary served page with one note row naming the reason — never a guessed anchor ([ADR-0029](docs/adr/0029-folded-read-mode-and-range-rows.md)).
 - A small requested window — up to 61 lines after folding — may widen to its enclosing function, method, class, section or paragraph; a `[widened …]` note names the block that was served. Expansion applies in both modes. Languages: TypeScript/TSX, Python, Go, Rust, Java and Vue through pinned tree-sitter wasm grammars (all seven ship inside the package under `grammars/` and are verified against a committed SHA-256; the lazy download only covers a manifest entry with no shipped asset), plus Bash through the existing `unbash` parser (no wasm). Vue widens a top-level `template`/`script`/`style` block without parsing embedded JS/TS. SQL is not supported: real migrations largely fail to parse and `.tql` is a Java template, not SQL (see [`docs/spec/sql-vue-feasibility-gate.md`](docs/spec/sql-vue-feasibility-gate.md)).
-- `offset`/`limit` and `windows` are page requests, not anchors: only `served` output grants mutation leases.
+- `offset`/`limit` and `windows` are page requests, not anchors: only anchored output grants a mutation lease, and `folded` is whole-file, so it accepts none of the three.
 
 ### `apply_patch`
 
@@ -187,6 +199,46 @@ The anchored range writer. One call targets one file and carries one ordered `ed
 ```
 
 Each item names one inclusive bare anchor, `anchor_from`, and exactly one payload: `text` is the replacement content (`""` deletes the range), or `text_ref` is a served span read in `copy` or `cut` mode. A multi-line range adds the optional second anchor `anchor_to` (the last line, inclusive), so a single-line edit omits it and the target is the one line `anchor_from` names — spelling `anchor_from === anchor_to` still validates. A `text_ref` span always names both bounds. Optional `at` is `in-place` by default; `before` / `after` insert at the boundary and require a single-line target. A `text_ref.file` may name another served file as the copy/cut source, and `cut` also retires those source lines; the call's own target remains one file. The retired item-level `file` field is not part of the payload — an old multi-file item shape is refused with `[E_BAD_PAYLOAD]`, and a different target file is a different call. The call commits as one transaction and writes one undo record for recovery; undo is not exposed as a model tool. A pure insertion can instead carry its own payload slot: `after` places the given lines immediately below the single line `anchor_from` names and `before` places them above, without restating the anchor line (`at` + `text` is the older spelling of the same insertion).
+
+- **`indent: "auto"`** (default `as-is`) re-bases the payload's indentation: the common leading-whitespace prefix of `text` is stripped and the leading whitespace of the `anchor_from` line is applied instead, with blank lines untouched. It is refused together with `text_ref` or a deletion (`text: ""`), and the applied change is reported in the call's notes channel ([ADR-0030](docs/adr/0030-edit-auto-indent.md)).
+- **`expand: "item"`** replaces the whole innermost enclosing syntax item — leading doc comment and attributes through the matching closing brace — instead of only the named rows. It names only `anchor_from` (an `anchor_to` is refused) and must be the only item in the call; an unsupported file or grammar refuses with `[E_EXPAND_UNAVAILABLE]` and writes nothing. Normal undo, diff and served rows still apply ([ADR-0031](docs/adr/0031-edit-expand-to-item.md)).
+
+### codegraph tools
+
+Eight read-only tools over a repository indexed by the external `codegraph` CLI, one process per call. Three return source, five return locations only:
+
+| Tool | CLI call | Returns |
+| --- | --- | --- |
+| `codegraph_explore` | `codegraph explore <query> [--max-files N] -p <project>` | source, as `HASH│content` rows |
+| `codegraph_node` | `codegraph node [symbol] [-f file] [--offset N] [--limit N] [--symbols-only] -p <project>` | source, as `HASH│content` rows |
+| `codegraph_context` | `codegraph context <task> [-n N] [--no-code] -p <project>` | source, as `HASH│content` rows |
+| `codegraph_search` | `codegraph query <search> [-k kind] [-l N] -p <project>` | locations only |
+| `codegraph_callers` | `codegraph callers <symbol> [-f file] [-l N] -p <project>` | locations only |
+| `codegraph_callees` | `codegraph callees <symbol> [-f file] [-l N] -p <project>` | locations only |
+| `codegraph_impact` | `codegraph impact <symbol> [-f file] [-d depth] -p <project>` | locations only |
+| `codegraph_implementations` | `codegraph implementations <symbol> [-f file] [-d depth] -p <project>` | locations only |
+
+- **Anchored source.** `explore`, `node` and `context` output is re-read from disk through the same governed decode `read` uses and served through the same seam, so the printed source arrives as `HASH│content` rows `apply_patch` and `edit` accept directly. A block that does not verify byte-for-byte against disk is returned exactly as codegraph printed it — never with a guessed anchor.
+- **Project resolution.** An explicit `projectPath` tool argument wins; otherwise the nearest `.codegraph` at or above the session working directory. An ancestor index is accepted only when that ancestor is a repository root (has `.git`), so a `.codegraph` in a home directory cannot capture unrelated directories; a nested repository without its own index is reported as unindexed instead of being answered by a parent index.
+- **Expected failures are text results, not tool errors.** A missing CLI (guidance naming `codegraphPath` and the install step), no index (indexing is the user's decision — ask before `codegraph init`), the 120 s timeout, a non-zero exit (the CLI's stderr is reported) and empty output (a hint to `codegraph sync`) all return a normal successful result carrying that guidance.
+- **Requires codegraph ≥ 1.6.4** and an index built by it: `context` and `implementations` ship in 1.6.4, and a stale index is refreshed with `codegraph sync`.
+
+The surface is a subprocess, not an imported library and not an MCP server: the CLI prints exactly the rendering the codegraph MCP server returns, so the host carries no second module graph, worker pool or daemon — and serving that text through this plugin's read seam is what makes it editable. The tools register only while `codegraph: true`; see [Live switches and profiles](#live-switches-and-profiles).
+
+### diagnostics
+
+Runs the project's own toolchain and serves what it reports as anchors — one call is compile, diagnose and locate in a single round trip.
+
+| Parameter | Type | Effect |
+| --- | --- | --- |
+| `tool` | required; `"cargo-check"` \| `"cargo-clippy"` \| `"tsc"` | Which toolchain to run. Any other value is a hard argument error. |
+| `cwd` | `string` | Project directory; defaults to the session working directory. |
+| `contextLines` | `1`–`10`, default `2` | Lines of context served above and below each reported line. |
+| `maxDiagnostics` | `1`–`100`, default `20` | Diagnostics served; a larger request is clamped. |
+
+- **Anchored rows, not a compiler dump.** Each reported line plus ±`contextLines` is served through the read seam, byte-identical to a read page, so the rows are `HASH│content` anchors `edit` and `apply_patch` accept with no separate `read`. The page header is `N diagnostics (X errors, Y warnings) from <tool> in <cwd>`, and each diagnostic opens with its own line, e.g. `error[E0308] mismatched types — crates/x/src/queue.rs:4:9`, before its rows ([ADR-0032](docs/adr/0032-anchored-diagnostics-tool.md)).
+- **Expected failures are text results, not tool errors.** A missing toolchain, a missing `tsconfig.json`/`jsconfig.json` for `tsc`, the 120 s budget, a non-zero exit and output that does not parse (the raw tail is shown) all return a normal successful result carrying that guidance. Only a `tool` outside the enum is a hard argument error.
+- **No shell.** `cargo` comes from `PATH`; `tsc` prefers `node_modules/typescript/bin/tsc`, walking up from `cwd`, then a `tsc` on `PATH`. The tool is registered only while `diagnostics: true`, and its brief is `prompts/diagnostics-guidelines.md`.
 
 ## Shell view
 
@@ -249,6 +301,7 @@ Every refusal carries a bracketed code; `src/domain-errors.ts` is the source of 
 | `[E_BAD_PAYLOAD]` | Malformed or unknown tool payload; nothing is written. |
 | `[E_BATCH_ABORT]` | A batch item failed; the whole batch was not applied. |
 | `[E_EMPTY_RANGE]` | The patch would empty a non-empty file; use `write`. |
+| `[E_EXPAND_UNAVAILABLE]` | The target file or grammar cannot resolve an enclosing item for `expand: "item"`; nothing is written. |
 | `[E_FOREIGN_ANCHOR]` | The anchor belongs to a different file. |
 | `[E_INTERNAL_INVARIANT]` | An internal invariant was violated. |
 | `[E_LARGE_FILE]` | The file exceeds the served line or byte budget. |

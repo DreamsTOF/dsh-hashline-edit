@@ -33,6 +33,9 @@ import { registerShellHook } from "./shell-hook.js";
 import { buildApplyPatchTool } from "./tools/apply-patch.js";
 import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
 import { buildEditTool } from "./tools/edit.js";
+import { resolveCodegraphInvocation } from "./codegraph/cli.js";
+import { buildCodegraphTools } from "./codegraph/tools.js";
+import { buildDiagnosticsTools } from "./diagnostics/tools.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
 
@@ -48,12 +51,15 @@ export const inject = ["agents", "tools", "systemPrompt"];
 /**
  * The row's editable config schema. Exporting `Config` is what makes the host
  * expose `dsh-hashline-edit#dsh-hashline-edit` as a writable settings namespace,
- * so the Plugins-page card can render its three switches and write them back.
+ * so the Plugins-page card can render its live switches and write them back.
  */
 export const Config = Schema.object({
   read: Schema.boolean().default(true).volatile(),
   applyPatch: Schema.boolean().default(true).volatile(),
   edit: Schema.boolean().default(false).volatile(),
+  codegraph: Schema.boolean().default(false).volatile(),
+  codegraphPath: Schema.string().default("").volatile(),
+  diagnostics: Schema.boolean().default(false).volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -78,13 +84,36 @@ export interface PluginConfig {
    * mutation queue with `apply_patch`; both may be on at once.
    */
   edit?: boolean;
+  /**
+   * Expose the codegraph graph tools (`codegraph_explore`, `codegraph_node`,
+   * `codegraph_context`, `codegraph_search`, `codegraph_callers`, `codegraph_callees`,
+   * `codegraph_impact`, `codegraph_implementations`). Defaults to false; they need the
+   * external `codegraph` CLI (1.6.4+) and a repository indexed by it. The three source
+   * tools serve their blocks as `HASH│content` rows, so their files are editable by anchor.
+   */
+  codegraph?: boolean;
+  /**
+   * Executable used for codegraph calls. Empty uses the first `codegraph` on `PATH`;
+   * set it when the CLI lives outside `PATH` or a specific install must be pinned.
+   */
+  codegraphPath?: string;
+  /**
+   * Expose the `diagnostics` tool: run `cargo check`, `cargo clippy` or `tsc` over a project
+   * and return its errors and warnings as `HASH│content` rows served around each reported
+   * line, so the following `edit`/`apply_patch` needs no separate `read`. Defaults to false;
+   * it needs that toolchain on the machine, and a missing one is reported as call text.
+   */
+  diagnostics?: boolean;
 }
 
-/** The three feature switches after the shipped defaults are applied. */
+/** The feature switches after the shipped defaults are applied. */
 export interface ResolvedSwitches {
   readonly read: boolean;
   readonly applyPatch: boolean;
   readonly edit: boolean;
+  readonly codegraph: boolean;
+  readonly codegraphPath: string;
+  readonly diagnostics: boolean;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -105,13 +134,34 @@ function switchValue(value: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
-/** Resolve the plugin's three switches with the shipped defaults: read and apply_patch on, edit off. */
+/** Read a string switch, unwrapping a host volatile reference when one is passed. */
+function stringValue(value: unknown, fallback: string): string {
+  if (typeof value === "string") return value;
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { get?: unknown }).get === "function"
+  ) {
+    try {
+      const inner = (value as { get(): unknown }).get();
+      return typeof inner === "string" ? inner : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+/** Resolve the plugin's switches with the shipped defaults: read and apply_patch on, edit, codegraph and diagnostics off. */
 export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   const fields = config as Record<string, unknown>;
   return {
     read: switchValue(fields.read, true),
     applyPatch: switchValue(fields.applyPatch, true),
     edit: switchValue(fields.edit, false),
+    codegraph: switchValue(fields.codegraph, false),
+    codegraphPath: stringValue(fields.codegraphPath, ""),
+    diagnostics: switchValue(fields.diagnostics, false),
   };
 }
 
@@ -196,6 +246,25 @@ export function installAgentTools(
           disposers.push(edit.dispose);
         }
       }
+      if (switches.codegraph) {
+        // WHY: a missing CLI must not remove the schemas — the call itself explains what
+        // WHY: to install, and an absent tool would silently send the model back to grep.
+        const codegraph = {
+          resolution: resolveCodegraphInvocation({ explicitPath: switches.codegraphPath }),
+        };
+        for (const definition of buildCodegraphTools(deps, codegraph)) {
+          const dispose = registerToolQuietly(rootCtx, agent, definition, "codegraph");
+          if (dispose !== undefined) disposers.push(dispose);
+        }
+      }
+      if (switches.diagnostics) {
+        // WHY: the same lane as codegraph — a missing toolchain is call text, so the schema
+        // WHY: registers unconditionally and the model gets guidance instead of a silent gap.
+        for (const definition of buildDiagnosticsTools(deps)) {
+          const dispose = registerToolQuietly(rootCtx, agent, definition, "diagnostics");
+          if (dispose !== undefined) disposers.push(dispose);
+        }
+      }
       if (registered.length > 0) {
         // WHY: the hide layer is installed only after a replacement registered — hiding the
         // WHY: native editors without one would leave the profile with no precise-edit entry
@@ -265,6 +334,32 @@ function registerMutationTool(
       }; the tool and the native-tool hide layer stay off for this agent`,
     );
     return null;
+  }
+}
+
+/**
+ * Register one optional tool definition, keeping the rest of the toolset alive when its
+ * name is already taken by the composition. Unlike the mutation tools this lane has no
+ * fallback: a collision turns that one schema off for this agent and warns.
+ */
+function registerToolQuietly(
+  rootCtx: Context,
+  agent: Agent,
+  definition: ToolDefinition,
+  lane: string,
+): (() => void) | undefined {
+  try {
+    const agentTools = toolsOfAgent(agent);
+    if (agentTools === undefined) throw new Error("agent tools registry is unavailable");
+    return agentTools.register(definition);
+  } catch (error) {
+    warnVia(
+      rootCtx,
+      `${lane} tool registration failed for agent ${agent.id} (${definition.name}): ${
+        error instanceof Error ? error.message : String(error)
+      }; that tool stays off for this agent`,
+    );
+    return undefined;
   }
 }
 
@@ -365,6 +460,35 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
         if (switches.edit) {
           disposers.push(rootCtx.tools.register(buildEditTool(rootDeps)));
         }
+        if (switches.codegraph) {
+          const codegraph = {
+            resolution: resolveCodegraphInvocation({ explicitPath: switches.codegraphPath }),
+          };
+          for (const definition of buildCodegraphTools(rootDeps, codegraph)) {
+            try {
+              disposers.push(rootCtx.tools.register(definition));
+            } catch (error) {
+              rootCtx.logger.warn(
+                `dsh-hashline-edit: root codegraph tool registration failed for ${definition.name}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              );
+            }
+          }
+        }
+        if (switches.diagnostics) {
+          for (const definition of buildDiagnosticsTools(rootDeps)) {
+            try {
+              disposers.push(rootCtx.tools.register(definition));
+            } catch (error) {
+              rootCtx.logger.warn(
+                `dsh-hashline-edit: root diagnostics tool registration failed for ${definition.name}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              );
+            }
+          }
+        }
       } catch (error) {
         disposeReverse(disposers);
         rootCtx.logger.warn(
@@ -428,7 +552,7 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       }
     }
   });
-  // WHY: the three switches are volatile, so saving them updates the running
+  // WHY: the switches are volatile, so saving them updates the running
   // WHY: fiber's references in place instead of reloading it. React to that
   // WHY: by re-mounting every live agent with the new snapshot — real-time.
   const onEvent = rootCtx.on as unknown as (event: string, handler: () => void) => unknown;

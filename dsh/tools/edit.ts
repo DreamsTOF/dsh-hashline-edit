@@ -5,7 +5,8 @@
  * mutation pipeline (`src/edit-tool.ts`), and this adapter maps the dsh call onto that seam.
  * The dsh-specific work is:
  *
- * - the wire payload is the upstream item (`text` / `text_ref` / `at`), admitted through
+ * - the wire payload is the upstream item (`text` / `text_ref` / `after` / `before` / `at`, plus the
+ *   `indent` and `expand` modifiers), admitted through
  *   `src/payload-contract.ts` — the schema below only teaches the model the shape;
  * - execution facts come from the dsh call (`exec.agent.session` and the live working directory),
  *   mapped once in `./context.ts`;
@@ -24,6 +25,7 @@ import { createEditTool } from "../../src/edit-tool.js";
 import { prepareEditArguments } from "../../src/payload-contract.js";
 import { loadP } from "../../src/prompts.js";
 import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
+import type { SpanProvider } from "../../src/read-expansion/span-expansion.js";
 import { stopwatch } from "../metrics/events.js";
 import {
   changedLinesOf,
@@ -166,6 +168,28 @@ const EDIT_PARAMETERS = {
             { type: "null" },
           ],
         },
+        indent: {
+          oneOf: [
+            {
+              type: "string",
+              enum: ["as-is", "auto"],
+              description:
+                '"auto" re-bases the payload on the leading whitespace of the anchor_from line; "as-is" (the default) writes it verbatim',
+            },
+            { type: "null" },
+          ],
+        },
+        expand: {
+          oneOf: [
+            {
+              type: "string",
+              enum: ["item"],
+              description:
+                '"item" replaces the whole syntax item that contains anchor_from (leading doc comment through closing brace); takes only anchor_from and text',
+            },
+            { type: "null" },
+          ],
+        },
       },
     },
   },
@@ -211,16 +235,30 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
   return files;
 }
 
-/**
- * Build the dsh `edit` tool for one agent install.
- * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
- * @returns a registry-ready dsh tool definition named `edit`.
- */
 /** The tool description; the prompt source is `prompts/edit.md`, read at load time. */
 const EDIT_TOOL_DESCRIPTION = loadP("../prompts/edit.md");
 
-export function buildEditTool(deps: ToolDependencies): ToolDefinition {
-  const tool = createEditTool();
+/**
+ * Optional seams of the dsh edit adapter; `spanProvider` overrides the AST span provider an
+ * `expand: "item"` payload reads (ADR-0031).
+ */
+export interface EditToolOptions {
+  spanProvider?: SpanProvider;
+}
+
+/**
+ * Build the dsh `edit` tool for one agent install.
+ * @param deps - the host seams this tool may touch; `sandbox` advertises and resolves escalation.
+ * @param options - optional span provider override for `expand: "item"`.
+ * @returns a registry-ready dsh tool definition named `edit`.
+ */
+export function buildEditTool(
+  deps: ToolDependencies,
+  options: EditToolOptions = {},
+): ToolDefinition {
+  const tool = createEditTool(
+    options.spanProvider === undefined ? {} : { spanProvider: options.spanProvider },
+  );
   const sandboxFields = deps.sandbox.escalationModes.length > 0 ? deps.sandbox.schemaFields() : {};
 
   return defineTool({

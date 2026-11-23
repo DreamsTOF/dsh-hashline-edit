@@ -11,6 +11,8 @@ import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { describe, expect, it } from "vitest";
 import { apply, inject, installAgentTools, name } from "./index.js";
+import { CODEGRAPH_TOOL_NAMES } from "./codegraph/tools.js";
+import { DIAGNOSTICS_TOOL_NAME } from "./diagnostics/tools.js";
 
 interface RegisteredSection {
   readonly name: string;
@@ -149,6 +151,34 @@ describe("dsh-hashline-edit host plugin", () => {
     root.fire(fake.agent);
 
     expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit"]);
+
+    fake.dispose();
+    expect(fake.toolNames()).toEqual([]);
+  });
+
+  it("adds the codegraph tools when the codegraph switch is on", () => {
+    const root = createFakeRoot();
+    apply(root.context, { codegraph: true });
+
+    const fake = createFakeAgent("agent-codegraph");
+    root.fire(fake.agent);
+
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", ...CODEGRAPH_TOOL_NAMES]);
+    expect(fake.sectionNames()).toContain("tool:codegraph");
+
+    fake.dispose();
+    expect(fake.toolNames()).toEqual([]);
+  });
+
+  it("adds the diagnostics tool when the diagnostics switch is on", () => {
+    const root = createFakeRoot();
+    apply(root.context, { diagnostics: true });
+
+    const fake = createFakeAgent("agent-diagnostics");
+    root.fire(fake.agent);
+
+    expect(fake.toolNames()).toEqual(["read", "apply_patch", DIAGNOSTICS_TOOL_NAME]);
+    expect(fake.sectionNames()).toContain("tool:diagnostics");
 
     fake.dispose();
     expect(fake.toolNames()).toEqual([]);

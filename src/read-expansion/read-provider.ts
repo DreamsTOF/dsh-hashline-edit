@@ -43,6 +43,15 @@ export function createReadSpanProvider(options: ReadSpanProviderOptions = {}): S
       if (isShellPath(file)) return bash.enclosingSpan(file, window);
       return ast.enclosingSpan(file, window);
     },
+    skeleton(file) {
+      // WHY: only the AST lane derives items; Markdown sections, paragraphs, data files and shell
+      // WHY: scripts carry no item grammar in this seam, so a folded read of one falls open.
+      if (isMarkdownPath(file) || isDataPath(file) || isPlainTextPath(file) || isShellPath(file)) {
+        return { refusal: "no_provider" };
+      }
+      const derive = ast.skeleton;
+      return derive === undefined ? { refusal: "no_provider" } : derive(file);
+    },
   };
   return withQualifiedNames(
     base,

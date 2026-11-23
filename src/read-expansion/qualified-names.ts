@@ -3,6 +3,7 @@
  * when one is injected; it never discovers, starts, installs or proposes a server.
  */
 import type { SpanProvider } from "./span-expansion.js";
+import type { SkeletonAnswer } from "./span-expansion.js";
 
 export interface QualifiedNameRequest {
   readonly file: string;
@@ -76,6 +77,12 @@ export function withQualifiedNames(
         // SAFETY: enrichment is advisory; any resolver failure leaves the parser label intact.
       }
       return span;
+    },
+    // WHY: a name resolver has nothing to say about an item list, so the skeleton is forwarded
+    // WHY: untouched instead of being dropped with the other members.
+    skeleton(file: string): SkeletonAnswer | Promise<SkeletonAnswer> {
+      const derive = provider.skeleton;
+      return derive === undefined ? { refusal: "no_provider" } : derive(file);
     },
   };
 }

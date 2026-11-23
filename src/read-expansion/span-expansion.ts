@@ -47,6 +47,26 @@ interface AnchorWindow {
 export type SpanWindow = OffsetWindow | AnchorWindow;
 
 /**
+ * One retained syntax item of a folded read: the 1-indexed, inclusive lines its span covers and its
+ * nesting level. The span is the language's decorated item — wrappers and leading documentation
+ * included — so a range built from it is the whole item an edit replaces or deletes.
+ */
+export interface SkeletonItem {
+  /** 1-indexed first line of the item's span. */
+  readonly startLine: number;
+  /** 1-indexed last line of the item's span. */
+  readonly endLine: number;
+  /** 1 is a top-level item; a declaration nested inside another item is one deeper. */
+  readonly depth: number;
+}
+
+/**
+ * What a skeleton attempt answered: the file's items in file order, or the typed reason it has no
+ * skeleton. A decline is not an error — the folded read renders the exact served page instead.
+ */
+export type SkeletonAnswer = { readonly items: readonly SkeletonItem[] } | SpanDecline;
+
+/**
  * The boundary provider seam. A provider may answer synchronously now and asynchronously once a
  * grammar has to be fetched, so the read path always awaits it. `around_anchor` windows reach the
  * provider already resolved to an offset window by `read` admission; the union documents the shape
@@ -58,6 +78,12 @@ export interface SpanProvider {
   readonly runtimeAbsent?: boolean;
   /** Start grammar fetches off the read path; session_start calls this without awaiting. */
   prefetch?: (cwd?: string) => void | Promise<void>;
+  /**
+   * Optional: the whole file's structural skeleton, for the folded read mode. A provider that can
+   * name a file's items answers them in file order; one that cannot declines with the same typed
+   * vocabulary `enclosingSpan` uses.
+   */
+  skeleton?(file: string): SkeletonAnswer | Promise<SkeletonAnswer>;
 }
 
 /**

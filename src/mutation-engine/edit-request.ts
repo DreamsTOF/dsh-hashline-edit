@@ -25,6 +25,10 @@ export type NormalizedEditItem = {
   at: Placement;
   payload: DesiredContent;
   file?: string;
+  /** Admitted `indent` mode (ADR-0030); absent is `"as-is"`. */
+  indent?: "auto";
+  /** Admitted `expand` mode (ADR-0031): the AST decides the target span's end. */
+  expand?: "item";
 };
 
 export type NormalizedEditRequest = {

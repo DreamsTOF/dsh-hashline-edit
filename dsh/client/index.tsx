@@ -1,7 +1,6 @@
 /**
  * The hashline bundle's browser half: one Plugins-page configuration card with
- * three live switches — read, apply_patch and undo.
- * three live switches — read, apply_patch and edit.
+ * five live switches — read, apply_patch, edit, codegraph and diagnostics.
  * The row also carries the saved values (see cordis.patch.yml). Saving from this
  * card writes the row config; the host then reloads the row, and the host-plane
  * plugin re-mounts every live agent with the new switches — so a flip takes
@@ -41,9 +40,9 @@ type Translator = (key: string, vars?: Record<string, string | number>) => strin
 /** One configuration view render, with the host-injected translator. */
 type SettingsProps = PluginConfigViewProps & { readonly t: Translator };
 
-/** The three switches, each with its config key, label key, hint key and default. */
+/** The switches, each with its config key, label key, hint key and default. */
 interface SwitchSpec {
-  readonly key: "read" | "applyPatch" | "edit";
+  readonly key: "read" | "applyPatch" | "edit" | "codegraph" | "diagnostics";
   readonly label: string;
   readonly hint: string;
   readonly fallback: boolean;
@@ -53,6 +52,8 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: "read", label: "swRead", hint: "swReadHint", fallback: true },
   { key: "applyPatch", label: "swApplyPatch", hint: "swApplyPatchHint", fallback: true },
   { key: "edit", label: "swEdit", hint: "swEditHint", fallback: false },
+  { key: "codegraph", label: "swCodegraph", hint: "swCodegraphHint", fallback: false },
+  { key: "diagnostics", label: "swDiagnostics", hint: "swDiagnosticsHint", fallback: false },
 ];
 
 const en = {
@@ -64,6 +65,12 @@ const en = {
   swEdit: "Edit (anchored ranges)",
   swEditHint:
     "Expose the single-file edit tool: N anchored range items in one call. It shares anchors, the store and the mutation queue with apply_patch.",
+  swCodegraph: "Codegraph tools",
+  swCodegraphHint:
+    "Expose the eight codegraph graph tools; explore, node and context serve their source as hash rows. Needs the codegraph CLI (1.6.4+); set codegraphPath in the row config to pin an executable outside PATH.",
+  swDiagnostics: "Diagnostics",
+  swDiagnosticsHint:
+    "Expose the diagnostics tool: run cargo check/clippy or tsc and get the reported lines back as hash rows. Needs that toolchain on the machine; a missing one is reported as call text.",
   groupTools: "Hashline tools",
   groupToolsHint: "Toggle each tool live. Turning one off restores the host's own tool.",
   save: "Save",
@@ -73,7 +80,7 @@ const en = {
   rejected: "The host refused this save; reset and review your changes.",
   loading: "Loading host settings…",
   unavailable: "Enable this row with the built-in switch to edit its settings.",
-  rowSummary: "Read, apply_patch and edit switches.",
+  rowSummary: "Read, apply_patch, edit, codegraph and diagnostics switches.",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -85,6 +92,12 @@ const zh: Record<keyof typeof en, string> = {
   swEdit: "区间编辑",
   swEditHint:
     "启用单文件 edit 工具：一次调用提交 N 处锚定区间修改；与 apply_patch 共用锚点、存储与变更队列。",
+  swCodegraph: "Codegraph 图谱工具",
+  swCodegraphHint:
+    "启用 8 个 codegraph 图谱工具；explore、node、context 返回的源码会直接带上哈希锚点。需要 codegraph CLI（1.6.4+）；不在 PATH 时在行配置里设置 codegraphPath。",
+  swDiagnostics: "编译诊断",
+  swDiagnosticsHint:
+    "启用 diagnostics 工具：跑 cargo check/clippy 或 tsc，把报错行作为哈希行返回。需要机器上有对应工具链；缺失时以文本提示返回。",
   groupTools: "Hashline 工具",
   groupToolsHint: "实时切换每个工具；关闭后恢复宿主自带工具。",
   save: "保存",
@@ -94,7 +107,7 @@ const zh: Record<keyof typeof en, string> = {
   rejected: "宿主拒绝了此次保存；请重置后重新检查更改。",
   loading: "正在加载宿主设置…",
   unavailable: "请先用内置开关启用此行后再编辑设置。",
-  rowSummary: "读取、apply_patch 与区间编辑开关。",
+  rowSummary: "读取、apply_patch、区间编辑、codegraph 与 diagnostics 开关。",
 };
 
 const CSS = `
@@ -119,7 +132,7 @@ const CSS = `
 .hashline-note { margin:0; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-tertiary,#888); }
 `;
 
-/** Read the three switch values out of the saved row config, applying defaults for absent keys. */
+/** Read the switch values out of the saved row config, applying defaults for absent keys. */
 function readValues(value: Record<string, unknown>): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   for (const spec of SWITCHES) {

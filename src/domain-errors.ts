@@ -57,7 +57,8 @@ export type DomainErrorCode =
   | "E_INTERNAL_INVARIANT"
   // WHY: apply_patch's two genuinely new codes (E_STALE_ANCHOR already exists above).
   | "E_PATCH_SYNTAX"
-  | "E_UNIQUE_MATCH";
+  | "E_UNIQUE_MATCH"
+  | "E_EXPAND_UNAVAILABLE";
 
 /**
  * The registered tool whose call produced an `E_BAD_PAYLOAD`. WHY the registered name: the model
@@ -132,6 +133,17 @@ const RANGE_CAUSES: readonly RangeCause[] = [
 export function isRangeCause(value: unknown): value is RangeCause {
   return typeof value === "string" && (RANGE_CAUSES as readonly string[]).includes(value);
 }
+
+/**
+ * Why `expand: "item"` could not place the anchor in one syntax item (ADR-0031). Registry-owned so
+ * the payload union and its renderer cannot drift; the AST provider's own refusal vocabulary stays
+ * internal to the expansion seam and never reaches the model.
+ */
+export type ExpandUnavailableReason =
+  | "non-code"
+  | "grammar-unavailable"
+  | "no-enclosing-item"
+  | "stale-content";
 
 export interface ErrorPayloadMap {
   E_BAD_PAYLOAD: {
@@ -274,6 +286,11 @@ export interface ErrorPayloadMap {
     servedRows?: ServedRow[];
     servedBlock?: string;
   };
+  E_EXPAND_UNAVAILABLE: {
+    path: string;
+    line: number;
+    reason: ExpandUnavailableReason;
+  };
 }
 
 export interface CodeSpec<P> {
@@ -330,6 +347,36 @@ function unsupportedFormat(payload: ErrorPayloadMap["E_UNSUPPORTED_FILE"]): stri
     return `Path is an image file: ${payload.path}.`;
   }
   return `Path is a binary file: ${payload.path} (${payload.description ?? "binary"}).`;
+}
+/**
+ * Model-facing text for `E_EXPAND_UNAVAILABLE`: one clause per refused cause, facts only — the
+ * remedy is a different payload shape, so no `Options:` block is served (ADR-0047).
+ */
+function expandUnavailableFormat(payload: ErrorPayloadMap["E_EXPAND_UNAVAILABLE"]): string {
+  const where = `line ${payload.line} of ${payload.path}`;
+  if (payload.reason === "non-code") {
+    return (
+      `"expand": "item" is unavailable at ${where}: the shipped syntax grammars serve rust, ` +
+      `typescript, tsx, vue, python, go and java files only. Nothing was written.`
+    );
+  }
+  if (payload.reason === "grammar-unavailable") {
+    return (
+      `"expand": "item" is unavailable at ${where}: this host has no syntax grammar for the ` +
+      `file. Nothing was written.`
+    );
+  }
+  if (payload.reason === "stale-content") {
+    return (
+      `"expand": "item" is unavailable at ${where}: the resolved syntax item no longer ` +
+      `contains the anchor line. Nothing was written.`
+    );
+  }
+  return (
+    `"expand": "item" is unavailable at ${where}: no single syntax item contains that line — ` +
+    `it sits outside every item (imports, file header) or the syntax tree could not resolve one. ` +
+    `Nothing was written.`
+  );
 }
 
 function accessFormat(payload: ErrorPayloadMap["E_ACCESS"]): string {
@@ -609,6 +656,10 @@ export const ERROR_REGISTRY: { [K in DomainErrorCode]: CodeSpec<ErrorPayloadMap[
   E_UNIQUE_MATCH: {
     audience: "MODEL",
     format: ({ message }) => message,
+  },
+  E_EXPAND_UNAVAILABLE: {
+    audience: "MODEL",
+    format: expandUnavailableFormat,
   },
 };
 

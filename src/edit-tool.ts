@@ -17,6 +17,15 @@ import { execute as engineExecute, preview as enginePreview } from "./mutation-e
 import { isMutationSuccess } from "./mutation-result.js";
 import { attachEnvelope } from "./error-envelope.js";
 
+import type { SpanProvider } from "./read-expansion/span-expansion.js";
+/**
+ * The optional seams of the edit use case. `spanProvider` overrides the AST span provider an
+ * `expand: "item"` payload reads (ADR-0031); absent uses the engine's lazily created AST provider.
+ */
+export interface EditToolOptions {
+  spanProvider?: SpanProvider;
+}
+
 type EditToolContext = {
   cwd: string;
   sessionManager?: { getSessionId(): string };
@@ -42,7 +51,7 @@ export interface EditTool {
   preview(request: unknown, cwd: string, ctx: PreviewContext): Promise<PreviewResult>;
 }
 
-export function createEditTool(): EditTool {
+export function createEditTool(options: EditToolOptions = {}): EditTool {
   return {
     async execute(params, signal, ctx) {
       const canonical = normReq(params);
@@ -57,6 +66,7 @@ export function createEditTool(): EditTool {
         // SAFETY: signal is AbortSignal | undefined at pi boundary — runtime check via engine's abortIf
         ...(signal !== undefined ? { signal } : {}),
         sessionKey,
+        ...(options.spanProvider !== undefined ? { spanProvider: options.spanProvider } : {}),
       });
       if (isMutationSuccess(result)) {
         // SAFETY: toolResult is validated by isMutationSuccess discriminated union guard
@@ -92,6 +102,7 @@ export function createEditTool(): EditTool {
         const result = await enginePreview(normalized as NormalizedEditRequest, cwd, {
           accessMode: constants.R_OK,
           sessionKey: sessionKeyFor(ctx),
+          ...(options.spanProvider !== undefined ? { spanProvider: options.spanProvider } : {}),
         });
         if (!isMutationSuccess(result)) {
           return { error: result.message };

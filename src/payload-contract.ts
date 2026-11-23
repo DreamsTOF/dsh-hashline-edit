@@ -35,6 +35,16 @@ type EditItem = {
   after?: string;
   /** Insertion content placed immediately BEFORE the target line; the line itself is never rewritten. */
   before?: string;
+  /**
+   * (ADR-0030) Re-base a `text` / `after` / `before` payload on the leading whitespace of the line
+   * `anchor_from` names. Absent (or `"as-is"`) writes the payload exactly as submitted.
+   */
+  indent?: "as-is" | "auto";
+  /**
+   * (`ADR-0031`) Replace the whole syntax item that contains `anchor_from`: the AST decides the span's
+   * end, so `anchor_to` is refused and only an in-place `text` payload is accepted.
+   */
+  expand?: "item";
 };
 
 type EditMode = "general" | "literal";
@@ -78,6 +88,10 @@ type NormalizedEditItem = {
   target: AnchorSpan;
   at: Placement;
   payload: DesiredContent;
+  /** Admitted `indent` mode (ADR-0030); absent is `"as-is"`. */
+  indent?: "auto";
+  /** Admitted `expand` mode (ADR-0031): the AST decides the target span's end. */
+  expand?: "item";
 };
 
 export type NormalizedEditRequest = {
@@ -109,7 +123,7 @@ function isNormalizedEdit(input: unknown): input is Record<string, unknown> {
 }
 
 const ITEM_SHAPE =
-  "an item is exactly { anchor_from, anchor_to?, text[, at] }, { anchor_from, anchor_to?, text_ref[, at] }, or { anchor_from, anchor_to?, after | before }";
+  'an item is one payload over its anchor pair — `text` (optionally with `indent: "auto"` and, alone, `expand: "item"`), `text_ref`, or one insertion slot `after`/`before` (optionally with `indent: "auto"`) — plus optional `at`';
 
 const EDIT_PAYLOAD_HINT =
   "Edit must be called with exactly one payload per item, and each call edits ONE file. Use the canonical payload " +
@@ -122,7 +136,10 @@ const EDIT_PAYLOAD_HINT =
   'always required, and whose "file" may name another served file as the copy/cut source), or an insertion slot ' +
   '"after"/"before" (the exact lines to insert below/above the single anchor line, which is never restated); optional ' +
   '"at" is "in-place" (default), "before" or "after" (single-line resolved target only); optional "mode" is ' +
-  '"general" (default, reproduced served rows are refused) or "literal" (declared literal content).';
+  '"general" (default, reproduced served rows are refused) or "literal" (declared literal content); optional ' +
+  '"indent": "auto" re-bases a "text"/"after"/"before" payload on the leading whitespace of the line ' +
+  '"anchor_from" names, and optional "expand": "item" replaces the whole syntax item around "anchor_from" ' +
+  '(in-place "text" only: "anchor_to" is refused because the AST decides the end).';
 function describeReceived(input: unknown): string {
   if (input === undefined) return "Received no arguments.";
   if (input === null) return "Received null.";
@@ -230,7 +247,16 @@ function isAbsentValue(value: unknown): value is null | undefined {
 // WHY: shape `analyzeRequest` stores and nothing downstream can see an absent value as present.
 function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown> {
   const folded: Record<string, unknown> = { ...item };
-  for (const key of ["text", "text_ref", "at", "anchor_to", "after", "before"] as const) {
+  for (const key of [
+    "text",
+    "text_ref",
+    "at",
+    "anchor_to",
+    "after",
+    "before",
+    "indent",
+    "expand",
+  ] as const) {
     if (isAbsentValue(folded[key])) delete folded[key];
   }
   if (isRec(folded.text_ref)) {
@@ -247,7 +273,11 @@ function analyzeItem(value: unknown, index: number): string | undefined {
   // WHY: (ticket-75) `value` arrives already folded by `foldAbsentSlots`: an absent optional slot
   // WHY: is gone, nested `text_ref.file` included, so this key set IS the declaration the gate
   // WHY: reads and no second fold site can disagree with the one that stored the item.
-  const keys = new Set(Object.keys(value));
+  // WHY: (ADR-0030/ADR-0031) `indent` and `expand` are item MODIFIERS, not payload slots: the finite
+  // WHY: key-set gate admits exactly one payload shape, so the modifiers are peeled off here and
+  // WHY: validated as their own two-value enums. Keeping them out of every shape keeps the gate finite.
+  const modifierKeys = new Set(["indent", "expand"]);
+  const keys = new Set(Object.keys(value).filter((key) => !modifierKeys.has(key)));
   const hasText = keys.has("text");
   const hasRef = keys.has("text_ref");
   const hasAfter = keys.has("after");
@@ -321,6 +351,31 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     if (typeof at !== "string" || !(AT_SPELLINGS as readonly string[]).includes(at)) {
       return `edit[${index}] "at" must be "in-place", "before" or "after" when present.`;
     }
+  }
+  // WHY: (ADR-0030) `indent` and (ADR-0031) `expand` are validated here, after the payload gate and
+  // WHY: before the payload-specific rules: a modifier the item cannot use is a payload mistake, and
+  // WHY: the refusal must name the field the model has to drop instead of the payload it already sent.
+  const indentValue = (value as Record<string, unknown>).indent;
+  if (indentValue !== undefined && indentValue !== "auto") {
+    return `edit[${index}] "indent" must be "auto" when present ("as-is" is the default and may be omitted).`;
+  }
+  const expandValue = (value as Record<string, unknown>).expand;
+  if (expandValue !== undefined && expandValue !== "item") {
+    return `edit[${index}] "expand" must be "item" when present: it replaces the whole syntax item that contains "anchor_from".`;
+  }
+  const wantsAutoIndent = indentValue === "auto";
+  const wantsExpand = expandValue === "item";
+  if (wantsExpand && anchor_to !== undefined) {
+    return `edit[${index}] "expand": "item" takes only "anchor_from": the syntax item's own span decides the end, so delete "anchor_to" from the item.`;
+  }
+  if (wantsExpand && (hasRef || hasInsert || (at !== undefined && at !== "in-place"))) {
+    return `edit[${index}] "expand": "item" replaces the whole syntax item with "text", so it takes no "text_ref", "after", "before" or "at": keep "text" and delete the other payload and placement fields.`;
+  }
+  if (wantsAutoIndent && hasRef) {
+    return `edit[${index}] "indent" does not apply to "text_ref": the referenced served bytes are copied verbatim. Delete "indent" from the item, or send the lines as "text" to have them re-indented.`;
+  }
+  if (wantsAutoIndent && hasText && text === "") {
+    return `edit[${index}] "indent" has no lines to indent: "text": "" is the deletion payload. Delete "indent" from the item.`;
   }
   // WHY: (ADR-0025) an insertion is validated before `text` so the refusal can tell the model it
   // WHY: sent the right shape with the wrong value, instead of reporting a missing payload.
@@ -460,6 +515,15 @@ function analyzeRequest(input: unknown): Admission {
     // SAFETY: item has the `EditItem` shape; TypeScript cannot narrow a `Record<string, unknown>` member.
     edited.push(item as unknown as EditItem);
   }
+  // WHY: (ADR-0031) an expand item's span is computed against the buffer it names, so combining it
+  // WHY: with other items would need remapping a computed range through earlier items' deltas — refuse
+  // WHY: the shape instead of guessing: one expand item per call.
+  if (items.length > 1 && edited.some((item) => item.expand === "item")) {
+    failures.push(
+      `Edit request carries "expand": "item" in a call with ${items.length} items: an expanded item must be the only item in the call — send one expand edit per call.`,
+    );
+  }
+
   if (failures.length > 0) {
     return { ok: false, message: `${failures.join(" ")} ${describeReceived(input)}` };
   }
@@ -490,6 +554,8 @@ function normalizedItemFrom(item: EditItem): NormalizedEditItem {
     target,
     at,
     payload,
+    ...(item.indent === "auto" ? { indent: item.indent } : {}),
+    ...(item.expand === "item" ? { expand: item.expand } : {}),
   };
 }
 
@@ -530,6 +596,10 @@ function isPlacementValue(value: string): value is Placement {
 
 function isNormalizedEditItem(value: unknown): value is NormalizedEditItem {
   if (!isRec(value)) return false;
+  // WHY: (ADR-0030/ADR-0031) the engine seam receives the admitted modifiers and nothing else, so a
+  // WHY: hand-built item cannot smuggle an unspellable mode past `assertReq`.
+  if (value.indent !== undefined && value.indent !== "auto") return false;
+  if (value.expand !== undefined && value.expand !== "item") return false;
   const { target, at, payload } = value;
   if (!isRec(target)) return false;
   if (typeof target.anchor_from !== "string" || typeof target.anchor_to !== "string") return false;

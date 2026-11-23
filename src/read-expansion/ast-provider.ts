@@ -14,6 +14,7 @@ import {
   type GrammarHandle,
   type GrammarLanguageLoader,
 } from "./ast-span.js";
+import { collectSkeletonItems } from "./fold-skeleton.js";
 import { discardCachedGrammar, requestGrammar, type GrammarCacheOptions } from "./grammar-cache.js";
 import { GRAMMAR_MANIFEST, grammarLanguageForFile } from "./grammar-manifest.js";
 import { hasWebTreeSitterRuntime, loadWebTreeSitterGrammar } from "./grammar-runtime.js";
@@ -192,6 +193,37 @@ export function createAstSpanProvider(options: AstSpanProviderOptions = {}): Spa
       return runtimeAbsent;
     },
     prefetch,
+    /**
+     * The whole file's structural skeleton: every item the language's kind table owns, at its
+     * nesting depth. WHY it reuses the boundary policy: the same handle cache, the same decline
+     * vocabulary and the same decoration tables mean a folded read and a widened read can never
+     * disagree about what an item is.
+     */
+    async skeleton(file: string) {
+      const language = grammarLanguageForFile(file);
+      if (language === undefined) return decline("no_provider");
+      const languageScope = LANGUAGES[language];
+      if (languageScope === undefined) return decline("no_provider", language);
+      const source = await readText(file);
+      if (source === undefined) return decline("provider_declined", language);
+      const outcome = await handleFor(language);
+      if (outcome.kind === "decline") return outcome.decline;
+      const tree = outcome.handle.parse(source);
+      if (tree === null) return decline("grammar_unavailable", language);
+      try {
+        // WHY: a tree the grammar flagged as erroneous cannot name reliable item spans, and a
+        // WHY: half-believed skeleton is worse than the exact page — folding degrades to served.
+        if (tree.rootNode.hasError) return decline("provider_declined", language);
+        return {
+          items: collectSkeletonItems(tree.rootNode, languageScope.kinds, languageScope.decorate),
+        };
+      } catch {
+        outcome.handle.onFailure?.();
+        return decline("provider_declined", language);
+      } finally {
+        tree.delete?.();
+      }
+    },
     async enclosingSpan(file: string, window: SpanWindow) {
       if (!isOffsetWindow(window)) return decline("provider_declined");
       const language = grammarLanguageForFile(file);

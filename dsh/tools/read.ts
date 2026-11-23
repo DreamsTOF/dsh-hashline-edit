@@ -35,7 +35,7 @@
 
 import { defineTool, type ToolDefinition, type ToolRunContext } from "@deepseek-ai/dsh-tools";
 
-import type { ToolDependencies } from "../contracts.js";
+import type { ToolContext, ToolDependencies } from "../contracts.js";
 import { stopwatch } from "../metrics/events.js";
 import {
   errorCodeOf,
@@ -90,6 +90,7 @@ import {
   type ExpansionDecision,
   type FoldedWindow,
   type OffsetWindow,
+  type SkeletonAnswer,
   type SpanProvider,
 } from "../../src/read-expansion/span-expansion.js";
 import { resolveReadExpansionModeWithSource } from "../../src/read-expansion-config.js";
@@ -105,12 +106,18 @@ import { splitLines, visLines } from "../../src/utils.js";
 import { valAccess } from "../../src/validation.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
 
+import {
+  admitFoldedRequest,
+  foldedUnavailableNote,
+  renderFoldedPage,
+  type FoldedUnavailable,
+} from "./read-folded.js";
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `read`. */
 const READ_TOOL_NAME = "read";
 
 const READ_DESCRIPTION = loadP("../prompts/read-description.md");
-/** The render modes admission accepts; `served` is the default. */
-const RENDER_MODES = ["served", "verbatim"] as const;
+/** The modes `read` accepts; `served` is the default and the only one a window page consumes. */
+const READ_MODES = ["served", "verbatim", "folded"] as const;
 
 /**
  * The structured read projection a UI card renders: the exact lines of the page, each with its own
@@ -624,7 +631,11 @@ async function readAndServe(
 ): Promise<ReadResult> {
   const ctx = resolveToolContext(exec);
   const raw = rawArgs as RawReadParams;
-  const request = admitReadRequest(raw);
+  // WHY: a folded read is admitted here, not by the shared seam: its page never reaches
+  // WHY: `prepareFile` (whose render mode is served/verbatim), and its own admission refuses the
+  // WHY: window fields rather than letting a mode it cannot honour silently ignore them.
+  const folded = admitFoldedRequest(raw);
+  const request = folded === undefined ? admitReadRequest(raw) : folded.request;
   const mode = request.mode;
   const absolutePath = toCwd(request.file, ctx.cwd);
   ctx.signal?.throwIfAborted();
@@ -658,6 +669,19 @@ async function readAndServe(
     })();
     return resolvedText;
   };
+
+  if (folded !== undefined) {
+    return foldedReadPage({
+      deps,
+      exec,
+      ctx,
+      request,
+      absolutePath,
+      normalized,
+      spanProvider,
+      foldDepth: folded.foldDepth,
+    });
+  }
 
   const wantsAnchor = request.windows?.some((window) => window.kind === "anchor") === true;
   // WHY: the store opens only when this call can touch lineage — a served read,
@@ -739,6 +763,79 @@ async function readAndServe(
     ...(warning !== undefined ? { warning } : {}),
     ...(presentation === undefined ? {} : { presentation }),
   };
+}
+
+/** Everything one folded read needs from the call it belongs to. */
+interface FoldedReadInput {
+  readonly deps: ToolDependencies;
+  readonly exec: ToolRunContext;
+  readonly ctx: ToolContext;
+  readonly request: AdmittedRequest;
+  readonly absolutePath: string;
+  /** The read's own lazy normalization, decoded only once the skeleton has to be laid out. */
+  readonly normalized: () => Promise<NormText | undefined>;
+  readonly spanProvider: SpanProvider | undefined;
+  readonly foldDepth: number;
+}
+
+/**
+ * Render one `mode: "folded"` read: the file's skeleton when its grammar names the items, else the
+ * exact served page behind one note row.
+ *
+ * WHY it fails open: an optional grammar is not a precondition of reading a file, so a missing or
+ * declined grammar must cost the model the skeleton, never the read. The fallback is the ordinary
+ * served read — same admission, same leases, same page — with the note prepended, so nothing about
+ * the fallback page is a second implementation.
+ */
+async function foldedReadPage(input: FoldedReadInput): Promise<ReadResult> {
+  const { deps, exec, ctx, request, absolutePath, spanProvider } = input;
+  const fallback = async (reason: FoldedUnavailable): Promise<ReadResult> => {
+    const served = await readAndServe(
+      deps,
+      { path: request.file, mode: "served" },
+      exec,
+      spanProvider,
+    );
+    return { ...served, text: `${foldedUnavailableNote(reason)}\n\n${served.text}` };
+  };
+
+  const provider = spanProvider;
+  if (provider === undefined || provider.skeleton === undefined) return fallback("no_provider");
+  let answer: SkeletonAnswer;
+  try {
+    answer = await provider.skeleton(absolutePath);
+  } catch {
+    // SAFETY: a parser fault is "no skeleton"; the served page the fallback renders stays exact.
+    answer = { refusal: "provider_error" };
+  }
+  if ("refusal" in answer) return fallback(answer.refusal);
+
+  const text = await input.normalized();
+  if (text === undefined) return fallback("not_text");
+  const totalLines = visibleLineTotal(text.normalized, walkLines(text.normalized).total);
+  // WHY: an empty file has no item and no gap, and the served page is what carries the one anchor an
+  // WHY: insert into it needs — so it folds open rather than rendering a header with no rows.
+  if (totalLines === 0) return fallback("empty_file");
+
+  const page = await renderFoldedPage({
+    file: request.file,
+    totalLines,
+    foldDepth: input.foldDepth,
+    items: answer.items,
+    serve: (lineNumbers) =>
+      serveFileLines(deps, {
+        path: request.file,
+        cwd: ctx.cwd,
+        sessionKey: ctx.sessionKey,
+        signal: ctx.signal,
+        lineNumbers,
+      }),
+  });
+  if (page === undefined) return fallback("unanchored");
+  // WHY: the rows above are leased and served state is what the host's observation guard counts, so
+  // WHY: a folded page publishes exactly the evidence a served page publishes.
+  await deps.observations?.publish(absolutePath, exec, { signal: ctx.signal });
+  return { text: page.text };
 }
 
 /**
@@ -901,9 +998,14 @@ export function buildReadTool(
       },
       mode: {
         type: "string",
-        enum: RENDER_MODES,
+        enum: READ_MODES,
         description:
-          "`served` (default) returns `HASH│content` rows and records them as served; `verbatim` returns plain text with no anchors.",
+          "`served` (default) returns `HASH│content` rows and records them as served; `verbatim` returns plain text with no anchors; `folded` returns the file's structural skeleton — one anchored row per syntax item — and always covers the whole file.",
+      },
+      foldDepth: {
+        type: "number",
+        description:
+          "Folded mode only: how deeply the skeleton nests, 1-3 (default 1). 1 keeps top-level items and each value reaches one level deeper. Refused unless `mode` is `folded`.",
       },
     },
     output: {
