@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-23
+
 ### Features
 
 * **dsh:** add the optional `codegraph` tool surface — eight read-only tools (`codegraph_explore`, `codegraph_node`, `codegraph_context`, `codegraph_search`, `codegraph_callers`, `codegraph_callees`, `codegraph_impact`, `codegraph_implementations`) that spawn the external `codegraph` CLI once per call. `explore`/`node`/`context` print source that is re-read from disk through the read tool's governed decode and served as `HASH│content` rows the mutation tools accept directly; a block that does not verify byte-for-byte against disk is returned as printed, never with a guessed anchor (`dsh/codegraph/`).
