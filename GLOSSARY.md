@@ -9,7 +9,7 @@ One of the two write tools: the patch-document surface for precise and batch tex
 _Avoid_: the only write tool, replace tool, patch batch tool
 
 **edit**:
-The anchored-range write tool: one call targets one file and carries one ordered `edits` array, so N changes in that file are N items. Each item names inclusive `anchor_from`/`anchor_to` and exactly one payload: `text` (literal replacement; `""` deletes the range) or `text_ref` (a served span in `copy` or `cut` mode). `text_ref.file` may name another served file as the copy/cut source; a cut also retires those source rows. A different target file is a different call, and the retired item-level `file` field is not part of the payload.
+The anchored-range write tool: one call targets one file and carries one ordered `edits` array, so N changes in that file are N items. Each item names `anchor_from` — the first line of the range, and the whole range when it is the only anchor named — an optional `anchor_to` closing a multi-line range, and exactly one payload: `text` (literal replacement; `""` deletes the range) or `text_ref` (a served span in `copy` or `cut` mode, whose two bounds are always required). `text_ref.file` may name another served file as the copy/cut source; a cut also retires those source rows. A different target file is a different call, and the retired item-level `file` field is not part of the payload ([ADR-0024](docs/adr/0024-optional-anchor-to-single-line-target.md)).
 _Avoid_: replace, batch_edit, multi-file edit
 
 **live switches**:
@@ -54,7 +54,7 @@ _Avoid_: batch write, multi-step save
 
 
 **anchor**:
-The short base62 token at the start of a served row, before the `│` separator. It is a presentation token, not the line identity; its width is fixed per build (3 or 4 characters), and the model copies only the token, never the row. `apply_patch` writes one as `@@<anchor>`; `edit` passes two as `anchor_from`/`anchor_to`.
+The short base62 token at the start of a served row, before the `│` separator. It is a presentation token, not the line identity; its width is fixed per build (3 or 4 characters), and the model copies only the token, never the row. `apply_patch` writes one as `@@<anchor>`; `edit` passes one as `anchor_from`, or two as `anchor_from`/`anchor_to` for a multi-line range.
 _Avoid_: hash (unqualified), line number, anchor id
 
 **served row**:
@@ -200,7 +200,7 @@ The text between `*** Begin Patch` and `*** End Patch`; it names one or more fil
 _Avoid_: edits array, batch payload
 
 **inclusive anchor range**:
-A pair of boundary anchors (`anchor_from`, `anchor_to`) identifying the first and last lines of a model-facing range; both boundaries are included. In `apply_patch` the same range is written `@@<a>` for one row or `@@<a>-<b>` for a span.
+A pair of boundary anchors (`anchor_from`, `anchor_to`) identifying the first and last lines of a model-facing range; both boundaries are included. In `apply_patch` the same range is written `@@<a>` for one row or `@@<a>-<b>` for a span; in `edit` a single-line range may omit `anchor_to`, and a multi-line range names both ([ADR-0024](docs/adr/0024-optional-anchor-to-single-line-target.md)).
 _Avoid_: hunk, region
 
 **separator**:

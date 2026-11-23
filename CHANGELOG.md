@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Features
+
+* **edit:** make `anchor_to` optional — an item that names only `anchor_from` edits that single line, and an explicit `null` reads as omitted like every other optional slot. A multi-line range still names both bounds and a `text_ref` span always requires both, so recorded history keeps validating (the old two-anchor shape stays accepted) while a single-line edit no longer repeats the same hash twice.
+
+### Documentation
+
+* **docs:** record the Windows 8.3 short-name limitation of the workspace boundary guard (`docs/agents/windows-8dot3-short-name-guard.md`): a `%TEMP%` path like `C:\Users\ADMINI~1\…` makes `realpath(component) !== component` fire on a plain directory, so the 45 `test/apply-patch/*` acceptance cases fail locally while passing in CI. The note gives the verified mitigation (`TEMP`, not `TMPDIR`, at a long-form path — 16/16 files then pass), explains why the guard must stay fail-closed, and is linked from `AGENTS.md`.
+
 ## [0.4.2] - 2026-11-18
 
 ### Bug Fixes

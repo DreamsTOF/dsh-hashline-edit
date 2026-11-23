@@ -26,7 +26,8 @@ type SpanRef = {
  */
 type EditItem = {
   anchor_from: string;
-  anchor_to: string;
+  /** Last line of the target range. Omitted (or null) means a single-line target: the range is "anchor_from" alone. */
+  anchor_to?: string;
   at?: "in-place" | "before" | "after";
   text?: string;
   text_ref?: SpanRef;
@@ -54,7 +55,11 @@ export const _placementVocabularyAgreement: [
   EditPlacement extends Placement ? true : never,
 ] = [true, true];
 
-/** The anchor pair an item targets — placement and payload are relative to its resolved span. */
+/**
+ * The anchor pair an item targets — placement and payload are relative to its resolved span. A
+ * single-line target names its one line in both bounds (`anchor_from === anchor_to`): the engine
+ * keeps the closed pair so nothing downstream has to branch on an absent bound.
+ */
 type AnchorSpan = { anchor_from: string; anchor_to: string };
 
 type DesiredContent =
@@ -97,16 +102,18 @@ function isNormalizedEdit(input: unknown): input is Record<string, unknown> {
 }
 
 const ITEM_SHAPE =
-  "an item is exactly { anchor_from, anchor_to, text[, at] } or { anchor_from, anchor_to, text_ref[, at] }";
+  "an item is exactly { anchor_from, anchor_to?, text[, at] } or { anchor_from, anchor_to?, text_ref[, at] }";
 
 const EDIT_PAYLOAD_HINT =
   "Edit must be called with exactly one payload per item, and each call edits ONE file. Use the canonical payload " +
   '{"file": file, "edits": [{ "anchor_from": anchor_from, "anchor_to": anchor_to, "text": text }, ...], "mode"?: "general" | "literal"}: ' +
-  '"file" is the text file to edit (a non-empty string, never a directory); each item names two inclusive ' +
-  `bare-${HASH_LEN}-char anchors and exactly one payload — "text" (bare replacement content; an empty string deletes the ` +
-  'range) or "text_ref" ({ anchor_from, anchor_to, file?, mode (required): "copy" | "cut" } — the served span\'s bytes, ' +
-  'whose "file" may name another served file as the copy/cut source; optional "at" is "in-place" (default), ' +
-  '"before" or "after" (single-line resolved target only); optional "mode" is "general" (default, reproduced ' +
+  '"file" is the text file to edit (a non-empty string, never a directory); each item names the bare-' +
+  `${HASH_LEN}-char anchor "anchor_from" (the first line of the range, and the whole range of a single-line edit), an optional ` +
+  'second bare anchor "anchor_to" (the last line of a multi-line range; omit it to edit "anchor_from" alone) and exactly one ' +
+  'payload — "text" (bare replacement content; an empty string deletes the range) or "text_ref" ' +
+  '({ anchor_from, anchor_to, file?, mode (required): "copy" | "cut" } — the served span\'s bytes, whose two bounds are ' +
+  'always required, and whose "file" may name another served file as the copy/cut source); optional "at" is "in-place" ' +
+  '(default), "before" or "after" (single-line resolved target only); optional "mode" is "general" (default, reproduced ' +
   'served rows are refused) or "literal" (declared literal content).';
 function describeReceived(input: unknown): string {
   if (input === undefined) return "Received no arguments.";
@@ -165,15 +172,21 @@ function sanitizePath(value: unknown): string | null {
 }
 
 // WHY: (ticket-04 §3) the finite key-set gate: an item is legal only when its key set is EXACTLY
-// WHY: one of S1 {anchor_from, anchor_to, text}, S2 = S1 + at, S3 {anchor_from, anchor_to,
-// WHY: text_ref}, S4 = S3 + at — set EQUALITY, never superset, so a legacy key, an `op` field,
-// WHY: both payloads or neither payload all refuse with the offending keys named. The vocabulary
-// WHY: stays "two anchors, one payload, optional placement" and one call edits one file.
+// WHY: one of the eight shapes — { anchor_from, anchor_to?, text } and { anchor_from, anchor_to?,
+// WHY: text_ref }, each optionally plus `at` — set EQUALITY, never superset, so a legacy key, an
+// WHY: `op` field, both payloads or neither payload all refuse with the offending keys named.
+// WHY: (ADR-0024) `anchor_to` is optional in every shape: one anchor means a single-line target.
+// WHY: The vocabulary stays "anchor_from plus an optional closing anchor_to, one payload, optional
+// WHY: placement" and one call edits one file.
 const ITEM_KEY_SETS: readonly (readonly string[])[] = [
   ["anchor_from", "anchor_to", "text"],
+  ["anchor_from", "text"],
   ["anchor_from", "anchor_to", "at", "text"],
+  ["anchor_from", "at", "text"],
   ["anchor_from", "anchor_to", "text_ref"],
+  ["anchor_from", "text_ref"],
   ["anchor_from", "anchor_to", "at", "text_ref"],
+  ["anchor_from", "at", "text_ref"],
 ];
 
 function keySetEquals(keys: Set<string>, shape: readonly string[]): boolean {
@@ -190,9 +203,9 @@ const AT_SPELLINGS = ["in-place", "before", "after"] as const satisfies readonly
 
 // WHY: (ticket-67) strict structured-output harnesses spell "absent" as an explicit `null`
 // WHY: (every property required). Key existence alone then lies: `{ text: "…", text_ref: null }`
-// WHY: was refused as carrying both. `null`/`undefined` in the four optional slots (`text`,
-// WHY: `text_ref`, `at`, root `mode`) reads as ABSENT wherever presence is decided — one
-// WHY: predicate, so the gate, the validators and the normalizers cannot disagree.
+// WHY: was refused as carrying both. `null`/`undefined` in the optional slots (`text`,
+// WHY: `text_ref`, `at`, `anchor_to`, root `mode`) reads as ABSENT wherever presence is decided —
+// WHY: one predicate, so the gate, the validators and the normalizers cannot disagree.
 // WHY: (ticket-75) the nested reference's optional `file` is the same slot one level down: a
 // WHY: harness that must spell an omitted optional property emits `"file": null`, and reading it
 // WHY: as present refused a call no retry could satisfy — the #67 class, one object deeper.
@@ -205,7 +218,7 @@ function isAbsentValue(value: unknown): value is null | undefined {
 // WHY: shape `analyzeRequest` stores and nothing downstream can see an absent value as present.
 function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown> {
   const folded: Record<string, unknown> = { ...item };
-  for (const key of ["text", "text_ref", "at"] as const) {
+  for (const key of ["text", "text_ref", "at", "anchor_to"] as const) {
     if (isAbsentValue(folded[key])) delete folded[key];
   }
   if (isRec(folded.text_ref)) {
@@ -237,7 +250,9 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     // WHY: list alone renders blank there, so the refusal must name the missing keys too.
     const payloadKeys = new Set(["anchor_from", "anchor_to", "at", "text", "text_ref"]);
     const offending = [...keys].filter((key) => !payloadKeys.has(key));
-    const missing = ["anchor_from", "anchor_to"].filter((key) => !keys.has(key));
+    // WHY: `anchor_to` is optional at the wire — a single-line target needs no second bound — so a
+    // WHY: missing `anchor_to` is not a refusal; the normalizer folds it onto `anchor_from`.
+    const missing = ["anchor_from"].filter((key) => !keys.has(key));
     const clauses: string[] = [];
     if (offending.length > 0) clauses.push(`unsupported field(s) ${quoted(offending)}`);
     if (missing.length > 0) clauses.push(`missing required field(s) ${quoted(missing)}`);
@@ -251,8 +266,11 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     return `edit[${index}] has ${clauses.join(";")} (${ITEM_SHAPE}).`;
   }
   const { anchor_from, anchor_to, at, text, text_ref } = value;
-  if (typeof anchor_from !== "string" || typeof anchor_to !== "string") {
-    return `edit[${index}] "anchor_from"/"anchor_to" must be bare ${HASH_LEN}-char hash anchor strings copied from served output (before │): both anchors are required, so null is not a value here.`;
+  if (typeof anchor_from !== "string") {
+    return `edit[${index}] "anchor_from" must be a bare ${HASH_LEN}-char hash anchor copied from served output (before │): it is the one anchor every item needs — an omitted "anchor_to" makes it the whole single-line target.`;
+  }
+  if (anchor_to !== undefined && typeof anchor_to !== "string") {
+    return `edit[${index}] "anchor_to" must be a bare ${HASH_LEN}-char hash anchor copied from served output (before │) or omitted to target the single line "anchor_from" names.`;
   }
   if (!isAbsentValue(at)) {
     if (at === "in_place") {
@@ -390,8 +408,15 @@ function normalizedItemFrom(item: EditItem): NormalizedEditItem {
       : item.text === ""
         ? { kind: "empty" }
         : { kind: "literal", text: item.text ?? "" };
+  // WHY: the wire may omit `anchor_to`; the target is then the single line `anchor_from` names.
+  // WHY: The engine always receives a closed pair, so this one defaulting point keeps every
+  // WHY: downstream consumer shape-stable and nothing has to test for an absent bound.
+  const target: AnchorSpan = {
+    anchor_from: item.anchor_from,
+    anchor_to: item.anchor_to ?? item.anchor_from,
+  };
   return {
-    target: { anchor_from: item.anchor_from, anchor_to: item.anchor_to },
+    target,
     at,
     payload,
   };

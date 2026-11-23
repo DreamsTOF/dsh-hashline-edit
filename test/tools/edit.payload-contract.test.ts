@@ -70,11 +70,9 @@ describe("prepareEditArguments — item-level refusals", () => {
       { edits: [{ anchor_from: A, anchor_to: A, text: "x", file: "b.ts" }] },
       /unsupported field\(s\) "file"/,
     ],
-    [{ edits: [{ anchor_from: A, text: "x" }] }, /missing required field\(s\) "anchor_to"/],
-    [
-      { edits: [{ anchor_from: 1, anchor_to: A, text: "x" }] },
-      /must be bare .* hash anchor strings/,
-    ],
+    [{ edits: [{ anchor_to: A, text: "x" }] }, /missing required field\(s\) "anchor_from"/],
+    [{ edits: [{ anchor_from: 1, anchor_to: A, text: "x" }] }, /"anchor_from" must be a bare /],
+    [{ edits: [{ anchor_from: A, anchor_to: 1, text: "x" }] }, /"anchor_to" must be a bare /],
     [
       { edits: [{ anchor_from: A, anchor_to: A, at: "in_place", text: "x" }] },
       /the canonical spelling is "in-place"/,
@@ -312,5 +310,41 @@ describe("normReq / assertReq", () => {
     const normalized = normReq(request) as Record<string, unknown> & { edits: unknown[] };
     normalized.edits = [bad];
     expect(() => assertReq(normalized)).toThrow(/must be \{ target, at, payload \}/);
+  });
+});
+describe("prepareEditArguments — anchor_to is optional for a single-line target", () => {
+  it.each([
+    ["a text payload", { anchor_from: A, text: "x" }],
+    ["a text payload with placement", { anchor_from: A, at: "after", text: "x" }],
+    [
+      "a text_ref payload",
+      { anchor_from: A, text_ref: { anchor_from: B, anchor_to: B, mode: "copy" } },
+    ],
+    ["an explicit null anchor_to", { anchor_from: A, anchor_to: null, text: "x" }],
+  ])("admits %s without anchor_to", (_label, item) => {
+    expect(() => prepareEditArguments({ file: "a.ts", edits: [item] })).not.toThrow();
+  });
+
+  it("folds a missing anchor_to onto anchor_from in the normalized target", () => {
+    const normalized = normReq({ file: "a.ts", edits: [{ anchor_from: A, text: "x" }] });
+    expect(normalized).toMatchObject({ edits: [{ target: { anchor_from: A, anchor_to: A } }] });
+    expect(() => assertReq(normalized)).not.toThrow();
+  });
+
+  it("keeps a closed span closed when anchor_to is present", () => {
+    const normalized = normReq({
+      file: "a.ts",
+      edits: [{ anchor_from: A, anchor_to: B, text: "x" }],
+    });
+    expect(normalized).toMatchObject({ edits: [{ target: { anchor_from: A, anchor_to: B } }] });
+  });
+
+  it("still requires both anchors inside a text_ref span", () => {
+    expect(() =>
+      prepareEditArguments({
+        file: "a.ts",
+        edits: [{ anchor_from: A, text_ref: { anchor_from: B, mode: "copy" } }],
+      }),
+    ).toThrow(/"text_ref" "anchor_from"\/"anchor_to" must be bare/);
   });
 });

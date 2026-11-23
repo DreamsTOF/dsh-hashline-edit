@@ -207,7 +207,8 @@ export interface NEdit {
 export type HTEdit = {
   text: string;
   anchor_from: string;
-  anchor_to: string;
+  /** Last line of the target range; omitted means a single-line target — the line `anchor_from` names. */
+  anchor_to?: string;
   placement?: EditPlacement;
   source?: { anchor_from: string; anchor_to: string; retire: boolean };
 };
@@ -371,9 +372,9 @@ function assertItem(edit: Record<string, unknown>): void {
         '"text" must be a string with \\n line separators, not an array. Multiple lines belong in one string, such as "line1\\nline2". An empty string deletes a range. Nothing was written.',
     });
   }
-  if (typeof edit.anchor_from !== "string" || typeof edit.anchor_to !== "string") {
+  if (typeof edit.anchor_from !== "string") {
     throw new DomainError("E_BAD_PAYLOAD", {
-      message: `The edit requires "anchor_from" and "anchor_to" anchor strings (bare ${HASH_LEN}-char hashes from served output). Nothing was written.`,
+      message: `The edit requires an "anchor_from" anchor string (a bare ${HASH_LEN}-char hash from served output). Nothing was written.`,
     });
   }
   // SAFETY: (ticket-04 item (iii)) this is the ONLY fail-closed check on the internal placement
@@ -425,7 +426,10 @@ export function resEdit(edit: HTEdit): HEdit {
   assertItem(edit as Record<string, unknown>);
 
   const editLines = parseText(edit.text);
-  const bounds = [edit.anchor_from, edit.anchor_to].map((ref) => {
+  // WHY: `anchor_to` is optional: an absent bound makes the target the single line `anchor_from`
+  // WHY: names, which is what a single-line edit always meant — the closed pair is built here so
+  // WHY: `hash_bounds` stays a total two-element tuple for every consumer.
+  const bounds = [edit.anchor_from, edit.anchor_to ?? edit.anchor_from].map((ref) => {
     const trimmed = ref.trim();
     if (trimmed.includes("\n")) {
       const hash = firstHashFromBlock(trimmed);

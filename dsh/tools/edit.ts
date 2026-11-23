@@ -78,9 +78,14 @@ const EDIT_PARAMETERS = {
           description: "Bare hash anchor of the first range line (inclusive)",
         },
         anchor_to: {
-          type: "string",
-          required: true,
-          description: "Bare hash anchor of the last range line (inclusive)",
+          oneOf: [
+            {
+              type: "string",
+              description:
+                "Bare hash anchor of the last range line (inclusive); omit it to edit the single line anchor_from names",
+            },
+            { type: "null" },
+          ],
         },
         at: {
           oneOf: [
