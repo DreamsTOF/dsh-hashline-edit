@@ -68,7 +68,7 @@ import { loadHashStore } from "../hash-store.js";
 import { snapshotIOFor, upsertSnapshotFor, snapshotHashFor } from "../snapshot-store";
 import { applyEdit } from "../hashline/apply.js";
 import { buildNeverServedEditHint } from "../served-session/serve-render.js";
-import { resEdit, type HEdit, type NEdit } from "../hashline/resolve.js";
+import { resEdit, type EditPlacement, type HEdit, type NEdit } from "../hashline/resolve.js";
 import { defaultHashIdentity, lineHashes } from "../hashline/hash-identity.js";
 import { HASH_LEN } from "../hashline/alphabet.js";
 import { denseServeRows, type ResolvedRange } from "../served-session/serve-render.js";
@@ -362,6 +362,10 @@ function replacementTextForPayload(payload: DesiredContent): string {
       return `span:${payload.span.anchor_from}..${payload.span.anchor_to}:${payload.mode === "cut" ? "move" : "copy"}`;
     case "empty":
       return "";
+    // WHY: (ADR-0025) an insertion is identified by its side and its own lines, never by the anchor
+    // WHY: line it sits next to — that line is not part of this item's content.
+    case "insert":
+      return `${payload.side}:${payload.text}`;
     default:
       return assertNever(payload);
   }
@@ -394,6 +398,9 @@ function parseEdits(
       const payload = item.payload;
       let text: string;
       let source: { anchor_from: string; anchor_to: string; retire: boolean } | undefined;
+      // WHY: (ADR-0025) an insertion sets this instead of `item.at`; both feed the same
+      // WHY: zero-width splice, and `item.at` stays the placement of a resolved RANGE.
+      let placement: EditPlacement | undefined;
       switch (payload.kind) {
         case "literal":
           // WHY: (remediation-2 B4) the min-line guard must sit where the destructive behaviour is
@@ -441,6 +448,14 @@ function parseEdits(
           }
           text = "";
           break;
+        // WHY: (ADR-0025) a pure insertion reuses the engine's zero-width placement splice: the
+        // WHY: payload lines ARE the content and the anchor line is only the zero-width boundary.
+        // WHY: Because `content_lines` never contains the anchor line, no splice path can rewrite
+        // WHY: it — the "insert turned into a re-typed boundary row" failure is not representable.
+        case "insert":
+          text = payload.text;
+          placement = payload.side;
+          break;
         default:
           assertNever(payload);
       }
@@ -450,6 +465,7 @@ function parseEdits(
           anchor_to: item.target.anchor_to,
           text,
           ...(item.at !== "in-place" ? { placement: item.at } : {}),
+          ...(placement !== undefined ? { placement } : {}),
           ...(source ? { source } : {}),
         }),
       });

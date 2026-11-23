@@ -19,10 +19,10 @@ type SpanRef = {
 };
 
 /**
- * Wire item (ticket-04): exactly one payload per item — `text` or `text_ref` — over the inclusive
- * anchor pair, with optional `at` placement. There is no `op` field and no verbs: the key set IS
- * the vocabulary (ADR-0007 line 26; content comes from the copy of another served file, which the
- * wire expresses as `text_ref.file`).
+ * Wire item (ticket-04): exactly one payload per item — `text`, `text_ref`, or one insertion slot
+ * (`after` / `before`, ADR-0025) — over the inclusive anchor pair, with optional `at` placement.
+ * There is no `op` field and no verbs: the key set IS the vocabulary (ADR-0007 line 26; content
+ * comes from the copy of another served file, which the wire expresses as `text_ref.file`).
  */
 type EditItem = {
   anchor_from: string;
@@ -31,6 +31,10 @@ type EditItem = {
   at?: "in-place" | "before" | "after";
   text?: string;
   text_ref?: SpanRef;
+  /** Insertion content placed immediately AFTER the target line; the line itself is never rewritten. */
+  after?: string;
+  /** Insertion content placed immediately BEFORE the target line; the line itself is never rewritten. */
+  before?: string;
 };
 
 type EditMode = "general" | "literal";
@@ -65,8 +69,11 @@ type AnchorSpan = { anchor_from: string; anchor_to: string };
 type DesiredContent =
   | { kind: "literal"; text: string }
   | { kind: "reference"; span: SpanRef; mode: "copy" | "cut" }
-  | { kind: "empty" };
-
+  | { kind: "empty" }
+  // WHY: (ADR-0025) an insertion is its own payload kind, not a `text` plus a placement: the
+  // WHY: model names only where the new lines go and never restates the anchor line, so this
+  // WHY: kind is structurally incapable of rewriting the line it is anchored to.
+  | { kind: "insert"; side: "before" | "after"; text: string };
 type NormalizedEditItem = {
   target: AnchorSpan;
   at: Placement;
@@ -102,7 +109,7 @@ function isNormalizedEdit(input: unknown): input is Record<string, unknown> {
 }
 
 const ITEM_SHAPE =
-  "an item is exactly { anchor_from, anchor_to?, text[, at] } or { anchor_from, anchor_to?, text_ref[, at] }";
+  "an item is exactly { anchor_from, anchor_to?, text[, at] }, { anchor_from, anchor_to?, text_ref[, at] }, or { anchor_from, anchor_to?, after | before }";
 
 const EDIT_PAYLOAD_HINT =
   "Edit must be called with exactly one payload per item, and each call edits ONE file. Use the canonical payload " +
@@ -110,11 +117,12 @@ const EDIT_PAYLOAD_HINT =
   '"file" is the text file to edit (a non-empty string, never a directory); each item names the bare-' +
   `${HASH_LEN}-char anchor "anchor_from" (the first line of the range, and the whole range of a single-line edit), an optional ` +
   'second bare anchor "anchor_to" (the last line of a multi-line range; omit it to edit "anchor_from" alone) and exactly one ' +
-  'payload — "text" (bare replacement content; an empty string deletes the range) or "text_ref" ' +
+  'payload — "text" (bare replacement content; an empty string deletes the range), "text_ref" ' +
   '({ anchor_from, anchor_to, file?, mode (required): "copy" | "cut" } — the served span\'s bytes, whose two bounds are ' +
-  'always required, and whose "file" may name another served file as the copy/cut source); optional "at" is "in-place" ' +
-  '(default), "before" or "after" (single-line resolved target only); optional "mode" is "general" (default, reproduced ' +
-  'served rows are refused) or "literal" (declared literal content).';
+  'always required, and whose "file" may name another served file as the copy/cut source), or an insertion slot ' +
+  '"after"/"before" (the exact lines to insert below/above the single anchor line, which is never restated); optional ' +
+  '"at" is "in-place" (default), "before" or "after" (single-line resolved target only); optional "mode" is ' +
+  '"general" (default, reproduced served rows are refused) or "literal" (declared literal content).';
 function describeReceived(input: unknown): string {
   if (input === undefined) return "Received no arguments.";
   if (input === null) return "Received null.";
@@ -187,6 +195,10 @@ const ITEM_KEY_SETS: readonly (readonly string[])[] = [
   ["anchor_from", "text_ref"],
   ["anchor_from", "anchor_to", "at", "text_ref"],
   ["anchor_from", "at", "text_ref"],
+  ["anchor_from", "after"],
+  ["anchor_from", "after", "anchor_to"],
+  ["anchor_from", "before"],
+  ["anchor_from", "before", "anchor_to"],
 ];
 
 function keySetEquals(keys: Set<string>, shape: readonly string[]): boolean {
@@ -218,7 +230,7 @@ function isAbsentValue(value: unknown): value is null | undefined {
 // WHY: shape `analyzeRequest` stores and nothing downstream can see an absent value as present.
 function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown> {
   const folded: Record<string, unknown> = { ...item };
-  for (const key of ["text", "text_ref", "at", "anchor_to"] as const) {
+  for (const key of ["text", "text_ref", "at", "anchor_to", "after", "before"] as const) {
     if (isAbsentValue(folded[key])) delete folded[key];
   }
   if (isRec(folded.text_ref)) {
@@ -238,7 +250,20 @@ function analyzeItem(value: unknown, index: number): string | undefined {
   const keys = new Set(Object.keys(value));
   const hasText = keys.has("text");
   const hasRef = keys.has("text_ref");
+  const hasAfter = keys.has("after");
+  const hasBefore = keys.has("before");
+  const hasInsert = hasAfter || hasBefore;
+  // WHY: (ADR-0025) `after` and `before` are two placements of ONE payload, so carrying both is
+  // WHY: as illegal as carrying two payloads; the refusal names every payload key it found.
+  const carried = [
+    hasText ? "text" : undefined,
+    hasRef ? "text_ref" : undefined,
+    hasAfter ? "after" : undefined,
+    hasBefore ? "before" : undefined,
+  ].filter((key) => key !== undefined);
   if (!isLegalItemKeySet(keys)) {
+    // WHY: (ADR-0024/0025) `text` and `text_ref` is the classic pair and keeps its two-choice
+    // WHY: phrasing; any other collision gets the full menu so every payload key is named once.
     if (hasText && hasRef) {
       return (
         `edit[${index}] carries both "text" and "text_ref" fields: choose exactly one payload field per item (${ITEM_SHAPE}). ` +
@@ -246,9 +271,24 @@ function analyzeItem(value: unknown, index: number): string | undefined {
         `Choice B (copy/cut served span): keep "text_ref" and delete "text" from the JSON object.`
       );
     }
+    if (carried.length > 1) {
+      const names = carried.map((key) => `"${key}"`).join(" and ");
+      return (
+        `edit[${index}] carries ${carried.length} payload fields (${names}): choose exactly one payload field per item (${ITEM_SHAPE}). ` +
+        `Keep one of "text" (literal content), "text_ref" (copy/cut a served span), "after" or "before" (insert next to the anchor line) and delete the rest.`
+      );
+    }
     // WHY: (§9.3) an illegal key set is often also MISSING a required key; the unsupported-field
     // WHY: list alone renders blank there, so the refusal must name the missing keys too.
-    const payloadKeys = new Set(["anchor_from", "anchor_to", "at", "text", "text_ref"]);
+    const payloadKeys = new Set([
+      "anchor_from",
+      "anchor_to",
+      "at",
+      "text",
+      "text_ref",
+      "after",
+      "before",
+    ]);
     const offending = [...keys].filter((key) => !payloadKeys.has(key));
     // WHY: `anchor_to` is optional at the wire — a single-line target needs no second bound — so a
     // WHY: missing `anchor_to` is not a refusal; the normalizer folds it onto `anchor_from`.
@@ -256,7 +296,9 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     const clauses: string[] = [];
     if (offending.length > 0) clauses.push(`unsupported field(s) ${quoted(offending)}`);
     if (missing.length > 0) clauses.push(`missing required field(s) ${quoted(missing)}`);
-    if (!hasText && !hasRef) {
+    // WHY: (ADR-0025) the insertion slots are payloads too, so "no payload" must count them —
+    // WHY: an item carrying only `after` is a pure insert, not an empty item.
+    if (!hasText && !hasRef && !hasInsert) {
       const named = clauses.length > 0 ? `${clauses.join(";")} — ` : "";
       return (
         `edit[${index}] carries no payload (neither "text" nor "text_ref" fields): ${named}choose exactly one payload field per item (${ITEM_SHAPE}) — ` +
@@ -279,6 +321,31 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     if (typeof at !== "string" || !(AT_SPELLINGS as readonly string[]).includes(at)) {
       return `edit[${index}] "at" must be "in-place", "before" or "after" when present.`;
     }
+  }
+  // WHY: (ADR-0025) an insertion is validated before `text` so the refusal can tell the model it
+  // WHY: sent the right shape with the wrong value, instead of reporting a missing payload.
+  if (hasInsert) {
+    if (hasAfter && hasBefore) {
+      return `edit[${index}] carries both "after" and "before": an insertion picks one side. Keep "after" to add lines below "anchor_from", or "before" to add them above, and delete the other.`;
+    }
+    const side = hasAfter ? "after" : "before";
+    const insertion = hasAfter
+      ? (value as Record<string, unknown>).after
+      : (value as Record<string, unknown>).before;
+    if (typeof insertion !== "string") {
+      return `edit[${index}] "${side}" must be a string with \\n line separators: the exact lines to insert next to the anchor line.`;
+    }
+    // WHY: an empty insertion would report success while changing nothing, which trains the model
+    // WHY: to trust a no-op; refuse it at admission instead of folding it into a silent noop item.
+    if (insertion === "") {
+      return `edit[${index}] "${side}" is empty: an insertion must carry at least one line. To delete a line use "text": "" with that line's anchor.`;
+    }
+    // WHY: a multi-line anchor range has no single side to insert against, so the target must be one
+    // WHY: line — the same constraint `at` carries on a resolved span.
+    if (anchor_to !== undefined && anchor_to !== anchor_from) {
+      return `edit[${index}] "${side}" inserts next to ONE line, but "anchor_from"/"anchor_to" name a range. Omit "anchor_to" (or make it equal "anchor_from") to insert next to a single line.`;
+    }
+    return undefined;
   }
   if (hasText) {
     if (typeof text !== "string") {
@@ -343,7 +410,7 @@ function analyzeRequest(input: unknown): Admission {
       ok: false,
       message:
         `Edit request has unsupported field(s) ${quoted(rootOffending)}; it is exactly ` +
-        `{ file, edits: [{ anchor_from, anchor_to, text | text_ref[, at] }, ...], mode?: "general" | "literal" }. ` +
+        `{ file, edits: [{ anchor_from, anchor_to, text | text_ref | after | before[, at] }, ...], mode?: "general" | "literal" }. ` +
         describeReceived(input),
     };
   }
@@ -405,9 +472,13 @@ function normalizedItemFrom(item: EditItem): NormalizedEditItem {
   const payload: DesiredContent =
     item.text_ref !== undefined
       ? { kind: "reference", span: item.text_ref, mode: item.text_ref.mode }
-      : item.text === ""
-        ? { kind: "empty" }
-        : { kind: "literal", text: item.text ?? "" };
+      : item.after !== undefined
+        ? { kind: "insert", side: "after", text: item.after }
+        : item.before !== undefined
+          ? { kind: "insert", side: "before", text: item.before }
+          : item.text === ""
+            ? { kind: "empty" }
+            : { kind: "literal", text: item.text ?? "" };
   // WHY: the wire may omit `anchor_to`; the target is then the single line `anchor_from` names.
   // WHY: The engine always receives a closed pair, so this one defaulting point keeps every
   // WHY: downstream consumer shape-stable and nothing has to test for an absent bound.
@@ -472,6 +543,11 @@ function isNormalizedEditItem(value: unknown): value is NormalizedEditItem {
       typeof payload.span.anchor_from === "string" &&
       typeof payload.span.anchor_to === "string" &&
       (payload.mode === "copy" || payload.mode === "cut")
+    );
+  }
+  if (payload.kind === "insert") {
+    return (
+      (payload.side === "before" || payload.side === "after") && typeof payload.text === "string"
     );
   }
   return false;

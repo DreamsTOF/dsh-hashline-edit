@@ -15,7 +15,10 @@ type Placement = "in-place" | "before" | "after";
 export type DesiredContent =
   | { kind: "literal"; text: string }
   | { kind: "reference"; span: SpanRef; mode: "copy" | "cut" }
-  | { kind: "empty" };
+  | { kind: "empty" }
+  // WHY: (ADR-0025) a pure insertion carries its own side; it is never folded into `literal` +
+  // WHY: `at`, so nothing downstream can turn an insert into a rewrite of the anchor line.
+  | { kind: "insert"; side: "before" | "after"; text: string };
 
 export type NormalizedEditItem = {
   target: { anchor_from: string; anchor_to: string };
