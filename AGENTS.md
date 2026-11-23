@@ -29,3 +29,5 @@ Conventional commits & changelog: see CONTRIBUTING.md
 ### Runtime
 
 TypeScript: pnpm v12 + Node 24.0.0+ (`.nvmrc` 26) + TS v7 (Go native) + Vite v8, verify via `pnpm run verify` (lint → format → typecheck → test:coverage; oxlint / oxfmt / tsc / vitest) and `pnpm run audit` for the dependency gate (pinned to the public registry, because a mirror may not serve the audit endpoint). Deps via `pnpm-lock.yaml` (frozen in CI); do not run npm against this repo.
+
+Local Windows hosts whose `%TEMP%` path contains an 8.3 short name (e.g. `C:\Users\ADMINI~1\…`) fail 45 `test/apply-patch/*` cases with `path escapes the workspace through a symlink or junction` — an environment limitation of the boundary guard, not a defect. See `docs/agents/windows-8dot3-short-name-guard.md` before debugging or "fixing" it.
