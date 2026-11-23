@@ -35,6 +35,7 @@ import {
   warningCodeOf,
   warningsOf,
 } from "../metrics/instrument.js";
+import { readSyntaxBaseline, syntaxWarningAfterEdit } from "../syntax-health.js";
 import {
   announcePluginWrites,
   publishPluginWrites,
@@ -42,7 +43,7 @@ import {
   upstreamContext,
 } from "./context.js";
 import { toDshToolError } from "./errors.js";
-import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue } from "./output.js";
+import { diffResultView, HASHLINE_RESULT_OUTPUT, toCanonicalValue, withWarning } from "./output.js";
 
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `edit`. */
 const EDIT_TOOL_NAME = "edit";
@@ -103,6 +104,26 @@ const EDIT_PARAMETERS = {
             {
               type: "string",
               description: 'Bare file content for the range; use "" to delete',
+            },
+            { type: "null" },
+          ],
+        },
+        after: {
+          oneOf: [
+            {
+              type: "string",
+              description:
+                "Exact lines to insert immediately BELOW anchor_from; the anchor line itself is never rewritten, so it is never restated",
+            },
+            { type: "null" },
+          ],
+        },
+        before: {
+          oneOf: [
+            {
+              type: "string",
+              description:
+                "Exact lines to insert immediately ABOVE anchor_from; the anchor line itself is never rewritten, so it is never restated",
             },
             { type: "null" },
           ],
@@ -255,12 +276,22 @@ export function buildEditTool(deps: ToolDependencies): ToolDefinition {
             throw new DomainError("E_NOT_FOUND", { path: admitted.file as string });
           }
         }
+        // WHY: the pre-edit text is captured before the write lands, so the syntax check compares
+        // WHY: this file's own before and after instead of guessing a baseline.
+        const syntaxBefore = await readSyntaxBaseline(deps.io, absolutePath, toolCtx.signal);
         // WHY: the same member list feeds the intent announcement and the post-write
         // WHY: observation, so it is built once.
         const members = writtenMemberFiles(admitted);
         await announcePluginWrites(deps, members, toolCtx, exec);
         const result = await tool.execute(admitted, toolCtx.signal, upstreamContext(toolCtx));
-        const canonical = toCanonicalValue(result);
+        // WHY: the parse runs after the committed write, so the warning describes the file the model
+        // WHY: now holds. It only ever APPENDS to an otherwise successful result, never fails the call.
+        const raw = toCanonicalValue(result);
+        const introduced =
+          syntaxBefore === undefined
+            ? undefined
+            : await syntaxWarningAfterEdit(deps.io, syntaxBefore, { signal: toolCtx.signal });
+        const canonical = withWarning(raw, introduced);
         // WHY: the published version must be the one the core's write left behind.
         await publishPluginWrites(deps, members, toolCtx, exec);
         metrics?.record({

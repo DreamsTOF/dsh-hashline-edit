@@ -381,3 +381,15 @@ _Avoid_: fs bridge (it is read-only), file API
 **cursor** (shell-view alignment cursor):
 The monotonic position `align()` advances through candidate disk positions while matching stdout lines. The forward pass records each line's earliest feasible position and the backward pass its latest; the view is accepted only when the earliest and latest arrays agree, proving the strictly increasing match is unique (`dsh/shell-view.ts`).
 _Avoid_: cursor position (UI), index
+
+**insertion slot**:
+The `after`/`before` payload keys of an `edit` item: each carries the exact lines to place immediately below or above the single line `anchor_from` names, so a pure insertion never restates the anchor line. Both normalize to the same `DesiredContent` arm `{ kind: "insert", side, text }` that `at` + `text` produces ([ADR-0025](docs/adr/0025-insertion-payload-slots.md), [`src/payload-contract.ts`](src/payload-contract.ts)).
+_Avoid_: insert payload, at-text insertion (the older spelling), append (it is anchored, not file-end)
+
+**syntax health**:
+The post-commit check in `dsh/syntax-health.ts` that parses a file before and after an `edit` and appends one `[W_SYNTAX]` warning only when the call ADDED parse errors to a previously clean file. It never blocks a call: no grammar, an abort, a read failure or a parser crash all mean silence ([ADR-0027](docs/adr/0027-post-edit-syntax-health.md)).
+_Avoid_: validation, lint (it is a new-error signal, not a rule set), pre-commit gate
+
+**bundled grammar**:
+A pinned tree-sitter `.wasm` shipped inside the package under `grammars/<language>-<version>-<sha256[0..16]>.wasm`, verified against the committed manifest before parsing. `requestGrammar` resolves cache, then bundled asset, then the lazy fetch ([ADR-0026](docs/adr/0026-bundled-tree-sitter-grammars.md), `src/bundled-assets.ts`).
+_Avoid_: embedded parser, offline cache (the cache is the state-root copy, the bundle is the shipped one)

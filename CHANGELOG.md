@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-23
+
+### Features
+
+* **edit:** add `after` and `before` insertion payload slots — `{ "anchor_from": "aB3", "after": "…" }` places the given lines immediately below the anchor line without restating it, and `before` does the same above. Both normalize to the insertion arm `at` + `text` already produced, so the engine keeps one insertion vocabulary while the model states placement once (ADR-0025).
+* **dsh:** run a post-edit Tree-sitter syntax check and append one `[W_SYNTAX]` warning when the call turned a clean file into one with parse errors. The check reads the baseline before the write, re-parses after it, and stays silent for an already-broken file, a clean result, an abort, a missing grammar or a parser crash — a bonus signal never fails a call (ADR-0027, `dsh/syntax-health.ts`).
+* **read:** ship all seven pinned grammars inside the package (`grammars/`, 4.9 MB) so a first read parses offline instead of waiting on a GitHub release download; the lazy fetch stays as the fallback for a manifest entry with no shipped asset, and bundled bytes are digest-verified exactly like fetched ones (ADR-0026).
+
+### Documentation
+
+* **docs:** add ADR-0025 (insertion payload slots), ADR-0026 (bundled grammars) and ADR-0027 (post-edit syntax health).
+
 ## [0.4.3] - 2026-11-21
 
 ### Features

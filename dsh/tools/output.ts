@@ -255,3 +255,35 @@ export function diffResultView(
 export function toCanonicalValue(result: ToolResultValue): ToolResultOutput {
   return result as unknown as ToolResultOutput;
 }
+
+/**
+ * Append one model-facing warning to a settled result.
+ *
+ * The warning reaches both channels the envelope already exposes: the text the model reads and the
+ * `warnings` array a presenter and the metrics recorder inspect. Every other byte is preserved.
+ * @param result - the canonical value a tool is about to return.
+ * @param warning - the line to append, or undefined to return the result untouched.
+ * @returns the same result when no warning applies; a copy carrying the warning otherwise.
+ */
+export function withWarning(
+  result: ToolResultOutput,
+  warning: string | undefined,
+): ToolResultOutput {
+  if (warning === undefined) return result;
+  const details = (
+    typeof result.details === "object" && result.details !== null ? result.details : {}
+  ) as { warnings?: unknown };
+  const existing = Array.isArray(details.warnings)
+    ? details.warnings.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  return {
+    ...result,
+    content: result.content.map((block) => {
+      const text = block as { type?: unknown; text?: unknown };
+      return text.type === "text" && typeof text.text === "string"
+        ? { type: "text", text: `${text.text}\n\n${warning}` }
+        : block;
+    }),
+    details: { ...details, warnings: [...existing, warning] },
+  };
+}
