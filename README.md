@@ -92,7 +92,7 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 
 ### Live switches and profiles
 
-`read`, `applyPatch`, `edit`, `rg`, `codegraph` and `diagnostics` are six live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `rg` registers an `rg` tool that runs the system `rg` and hides the host's built-in `grep` (and its brief) ([rg](#rg)); `codegraph` registers the optional codegraph graph tools ([Codegraph tools](#codegraph-tools)); `diagnostics` registers the anchored `diagnostics` tool ([diagnostics](#diagnostics)).
+`read`, `applyPatch`, `edit`, `rg`, `codegraph`, `diagnostics` and `writeAutoRead` are seven live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `rg` registers an `rg` tool that runs the system `rg` and hides the host's built-in `grep` (and its brief) ([rg](#rg)); `codegraph` registers the optional codegraph graph tools ([Codegraph tools](#codegraph-tools)); `diagnostics` registers the anchored `diagnostics` tool ([diagnostics](#diagnostics)); `writeAutoRead` appends the written file's anchored page to the built-in `write` result so the next `edit` needs no `read` — off by default, so a write returns the native one-line success.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
@@ -101,7 +101,8 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 | `edit` | `false` | Register the anchored range `edit` tool. |
 | `codegraph` | `false` (`cordis.patch.yml` ships `true`) | Register the eight `codegraph_*` graph tools and the `tool:codegraph` prompt section. |
 | `diagnostics` | `false` (`cordis.patch.yml` ships `true`) | Register the `diagnostics` tool and the `tool:diagnostics` prompt section. |
-| `rg` | `true` | Register the `rg` tool over the system `rg` and hide the host's built-in `grep` tool and its brief; the read switch's grep view still serves its matches as `HASH│content` rows. |
+| `rg` | `true` | Register the `rg` tool over the system `rg` and hide the host's built-in `grep` tool and its brief; the read switch's grep view serves its matches through the tool's own value — each match gains its `hash` anchor and the rendered page is `HASH│content`, on a direct call and inside `run_code` alike. |
+| `writeAutoRead` | `false` | Append the written file's anchored page to the built-in `write` result. Off: the write returns the native one-line success and injects nothing. The served hash-echo refusal guard runs either way. |
 
 The two mutation switches form three supported profiles. With both mutation switches off, neither write tool is registered and the native-hide layer is not installed; the native editors and the host's built-in `write` stay visible. Each snippet below is the `config` block of the `dsh-hashline-edit` row:
 
@@ -226,7 +227,7 @@ rg({ pattern: "run_code", include: "*.ts", ignoreCase: true })
 ```
 
 - **System `rg`, no shell.** One process, a plain argv vector (`rg --json --regexp=… --glob=… -- <path>`), both streams captured, a 30 s budget and an 8 MB capture ceiling. The user's own ripgrep runs, so `RIPGREP_CONFIG_PATH`, the installed version and the ignore rules are the ones they configured; `rgPath` pins an executable outside `PATH`.
-- **Anchored rows through the read switch.** The canonical value is the native grep's `{ matches: [{ path, lineNumber, line }] }`, so the unchanged grep view re-reads every matched line from disk, serves it as `HASH│content` and leases it — the next `edit`/`apply_patch` needs no separate `read`. Over 250 matches or over the inline token budget the view passes the result through and the rendered text reports `Found N of M matches` instead.
+- **Anchored rows through the read switch.** The canonical value keeps the native grep's `{ matches: [{ path, lineNumber, line }] }` shape, so the unchanged grep view re-reads every matched line from disk, serves it as `HASH│content` and leases it; the served anchors are then written onto that value — each match gains its `hash` — and the tool's renderer turns them into the shared search page. That value channel is also the only one a nested `run_code` caller receives, so the anchors work there too. Over 250 matches or over the inline token budget the view passes the result through and the rendered text reports `Found N of M matches` instead.
 - **Expected failures are text results, not tool errors.** No `rg` on `PATH`, a pattern ripgrep rejects, an unreadable target, the deadline and a capture overflow all return a normal successful result carrying guidance; only an empty `pattern` or a malformed `include` is a hard argument error.
 
 ### codegraph tools
@@ -266,7 +267,7 @@ Runs the project's own toolchain and serves what it reports as anchors — one c
 - **Expected failures are text results, not tool errors.** A missing toolchain, a missing `tsconfig.json`/`jsconfig.json` for `tsc`, the 120 s budget, a non-zero exit and output that does not parse (the raw tail is shown) all return a normal successful result carrying that guidance. Only a `tool` outside the enum is a hard argument error.
 - **No shell.** `cargo` comes from `PATH`; `tsc` prefers `node_modules/typescript/bin/tsc`, walking up from `cwd`, then a `tsc` on `PATH`. The tool is registered only while `diagnostics: true`, and its brief is `prompts/diagnostics-guidelines.md`.
 
-The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash` and `grep` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `apply_patch` or `edit` can use them with no re-read. A `grep` result whose matches are proven against disk is served the same way (see the table below); the `grep` that reaches this listener is this plugin's own system-`rg` tool unless the `grep` switch is off.
+The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash` and `grep` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `apply_patch` or `edit` can use them with no re-read. A `grep`-shaped result whose matches are proven against disk is served the same way (see the table below). The `rg` tool is the `grep`-shaped result that reaches this listener unless the `grep` switch is off: its value declares the anchor on every match, so the served anchors are projected there rather than onto its content, which is what makes a nested `run_code` call served as well.
 
 | Command shape | Served as |
 | --- | --- |
@@ -274,10 +275,15 @@ The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash
 | `Get-Content <file> \| Select-Object -First\|-Last\|-Skip <N>` | the bounded slice |
 | `Get-Content <file> \| Select-Object -Skip N -First M` (either order) | disk lines N+1 through N+M |
 | `Select-String <pattern> <file>` | the matched lines, with their line numbers |
-| `rg <pattern> <file>` (explicit single file, no switches) | the matched lines, with their line numbers |
-| `rg` (this plugin's system-`rg` tool) | the matched lines grouped per file, each row `HASH│content` |
+| `rg <pattern> <file>` (explicit single file; matching-only switches such as `-i`, `-F`, `-w`, `-S`, `-n`) | the matched lines, with their line numbers |
+| `grep -n <pattern> <file>` | the matched lines, with their line numbers |
+| `grep <pattern> <file>` | the matched lines, aligned by content (refused when a duplicate makes the position ambiguous) |
+| `head [-n N|-N] <file>`, `tail [-n N|-N] <file>` | the bounded head or tail slice |
+| `rg` (this plugin's system-`rg` tool) | each match's anchor on the canonical value, rendered as the grouped `HASH│content` page |
 
 The grep view applies the host's spill policy: at most 250 matches and at most 12,500 inline tokens (the host estimate `ceil(chars / 4) + 4`). A result over either cap, a failed call, a forged or stale match line, or non-ascending coordinates passes through byte-for-byte with no lease.
+
+A nested (`run_code`) dispatch never receives model-facing content, so it is served only through the value — this plugin's `rg`, whose matches carry `hash`. Two host-owned values cannot gain an anchor field (`additionalProperties: false`): the native `grep` tool's matches and the built-in `write` tool's auto-read reach a nested caller unanchored, while both stay anchored on their model-facing result. Inside `run_code`, use `rg` (the default replacement) when anchors are needed, and `read` after a built-in `write`.
 
 Alignment is strict: stdout lines are mapped to 1-based disk line numbers with a monotonic, unique match (search output's own line numbers are used as hints). Every served view is prefixed with the shared `[Bash view: <file> (lines a-b of N total)]` page header, so the positions the raw output used to name are not lost. Anything the view cannot prove — an unknown pipeline, a statement separator (`;`), a variable path (`$f`), a wildcard, formatted output, a truncated capture, a failed command — passes through byte-for-byte. The hook never guesses and never serves the wrong occurrence of a duplicated line.
 ## Encoding: UTF-8 only

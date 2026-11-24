@@ -42,7 +42,7 @@ _Avoid_: linter, compile check, error report
 
 
 **rg tool** (system-`rg` search):
-The `rg` tool in `dsh/rg/`: file-content search executed by the `rg` on `PATH` (or the `rgPath` executable) as one spawned process with a plain argv vector, returning the host grep's `{ matches: [{ path, lineNumber, line }] }` value so the read switch's grep view still serves every matched line as a `HASH│content` row with a lease. It is named `rg`, not `grep`: while the `rg` switch is on the native `grep` tool and its `tool:grep` brief are hidden through the native-hide lane, and this tool ships its own `tool:rg` brief in the native `TOOL_GREP` prompt slot. Matching switches: `ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`, `noIgnore`. Expected failures — no `rg`, a rejected pattern, an unreadable target, the 30 s deadline, a capture overflow — are successful text results ([ADR-0033](docs/adr/0033-system-rg-grep-tool.md)).
+The `rg` tool in `dsh/rg/`: file-content search executed by the `rg` on `PATH` (or the `rgPath` executable) as one spawned process with a plain argv vector, returning the host grep's `{ matches: [{ path, lineNumber, line }] }` shape so the read switch's grep view can serve every matched line as a `HASH│content` row with a lease and write that row's anchor onto its match as `hash`; the tool's renderer turns those served matches into the shared search page, and the value channel is also how a nested `run_code` caller receives the anchors. It is named `rg`, not `grep`: while the `rg` switch is on the native `grep` tool and its `tool:grep` brief are hidden through the native-hide lane, and this tool ships its own `tool:rg` brief in the native `TOOL_GREP` prompt slot. Matching switches: `ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`, `noIgnore`. Expected failures — no `rg`, a rejected pattern, an unreadable target, the 30 s deadline, a capture overflow — are successful text results ([ADR-0033](docs/adr/0033-system-rg-grep-tool.md)).
 _Avoid_: grep tool (that is the native one this replaces), ripgrep tool, search tool
 
 **patch line**:
@@ -334,6 +334,11 @@ _Avoid_: risk level (this is a proof obligation, not a score)
 **view replacement**:
 The full-content swap of a pure view's tool result for the anchored slice preview under the page header `[Bash view: <file> (<N> lines total | lines A-B of <N> total)]`: zero duplication (unlike the write path's append), leases bound to the canonical disk re-read, never to bash stdout ([ADR-0006](docs/adr/0006-ast-guarded-bash-view-interception.md)).
 _Avoid_: auto-read (the write-path append; this is a swap, not an addition)
+
+**auto-read** (write hook):
+
+The opt-in post-write append (`writeAutoRead`, default **off**): after a successful built-in `write` the plugin re-reads the written file through the read seam and appends its `HASH│content` page under `--- Auto-read (hashline anchors) ---`, leasing those rows so the next `edit` needs no `read`. Off, the write returns exactly what the native tool produced — a write's own content argument is never echoed back at full size. Either way the write hook's served hash-echo refusal stays active ([`dsh/write-hook.ts`](dsh/write-hook.ts)).
+_Avoid_: view replacement (that is the bash swap), read-back confirmation
 
 **interval algebra**:
 The exact line-set composition for pipeline slices: surviving source lines as ordered disjoint 1-indexed intervals over `[1..L]`, each filter stage (`head`/`tail` counts, `sed -n` addresses) mapping intervals to intervals by pure arithmetic — no content consulted, nothing estimated ([ADR-0006](docs/adr/0006-ast-guarded-bash-view-interception.md)).

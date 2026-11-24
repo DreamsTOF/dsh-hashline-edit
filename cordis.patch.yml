@@ -10,7 +10,8 @@
 # plugin re-mounts every live agent. Defaults: read on, apply_patch on, edit off, rg on.
 # `rg` registers an `rg` tool over the system `rg` and disables the built-in `grep` (and its
 # brief); the tool's matches keep the built-in value shape, so the read switch's grep view still
-# serves them as `HASH│content` rows. `rgPath` pins an `rg` executable outside PATH.
+# serves them as `HASH│content` rows — written onto each match's `hash`, so a nested `run_code` call is
+# served too. `rgPath` pins an `rg` executable outside PATH.
 - insert:
     # `codegraph` adds the eight graph tools (explore/node/context/search/callers/callees/
     # impact/implementations); the three source tools serve `HASH│content` rows. It needs the
@@ -30,6 +31,10 @@
         diagnostics: true
         # `rg` replaces the built-in grep with a tool over the system `rg`, exposing ripgrep's
         # matching switches and hiding the built-in grep and its brief; the read switch's grep
-        # view still serves its matches as anchors.
+        # view serves its matches as anchors, on each match's `hash` for a nested `run_code` call too.
         rg: true
         rgPath: ""
+        # `writeAutoRead` appends the written file's anchored page to the built-in `write` result
+        # so the next `edit` needs no `read`; off by default (the write returns the native one-line
+        # success) because the whole-file page is context the call did not ask for.
+        writeAutoRead: false

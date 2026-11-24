@@ -88,6 +88,9 @@ dist
 # local npm auth token — never commit
 .npmrc
 
+
+# codegraph local index (analysis cache; never shipped)
+.codegraph/
 # Gatsby files
 .cache/
 # Comment in the public line in if your project uses Gatsby and not Next.js
