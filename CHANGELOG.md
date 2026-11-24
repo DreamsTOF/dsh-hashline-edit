@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+
+## [0.5.4] - 2026-11-24
+
+### Bug Fixes
+
+* **dsh:** serve `rg` anchors through the tool's canonical value, so a nested `run_code` dispatch — every call under PTC mode — receives them too: the grep view writes each served anchor onto its match as `hash`, the tool's own renderer turns those rows into the shared `[Bash search (anchors)]` page, and the value schema declares the optional field, so a direct call and the program read the same served rows. Previously the anchors existed only on the rendered content, which a nested caller never receives, so `rg` fell back to `Line N:` text and line numbers there (ADR-0016 amendment).
+
+### Features
+
+* **dsh:** add the seventh live switch `writeAutoRead` (schema default `false`; `cordis.patch.yml` ships `false`): after a successful built-in `write` the plugin re-reads the written file and appends its `HASH│content` page under `--- Auto-read (hashline anchors) ---`, leasing the rows for the next `edit`. Off, `write` returns exactly the native one-line success, so a write's own content argument is never echoed back at full size; the served hash-echo refusal guard runs either way.
+* **dsh:** recognize more terminal invocations in the shell view: `grep -n` (its own line numbers are the alignment evidence) and bare `grep` (content alignment, refused when a duplicate makes the position ambiguous), `head`/`tail` with `-n N`/`-N`/`--lines`, and matching-only `rg` switches (`-i`, `-F`, `-w`, `-S`, `-n`). Output-shaping switches (`-c`, `-o`, `-v`, `-A/-B/-C`, `-l`, `--json`, `-N`) keep passing through untouched.
+
+### Documentation
+
+* **docs:** record the value-channel anchoring rule and the two host-owned limits (the native `grep` tool and the built-in `write` read back anchors on their model-facing result only) in `README.md`, `GLOSSARY.md` and ADR-0016.
 ## [0.5.2] - 2026-11-23
 
 ### Features
