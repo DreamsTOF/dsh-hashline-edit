@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import type { ToolResult, ToolRunContext } from "@deepseek-ai/dsh-tools";
 import { afterAll, describe, expect, it } from "vitest";
-
+import { validateJsonSchemaValue } from "@deepseek-ai/dsh-tools";
 import { buildRgCommand, parseRgArgs } from "./command.js";
 import {
   resolveRgInvocation,
@@ -300,5 +300,78 @@ describe("rg end to end over the real rg", () => {
       matches: unknown[];
     };
     expect(none.matches).toEqual([]);
+  });
+});
+
+describe("anchored rg values", () => {
+  it("declares the served anchor as an optional match field", () => {
+    const schema = buildRgTool().output.schema as {
+      properties: { matches: { items: { properties: Record<string, unknown> } } };
+    };
+    expect(schema.properties.matches.items.properties.hash).toEqual({ type: "string" });
+    expect(schema.properties.matches.items.properties.line).toMatchObject({ type: "string" });
+  });
+
+  it("validates the projected value against its own schema, as the host pipeline does", () => {
+    const tool = buildRgTool();
+    const projected = {
+      matches: [{ path: "a.ts", lineNumber: 3, line: "alpha", hash: "abc" }],
+      note: "guidance",
+    };
+    expect(validateJsonSchemaValue(tool.output.schema, projected as never, "value")).toEqual([]);
+    const badHash = {
+      matches: [{ path: "a.ts", lineNumber: 3, line: "alpha", hash: 7 }],
+    };
+    expect(validateJsonSchemaValue(tool.output.schema, badHash as never, "value")).not.toEqual([]);
+    const extraField = {
+      matches: [{ path: "a.ts", lineNumber: 3, line: "alpha", anchor: "abc" }],
+    };
+    expect(validateJsonSchemaValue(tool.output.schema, extraField as never, "value")).not.toEqual(
+      [],
+    );
+  });
+
+  it("renders the shared search page when every match carries its anchor", () => {
+    const value = {
+      matches: [
+        { path: "a.ts", lineNumber: 3, line: "alpha", hash: "abc" },
+        { path: "a.ts", lineNumber: 9, line: "gamma", hash: "xyz" },
+        { path: "b.ts", lineNumber: 1, line: "beta", hash: "Q1z" },
+      ],
+    };
+    expect(renderOf(value)).toBe(
+      "[Bash search (anchors)]\n[a.ts (2 matches)]\nabc│alpha\nxyz│gamma\n[b.ts (1 match)]\nQ1z│beta",
+    );
+    // The card keeps its own line-numbered view; the anchor never leaks into it.
+    expect(metaOf(value)).toEqual({
+      shape: "matches",
+      files: [
+        {
+          path: "a.ts",
+          matches: [
+            { lineNumber: 3, line: "alpha" },
+            { lineNumber: 9, line: "gamma" },
+          ],
+        },
+        { path: "b.ts", matches: [{ lineNumber: 1, line: "beta" }] },
+      ],
+      truncated: false,
+      total: 3,
+    });
+  });
+
+  it("falls back to the line-numbered page when an anchor is missing anywhere", () => {
+    const partial = {
+      matches: [
+        { path: "a.ts", lineNumber: 3, line: "alpha", hash: "abc" },
+        { path: "a.ts", lineNumber: 9, line: "gamma" },
+      ],
+    };
+    expect(renderOf(partial)).toBe("Found 2 matches\n\na.ts\nLine 3: alpha\nLine 9: gamma");
+
+    const anchored = {
+      matches: [{ path: "a.ts", lineNumber: 1, line: "only", hash: "Q1z" }],
+    };
+    expect(renderOf(anchored)).toBe("[Bash search (anchors)]\n[a.ts (1 match)]\nQ1z│only");
   });
 });

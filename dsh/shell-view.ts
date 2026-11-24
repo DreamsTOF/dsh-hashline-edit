@@ -4,8 +4,10 @@
  *
  * Three steps, each fail-closed:
  * - {@link parse} admits only commands whose output is the file's own lines
+ * - {@link parse} admits only commands whose output is the file's own lines
  *   (`Get-Content`/`type`/`cat`, a `Select-Object -First|-Last|-Skip` bound or
- *   the `-Skip N -First M` window, `Select-String`, and `rg` with one explicit file);
+ *   the `-Skip N -First M` window, `Select-String`, `rg` and `grep` over one explicit file,
+ *   and `head`/`tail` over one explicit file);
  * - {@link align} maps the stdout lines back to disk lines with a monotonic
  *   match that must be unique — duplicate content without a unique position is
  *   ambiguous and refuses;
@@ -44,6 +46,11 @@ export type ParsedShellCommand =
       readonly path: string;
       readonly skip: number;
       readonly count: number;
+    }
+  | {
+      /** Matched lines without a line number (`grep <pattern> <file>`): content alignment only. */
+      readonly kind: "bare";
+      readonly path: string;
     }
   | { readonly kind: "search"; readonly path: string };
 
@@ -264,14 +271,150 @@ function selectStringPath(stage: readonly string[]): string | undefined {
  * shape (line numbers, context, headings), and this seam only models the plain
  * `LINE:TEXT` form for one explicit file.
  */
+/**
+ * Long `rg` switches this seam admits: they change what matches, never the `LINE:TEXT`
+ * shape of the output, so alignment stays valid.
+ */
+const RG_SAFE_LONG = new Set([
+  "ignore-case",
+  "fixed-strings",
+  "word-regexp",
+  "smart-case",
+  "line-number",
+]);
+
+/** Short `rg` switches with the same guarantee. */
+const RG_SAFE_SHORT = new Set(["i", "F", "w", "S", "n"]);
+
+/**
+ * `rg [-i|-F|-w|-S|-n] <pattern> <file>`. WHY an option allow-list instead of no
+ * options: a matching switch cannot change the output shape this seam reads, while an
+ * output switch (`-c`, `-o`, `-A/-B/-C`, `--vimgrep`, `-N`) can — and those stay refused.
+ */
 function rgPath(stage: readonly string[]): string | undefined {
   if (stage[0] === undefined || !eq(stage[0], "rg")) return undefined;
   const positionals: string[] = [];
   for (const token of stage.slice(1)) {
-    if (token.startsWith("-")) return undefined;
+    if (token.startsWith("--")) {
+      const name = token.slice(2);
+      if (name.includes("=") || !RG_SAFE_LONG.has(name)) return undefined;
+      continue;
+    }
+    if (token.startsWith("-") && token.length > 1) {
+      for (const flag of token.slice(1)) if (!RG_SAFE_SHORT.has(flag)) return undefined;
+      continue;
+    }
     positionals.push(token);
   }
   return positionals.length === 2 ? usablePath(positionals[1]) : undefined;
+}
+
+/**
+ * Long `grep` switches this seam admits: matching-only, like the `rg` set above.
+ * `line-number` is the one that decides which alignment this seam uses.
+ */
+const GREP_SAFE_LONG = new Set([
+  "line-number",
+  "ignore-case",
+  "fixed-strings",
+  "word-regexp",
+  "extended-regexp",
+  "basic-regexp",
+  "no-messages",
+  "no-color",
+]);
+
+/** Short `grep` switches with the same guarantee. */
+const GREP_SAFE_SHORT = new Set(["n", "i", "F", "w", "E", "G", "s"]);
+
+/**
+ * `grep [-n|-i|-F|-w|-E|-G|-s] <pattern> <file>`.
+ *
+ * WHY `-n` matters: with it the output is `LINE:TEXT` and the tool's own line numbers are
+ * evidence; without it the output is bare matched content, which this seam still aligns by
+ * content (monotonic and unique) and refuses when that is ambiguous. An output-shaping switch
+ * (`-c`, `-o`, `-v`, `-l`, `-A/-B/-C`, `-r`) is refused: its output is not this file's lines.
+ */
+function grepView(stage: readonly string[]): { path: string; numbered: boolean } | undefined {
+  if (stage[0] === undefined || !eq(stage[0], "grep")) return undefined;
+  const positionals: string[] = [];
+  let numbered = false;
+  let optionsDone = false;
+  for (const token of stage.slice(1)) {
+    if (!optionsDone && token === "--") {
+      optionsDone = true;
+      continue;
+    }
+    if (!optionsDone && token.startsWith("--")) {
+      const name = token.slice(2);
+      if (name.includes("=") || !GREP_SAFE_LONG.has(name)) return undefined;
+      if (name === "line-number") numbered = true;
+      continue;
+    }
+    if (!optionsDone && token.startsWith("-") && token.length > 1) {
+      for (const flag of token.slice(1)) {
+        if (!GREP_SAFE_SHORT.has(flag)) return undefined;
+        if (flag === "n") numbered = true;
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+  if (positionals.length !== 2) return undefined;
+  const path = usablePath(positionals[1]);
+  return path === undefined ? undefined : { path, numbered };
+}
+
+/**
+ * `head|tail [-n N | -N] <file>` — the same bounded view `Select-Object` gives, which is why
+ * it maps onto the existing `first`/`last` transforms instead of a shape of its own.
+ * WHY `tail +N`, `-c` and `-f` refuse: their output is not a bounded head or tail of the file.
+ */
+function headTailView(stage: readonly string[]): ParsedShellCommand | undefined {
+  const head = stage[0];
+  if (head === undefined) return undefined;
+  const kind = eq(head, "head") ? "first" : eq(head, "tail") ? "last" : undefined;
+  if (kind === undefined) return undefined;
+  let count: number | undefined;
+  const positionals: string[] = [];
+  for (let index = 1; index < stage.length; index += 1) {
+    const token = stage[index];
+    if (token === undefined) return undefined;
+    if (token.startsWith("--lines=")) {
+      const raw = token.slice("--lines=".length);
+      if (!/^\d+$/u.test(raw)) return undefined;
+      count = Number(raw);
+      continue;
+    }
+    if (token === "--lines") {
+      const raw = stage[index + 1];
+      index += 1;
+      if (raw === undefined || !/^\d+$/u.test(raw)) return undefined;
+      count = Number(raw);
+      continue;
+    }
+    if (token.startsWith("-") && token.length > 1) {
+      const flag = token.slice(1);
+      if (flag === "n") {
+        const raw = stage[index + 1];
+        index += 1;
+        if (raw === undefined || !/^\d+$/u.test(raw)) return undefined;
+        count = Number(raw);
+        continue;
+      }
+      if (/^\d+$/u.test(flag)) {
+        count = Number(flag);
+        continue;
+      }
+      return undefined;
+    }
+    if (token.startsWith("+")) return undefined;
+    positionals.push(token);
+  }
+  if (positionals.length !== 1) return undefined;
+  const path = usablePath(positionals[0]);
+  if (path === undefined) return undefined;
+  return { kind, path, count: count ?? 10 };
 }
 
 /**
@@ -316,6 +459,12 @@ export function parse(command: string): ParsedShellCommand | undefined {
       const path = rgPath(first);
       return path === undefined ? undefined : { kind: "search", path };
     }
+    if (eq(head, "grep")) {
+      const view = grepView(first);
+      if (view === undefined) return undefined;
+      return { kind: view.numbered ? "search" : "bare", path: view.path };
+    }
+    if (eq(head, "head") || eq(head, "tail")) return headTailView(first);
     return undefined;
   }
 
@@ -512,7 +661,7 @@ function alignTransform(
   if (command.kind === "full") {
     return stdoutLines.length === total ? aligned : undefined;
   }
-  if (command.kind === "search") return aligned;
+  if (command.kind === "search" || command.kind === "bare") return aligned;
   if (command.kind === "window") {
     const window = Math.min(command.count, Math.max(0, total - command.skip));
     if (stdoutLines.length !== window) return undefined;
@@ -645,24 +794,42 @@ export interface GrepViewRequest {
 export interface GrepViewPlan {
   /** The shared search banner, one count header per file, and anchored `HASH│content` rows. */
   readonly text: string;
+  /** The served anchors behind {@link GrepViewPlan.text}, one per matched line, in page order. */
+  readonly rows: readonly GrepViewRow[];
   /** Total rows served (and leased) by this plan. */
   readonly servedLines: number;
   /** The served files, in first-seen match order. */
   readonly paths: readonly string[];
 }
 
-interface GrepViewGroup {
+/** One served match row: its file, its 1-based line, its anchor and its text. */
+export interface GrepViewRow {
   readonly path: string;
-  readonly lineNumbers: number[];
-  readonly rows: string[];
+  readonly lineNumber: number;
+  readonly hash: string;
+  readonly text: string;
 }
 
-/** One rendered grep page: the shared search banner over per-file count headers and rows. */
-function grepViewText(groups: readonly GrepViewGroup[]): string {
-  const blocks = groups.map((group) => {
-    const count = group.lineNumbers.length;
+/**
+ * One rendered grep page: the shared search banner over per-file count headers and
+ * `HASH│content` rows, in first-seen file order.
+ *
+ * WHY rows and not pre-rendered strings: the same served set is projected into two channels —
+ * this page (the native `grep` tool's model-facing text) and this plugin's own `rg` value,
+ * where each match carries its anchor so a nested `run_code` caller can edit without a read.
+ */
+export function grepRowsPage(rows: readonly GrepViewRow[]): string {
+  const groups = new Map<string, GrepViewRow[]>();
+  for (const row of rows) {
+    const group = groups.get(row.path);
+    if (group === undefined) groups.set(row.path, [row]);
+    else group.push(row);
+  }
+  const blocks = [...groups].map(([path, group]) => {
+    const count = group.length;
     const noun = count === 1 ? "match" : "matches";
-    return `[${group.path} (${count} ${noun})]\n${group.rows.join("\n")}`;
+    const lines = group.map((row) => `${row.hash}${HASH_SEP}${row.text}`).join("\n");
+    return `[${path} (${count} ${noun})]\n${lines}`;
   });
   return `${bashBanner("search")}\n${blocks.join("\n")}`;
 }
@@ -736,16 +903,23 @@ export async function planGrepView(
     // SAFETY: the token budget is computed on a rendering whose anchors share the live width
     // SAFETY: placeholders — every real anchor has the same width, so the pre-serve
     // SAFETY: price equals the final text's price and no lease precedes the check.
-    const previewGroups: GrepViewGroup[] = [...lineNumbersByPath].map(([path, lineNumbers]) => ({
-      path,
-      lineNumbers: [...lineNumbers],
-      rows: (linesByPath.get(path) ?? []).map((line) => `0000${HASH_SEP}${line}`),
-    }));
-    if (estimateTextTokens(grepViewText(previewGroups)) > GREP_VIEW_MAX_INLINE_TOKENS) {
+    const previewRows: GrepViewRow[] = [];
+    for (const [path, lineNumbers] of lineNumbersByPath) {
+      const texts = linesByPath.get(path) ?? [];
+      for (let index = 0; index < lineNumbers.length; index += 1) {
+        previewRows.push({
+          path,
+          lineNumber: lineNumbers[index] ?? 0,
+          hash: "0000",
+          text: texts[index] ?? "",
+        });
+      }
+    }
+    if (estimateTextTokens(grepRowsPage(previewRows)) > GREP_VIEW_MAX_INLINE_TOKENS) {
       return undefined;
     }
 
-    const servedGroups: GrepViewGroup[] = [];
+    const servedRows: GrepViewRow[] = [];
     let servedLines = 0;
     for (const [path, lineNumbers] of lineNumbersByPath) {
       const served = await serveFileLines(deps, {
@@ -756,16 +930,19 @@ export async function planGrepView(
         lineNumbers,
       });
       if (served.length !== lineNumbers.length) return undefined;
-      const rows: string[] = [];
       for (let index = 0; index < lineNumbers.length; index += 1) {
         const row = served[index];
         if (row === undefined || row.line !== lineNumbers[index]) return undefined;
-        rows.push(`${row.hash}${HASH_SEP}${row.text}`);
+        servedRows.push({ path, lineNumber: row.line, hash: row.hash, text: row.text });
       }
-      servedLines += rows.length;
-      servedGroups.push({ path, lineNumbers: [...lineNumbers], rows });
+      servedLines += lineNumbers.length;
     }
-    return { text: grepViewText(servedGroups), servedLines, paths: [...lineNumbersByPath.keys()] };
+    return {
+      text: grepRowsPage(servedRows),
+      rows: servedRows,
+      servedLines,
+      paths: [...lineNumbersByPath.keys()],
+    };
   } catch (error) {
     // WHY: a grep view is an optional convenience; an unreadable, oversized or
     // WHY: otherwise unservable match set must leave the raw result intact.

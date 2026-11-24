@@ -148,6 +148,24 @@ describe("dsh shell view — parse", () => {
     });
     expect(parse("Select-String beta sample.txt")).toEqual({ kind: "search", path: "sample.txt" });
     expect(parse("rg beta sample.txt")).toEqual({ kind: "search", path: "sample.txt" });
+    expect(parse("rg -i -n beta sample.txt")).toEqual({ kind: "search", path: "sample.txt" });
+    expect(parse("grep -n beta sample.txt")).toEqual({ kind: "search", path: "sample.txt" });
+    expect(parse("grep -inF beta sample.txt")).toEqual({ kind: "search", path: "sample.txt" });
+    expect(parse("grep --line-number beta sample.txt")).toEqual({
+      kind: "search",
+      path: "sample.txt",
+    });
+    expect(parse("grep -n -- beta sample.txt")).toEqual({ kind: "search", path: "sample.txt" });
+    // No line numbers: the rows are aligned by content alone, which is still exact when unique.
+    expect(parse("grep beta sample.txt")).toEqual({ kind: "bare", path: "sample.txt" });
+    expect(parse("head -n 3 sample.txt")).toEqual({ kind: "first", path: "sample.txt", count: 3 });
+    expect(parse("head -3 sample.txt")).toEqual({ kind: "first", path: "sample.txt", count: 3 });
+    expect(parse("tail sample.txt")).toEqual({ kind: "last", path: "sample.txt", count: 10 });
+    expect(parse("tail --lines=2 sample.txt")).toEqual({
+      kind: "last",
+      path: "sample.txt",
+      count: 2,
+    });
   });
 
   it("refuses anything whose output is not one file's lines", () => {
@@ -166,6 +184,23 @@ describe("dsh shell view — parse", () => {
     expect(parse("Get-Content $f")).toBeUndefined();
     expect(parse("Get-Content sample.txt | Select-Object -Skip 2 -Last 3")).toBeUndefined();
     expect(parse("Get-Content sample.txt | Select-Object -First 2 -First 3")).toBeUndefined();
+    // An output-shaping switch makes the capture something other than this file's lines.
+    expect(parse("grep -c beta sample.txt")).toBeUndefined();
+    expect(parse("grep -o beta sample.txt")).toBeUndefined();
+    expect(parse("grep -v beta sample.txt")).toBeUndefined();
+    expect(parse("grep -A 2 beta sample.txt")).toBeUndefined();
+    expect(parse("grep --color=always beta sample.txt")).toBeUndefined();
+    expect(parse("grep beta")).toBeUndefined();
+    expect(parse("grep -n beta a.txt b.txt")).toBeUndefined();
+    expect(parse("grep -e beta sample.txt")).toBeUndefined();
+    expect(parse("rg -N beta sample.txt")).toBeUndefined();
+    expect(parse("rg -c beta sample.txt")).toBeUndefined();
+    expect(parse("rg -C 2 beta sample.txt")).toBeUndefined();
+    expect(parse("rg --json beta sample.txt")).toBeUndefined();
+    expect(parse("head -c 10 sample.txt")).toBeUndefined();
+    expect(parse("head -q sample.txt")).toBeUndefined();
+    expect(parse("head -n sample.txt")).toBeUndefined();
+    expect(parse("tail +2 sample.txt")).toBeUndefined();
   });
 });
 
@@ -265,6 +300,30 @@ describe("dsh shell view — plan", () => {
     );
     expect(skip?.lineNumbers).toEqual([3, 4, 5]);
     expect(skip?.header).toBe("[Bash view: numbers.txt (lines 3-5 of 5 total)]");
+  });
+
+  it("serves a terminal grep and a head/tail view through the same alignment", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "sample.txt"), "alpha\nbeta\ngamma\ndelta\n", "utf-8");
+
+    const numbered = await runPlan("grep -n beta sample.txt", ["2:beta"], dir);
+    expect(numbered?.lineNumbers).toEqual([2]);
+    expect(rowTexts(numbered?.rows ?? [])).toEqual(["beta"]);
+
+    const bare = await runPlan("grep beta sample.txt", ["beta"], dir);
+    expect(bare?.lineNumbers).toEqual([2]);
+    expect(rowTexts(bare?.rows ?? [])).toEqual(["beta"]);
+
+    const head = await runPlan("head -2 sample.txt", ["alpha", "beta"], dir);
+    expect(head?.lineNumbers).toEqual([1, 2]);
+
+    const tail = await runPlan("tail -n 1 sample.txt", ["delta"], dir);
+    expect(tail?.lineNumbers).toEqual([4]);
+    expect(tail?.header).toBe("[Bash view: sample.txt (lines 4-4 of 4 total)]");
+
+    // A bare grep whose matched text repeats cannot prove which occurrence it saw.
+    await writeFile(join(dir, "dup.txt"), "dup\ndup\n", "utf-8");
+    expect(await runPlan("grep dup dup.txt", ["dup"], dir)).toBeUndefined();
   });
 
   it("passes through duplicate lines without a unique monotonic position", async () => {

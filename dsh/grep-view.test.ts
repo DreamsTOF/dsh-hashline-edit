@@ -154,6 +154,15 @@ function contentText(decision: PostToolDecision): string {
   return block.text;
 }
 
+/** The model-facing text a tool's own renderer produces for one canonical value. */
+function renderText(value: unknown): string {
+  const tool = buildRgTool();
+  const blocks = tool.output.render({ pattern: "x" }, value as never) as Array<{
+    type?: string;
+    text?: unknown;
+  }>;
+  return String(blocks[0]?.text ?? "");
+}
 /** The `HASH│content` rows of a rendered grep page (the banner and headers are chrome). */
 function rowsOf(text: string): string[] {
   return text.split("\n").filter((line) => HASH_ROW.test(line));
@@ -374,7 +383,9 @@ describe("dsh grep view", () => {
     const foreign = await runHook(makeExec({ cwd: dir }), { paths: ["sample.ts"] }, deps);
     expect(foreign.decision).toBe(foreign.next);
 
-    // A nested `run_code` dispatch is not the model-facing root call.
+    // A nested `run_code` dispatch of the host-owned `grep` tool has no anchor field on its
+    // value schema, so that lane still passes through; the `rg` lane is served through the
+    // value instead (covered by its own case below).
     const nested = await runHook(
       makeExec({ cwd: dir, parent: Symbol("parent") }),
       { matches: matchesOf("sample.ts", ["alpha"]) },
@@ -422,6 +433,33 @@ describe("dsh grep view", () => {
     expect(handlers.size).toBe(0);
   });
 
+  it("serves the rg value to a nested run_code dispatch and passes a forged one through", async () => {
+    const dir = await tempDir();
+    const file = join(dir, "sample.ts");
+    await writeFile(file, "alpha\nbeta\n", "utf-8");
+    const deps = hookDeps();
+
+    const nested = await runHook(
+      makeExec({ cwd: dir, name: "rg", parent: Symbol("run_code") }),
+      { matches: matchesOf("sample.ts", ["alpha", "beta"]) },
+      deps,
+    );
+    const hashes =
+      (nested.decision as { value?: { matches?: Array<{ hash?: unknown }> } }).value?.matches?.map(
+        (match) => String(match.hash),
+      ) ?? [];
+    expect(hashes).toHaveLength(2);
+    expect("content" in nested.decision).toBe(false);
+    expect(await leaseAnchors(TEST_SESSION, file)).toEqual([...hashes].sort());
+
+    // The same nested lane fails closed when the value's text no longer matches disk.
+    const forged = await runHook(
+      makeExec({ cwd: dir, name: "rg", parent: Symbol("run_code") }),
+      { matches: [{ path: "sample.ts", lineNumber: 1, line: "FORGED" }] },
+      deps,
+    );
+    expect(forged.decision).toBe(forged.next);
+  });
   it("serves the plugin's own rg grep tool value through the same seam", async () => {
     const dir = await tempDir();
     const file = join(dir, "sample.ts");
@@ -449,10 +487,27 @@ describe("dsh grep view", () => {
     const exec = makeExec({ cwd: dir, name: "rg" });
     const value = await tool.execute({ pattern: "alpha|beta" }, exec);
 
-    // The tool's own value is the native grep's shape, so the unchanged hook serves it.
+    // The rg tool owns its anchors on the canonical value: the hook serves them into that
+    // value (never the content), and the tool's own renderer turns them into the page.
     const { decision } = await runHook(exec, value, hookDeps(deps));
-    const rows = rowsOf(contentText(decision));
+    const matches =
+      (decision as { value?: { matches?: Array<Record<string, unknown>> } }).value?.matches ?? [];
+    expect(matches.map((match) => match.line)).toEqual(["alpha", "beta"]);
+    const hashes = matches.map((match) => String(match.hash));
+    expect("content" in decision).toBe(false);
+    expect(await leaseAnchors(TEST_SESSION, file)).toEqual([...hashes].sort());
+
+    const rows = rowsOf(renderText("value" in decision ? decision.value : undefined));
     expect(rows.map((row) => row.replace(HASH_ROW, "$2"))).toEqual(["alpha", "beta"]);
-    expect(await leaseAnchors(TEST_SESSION, file)).toEqual(anchorsOf(rows).sort());
+    expect(anchorsOf(rows)).toEqual(hashes);
+
+    // The served anchors apply an edit with no read in between — the point of serving them on
+    // the value, which is all a nested `run_code` caller ever receives.
+    const anchor = hashes[1] ?? "";
+    await buildEditTool(deps).execute(
+      { file: "sample.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BETA" }] },
+      makeExec({ cwd: dir, name: "edit" }),
+    );
+    expect(await readFile(file, "utf-8")).toBe("alpha\nBETA\n");
   });
 });

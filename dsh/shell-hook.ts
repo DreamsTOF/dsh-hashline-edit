@@ -29,9 +29,11 @@ import {
   type GrepViewMatch,
   type GrepViewPlan,
   type GrepViewRequest,
+  type GrepViewRow,
   type ShellViewPlan,
   type ShellViewRequest,
 } from "./shell-view.js";
+import { RG_TOOL_NAME } from "./rg/tools.js";
 import { toCwd } from "../src/paths.js";
 
 /** The shell tools whose value carries a foreground stdout channel. */
@@ -59,6 +61,33 @@ function grepMatchesOf(value: unknown): GrepViewMatch[] | undefined {
 
 /** The canonical value of one successful tool call (the JSON the schema declares). */
 type ToolValue = Extract<ToolExecutionResult, { readonly isError: false }>["value"];
+
+/**
+ * The same grep value with each match's anchor attached, or `undefined` when the value and the
+ * served rows do not describe the same match set.
+ *
+ * WHY the value and not a rendered page: a nested `run_code` dispatch only ever receives the
+ * canonical value, so an anchor that rides only the content text is invisible to it.
+ */
+function withAnchorHashes(value: unknown, rows: readonly GrepViewRow[]): ToolValue | undefined {
+  const record = asRecord(value);
+  const raw = record?.matches;
+  if (record === undefined || !Array.isArray(raw) || raw.length !== rows.length) return undefined;
+  const hashOf = new Map(
+    rows.map((row) => [`${row.path}\u0000${row.lineNumber}`, row.hash] as const),
+  );
+  const matches: Record<string, unknown>[] = [];
+  for (const item of raw) {
+    const match = asRecord(item);
+    if (match === undefined) return undefined;
+    const { path, lineNumber } = match;
+    if (typeof path !== "string" || typeof lineNumber !== "number") return undefined;
+    const hash = hashOf.get(`${path}\u0000${lineNumber}`);
+    if (hash === undefined) return undefined;
+    matches.push({ ...match, hash });
+  }
+  return { ...record, matches } as ToolValue;
+}
 
 /** The stdout channel read off a shell value, plus its exact container for replacement. */
 interface StdoutChannel {
@@ -210,10 +239,14 @@ function execContext(exec: ToolExecution): {
 }
 
 /**
- * Rewrite one `grep`-shaped result (the native grep's or this plugin's `rg` tool's) into anchored rows. Passes through unless the call
- * succeeded, the composed decision is a plain accept (no policy already replaced a
- * projection), the value is the grep match list, and the shared serve seam can align
- * and price every matched line.
+ * Rewrite one `grep`-shaped result (the native grep's or this plugin's `rg` tool's) into anchored
+ * rows. Passes through unless the call succeeded, the composed decision is a plain accept (no
+ * policy already replaced a projection), the value is the grep match list, and the shared serve
+ * seam can align and price every matched line.
+ *
+ * The served anchors ride the channel each tool's caller actually reads: this plugin's `rg` value,
+ * which a nested `run_code` dispatch receives too, and the native `grep` content, whose value
+ * schema is host-owned and whose only model-facing lane is a root call.
  */
 async function grepPostExecute(
   deps: ShellHookDeps,
@@ -226,9 +259,10 @@ async function grepPostExecute(
   // WHY: a policy that already replaced either projection owns this result; rewriting it
   // WHY: here would drop that decision instead of stacking on it.
   if (Object.hasOwn(decision, "content") || Object.hasOwn(decision, "value")) return decision;
-  // WHY: a nested `run_code` dispatch is not the model-facing root call; the host's own
-  // WHY: search spill defers there too, so this seam leaves the nested result alone.
-  if (exec.parent !== undefined) return decision;
+  // WHY: a nested `run_code` dispatch has no model-facing content channel (the host's own
+  // WHY: search spill defers there too) — but this plugin's `rg` value declares the anchor on
+  // WHY: each match, so that lane is served through the value instead of being skipped.
+  if (exec.parent !== undefined && exec.name !== RG_TOOL_NAME) return decision;
   const matches = grepMatchesOf(result.value);
   if (matches === undefined || matches.length === 0) return decision;
   const { cwd, sessionKey } = execContext(exec);
@@ -264,8 +298,22 @@ async function grepPostExecute(
       ? { path: planned.paths[0] }
       : {}),
   });
-  // WHY: content, not value — the shared search banner and bare `HASH│content` rows are
-  // WHY: the model-facing text; the canonical match list stays untouched for the card.
+  // WHY: the rg value, not its content — that tool declares a canonical value plus its own
+  // WHY: render projection, so the anchors ride the value where both a direct call and a
+  // WHY: nested `run_code` caller read them.
+  if (exec.name === RG_TOOL_NAME) {
+    const anchored = withAnchorHashes(result.value, planned.rows);
+    if (anchored === undefined) return decision;
+    return {
+      kind: "accept",
+      value: anchored,
+      ...(decision.additionalContexts === undefined
+        ? {}
+        : { additionalContexts: decision.additionalContexts }),
+    };
+  }
+  // WHY: content, not value — the native `grep` tool's value schema is host-owned, so the
+  // WHY: shared search banner and bare `HASH│content` rows are the model-facing text there.
   return {
     kind: "accept",
     content: [{ type: "text", text: planned.text }],

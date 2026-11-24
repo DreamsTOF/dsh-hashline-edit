@@ -14,7 +14,7 @@ The shell view serves whitelisted `pwsh`/`bash` file views as editable `HASH│c
 
 The built-in `grep` result joins the same `tools/post-execute` listener as the shell view (one listener, two branches). When the result's canonical value is the grep shape, the hook groups matches per file, decodes each file as strict UTF-8, and checks every hit line byte-for-byte against the file's current line at the reported number. Only then does it serve the grouped rows through `serveFileLines` under the `[Bash search (anchors)]` banner, with one page header per file and bare `HASH│content` rows.
 
-The host's spill policy is applied before the first lease: at most `GREP_INLINE_MAX_MATCHES = 250` matches and at most `GREP_VIEW_MAX_INLINE_TOKENS = 12_500` inline tokens, where the host estimate is `ceil(chars / 4) + 4` (`@deepseek-ai/dsh-token-meter/estimate`). A result that is empty, failed, over either cap, non-ascending or duplicated, forged/stale against disk, not a grep value, or produced inside a nested `run_code` is returned as the identical decision object with zero leases.
+The host's spill policy is applied before the first lease: at most `GREP_INLINE_MAX_MATCHES = 250` matches and at most `GREP_VIEW_MAX_INLINE_TOKENS = 12_500` inline tokens, where the host estimate is `ceil(chars / 4) + 4` (`@deepseek-ai/dsh-token-meter/estimate`). A result that is empty, failed, over either cap, non-ascending or duplicated, forged/stale against disk, or not a grep value is returned as the identical decision object with zero leases. A nested `run_code` dispatch of a tool whose own value declares the anchor is served through that value instead (see the amendment).
 
 ### Considered Options
 
@@ -29,3 +29,9 @@ The host's spill policy is applied before the first lease: at most `GREP_INLINE_
 - The plugin now depends on the host grep value shape and the shell hook's single-listener registration; a host grep shape change must update `grepMatchesOf` and the tests.
 - A non-UTF-8 file in the grep result makes the whole result pass through: the plugin does not serve rows it cannot verify.
 - `dsh/grep-view.test.ts` (10 cases) pins the serve path, the exact budget boundary and the zero-lease pass-through; removing the branch makes 4/10 fail.
+
+## Amendment: the nested `run_code` lane
+
+The original decision served the anchors into the result *content* only, and a nested `run_code` dispatch was excluded because it has no model-facing content channel. In PTC mode every call is nested, so that exclusion silently disabled the whole contract: the model read the `Line N: …` fallback and had no anchor to edit.
+
+That lane is now served through the value, for a tool whose own value schema declares the anchor — this plugin's `rg`, whose matches carry `hash`. The view writes each served anchor onto the canonical value, the tool's own renderer turns those rows into the same `[Bash search (anchors)]` page, and the content rewrite stays for the host-owned `grep` value, whose schema (`additionalProperties: false`) cannot gain a field. The built-in `write` tool's auto-read is the same shape of limit: it appends rows to the model-facing content, and its host-owned value cannot carry them, so a nested write caller reads back with `read`. Every pass-through condition above is unchanged: an unserved or unverifiable result records zero leases and carries no anchor.

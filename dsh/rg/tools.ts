@@ -17,11 +17,13 @@
  * describes no longer resolves. This module owns the replacement brief (`tool:rg`, see
  * `prompts/rg-guidelines.md`).
  *
- * ## Serving contract: the native grep's canonical value shape
- * The result value is the host grep's `{ matches: [{ path, lineNumber, line }] }`, so the existing
- * `dsh/shell-hook.ts` grep view re-reads each matched row from disk, serves it as `HASH│content` and
- * leases it whenever the `read` switch is on. This module renders and never serves: anchors stay
- * owned by one seam.
+ * ## Serving contract: the native grep's value shape, plus the served anchor
+ * The result value keeps the host grep's `{ matches: [{ path, lineNumber, line }] }`, so the
+ * existing `dsh/shell-hook.ts` grep view can re-read each matched row from disk, serve it as
+ * `HASH│content` and lease it whenever the `read` switch is on. That seam writes each served
+ * anchor onto its match as `hash` — the value channel, which is also the only one a nested
+ * `run_code` dispatch receives — and this module's renderer turns those rows into the shared
+ * search page. This module never serves: anchors stay owned by that one seam.
  *
  * @module dsh-hashline-edit/rg/tools
  */
@@ -53,6 +55,7 @@ import {
   type RgRunResult,
 } from "./cli.js";
 import { formatRgText, rgMeta, searchViewFromMeta } from "./view.js";
+import { grepRowsPage, type GrepViewRow } from "../shell-view.js";
 
 /** The tool name this module registers: the executable it runs, deliberately not `grep`. */
 export const RG_TOOL_NAME = "rg";
@@ -67,7 +70,7 @@ const CAPTURE_BUDGET_MB = 8;
 const DESCRIPTION = [
   "Search file contents with a ripgrep regular expression, executed by the `rg` on PATH (ripgrep's own config and ignore rules apply). Returns matching lines with line numbers, grouped by file.",
   "This tool is `rg`: use it — not a shell `grep` or `rg` command — for file-content search. Matching defaults to ripgrep's smart case; `ignoreCase`, `fixedStrings` and `wordMatch` change how the pattern matches, and `hidden`/`noIgnore` widen which files are searched.",
-  "When the `read` switch is on, every matched line is served as `HASH│content` rows, so the following `edit` or `apply_patch` needs no separate `read`.",
+  "When the `read` switch is on, every matched line is served and leased: a direct call returns the shared `HASH│content` search page, and inside `run_code` each match carries its anchor in `hash`, so the following `edit` or `apply_patch` needs no separate `read`.",
   "Expected states — no `rg` on PATH, a rejected pattern, an unreadable target, the 30 s budget — come back as text guidance, not as an error.",
 ].join("\n\n");
 
@@ -113,9 +116,11 @@ const PARAMETERS: ParameterSchemaSpec = {
 
 /**
  * The canonical value: the host grep's match list (what the grep view narrows and serves) plus an
- * optional `note` carrying guidance for a search that did not run or did not finish. A `note` is
- * always accompanied by an empty `matches` list, so the view passes such a result through and the
- * model reads the note instead of an empty result page.
+ * optional `note` carrying guidance for a search that did not run or did not finish. A match's
+ * `hash` is its served anchor and is present only when the grep view served the whole match set —
+ * it is the anchor channel a nested (`run_code`) caller reads, because that caller never receives
+ * the rendered content. A `note` is always accompanied by an empty `matches` list, so the view
+ * passes such a result through and the model reads the note instead of an empty result page.
  */
 const OUTCOME_SCHEMA = {
   type: "object",
@@ -130,6 +135,7 @@ const OUTCOME_SCHEMA = {
           path: { type: "string", required: true },
           lineNumber: { type: "integer", required: true },
           line: { type: "string", required: true },
+          hash: { type: "string" },
         },
       },
     },
@@ -213,6 +219,32 @@ function outcomeFor(run: RgRunResult, cwd: string, timeoutMs: number): RgOutput 
   };
 }
 
+/**
+ * The model-facing text of one `rg` result: guidance when the search did not run, the shared
+ * anchored search page when every match carries its served anchor, and the line-numbered
+ * fallback otherwise (an unserved search, or a value recorded before anchors existed).
+ */
+function rgText(value: RgOutput): string {
+  if (value.note !== undefined) return value.note;
+  const rows = anchoredRows(value.matches);
+  return rows === undefined ? formatRgText(value.matches) : grepRowsPage(rows);
+}
+
+/** The served rows behind a value whose matches all carry their anchor, else `undefined`. */
+function anchoredRows(matches: RgOutput["matches"]): GrepViewRow[] | undefined {
+  if (matches.length === 0) return undefined;
+  const rows: GrepViewRow[] = [];
+  for (const match of matches) {
+    if (match.hash === undefined) return undefined;
+    rows.push({
+      path: match.path,
+      lineNumber: match.lineNumber,
+      hash: match.hash,
+      text: match.line,
+    });
+  }
+  return rows;
+}
 /** Present the pending call as the shared search card, titled by the pattern and target. */
 function presentCall(args: { pattern: string; path?: string; include?: string }): GenericCallView {
   const where = args.path !== undefined ? " in " + args.path : "";
@@ -242,7 +274,7 @@ export function buildRgTool(options: RgToolOptions = {}): ToolDefinition {
     timeoutMs: timeoutMs + CALL_TIMEOUT_MARGIN_MS,
     output: {
       schema: OUTCOME_SCHEMA,
-      render: (_args, value) => [{ type: "text", text: value.note ?? formatRgText(value.matches) }],
+      render: (_args, value) => [{ type: "text", text: rgText(value) }],
       presentationMeta: (_args, value) => rgMeta(value.matches, value.note !== undefined),
     },
     async execute(args, exec) {
