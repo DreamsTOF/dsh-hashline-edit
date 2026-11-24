@@ -1,3 +1,4 @@
 - write: read the file before overwriting it; `write` replaces the whole file, so use it for a new file or a rewrite where every line changes.
 - write: a partial change is not a whole-file rewrite even when the whole file is already in context — use `edit` on the served rows instead.
 - write: never paste served `HASH│` rows into the content; a line that reproduces a served row is refused as a served hash echo.
+- write: the result is the native one-line success — no anchors come back with it (the opt-in `writeAutoRead` switch restores an appended anchored page). `read` the file when a follow-up `edit` needs anchors.

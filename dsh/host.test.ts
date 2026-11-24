@@ -10,7 +10,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { describe, expect, it } from "vitest";
-import { apply, inject, installAgentTools, name } from "./index.js";
+import { apply, inject, installAgentTools, name, resolveSwitches } from "./index.js";
 import { CODEGRAPH_TOOL_NAMES } from "./codegraph/tools.js";
 import { DIAGNOSTICS_TOOL_NAME } from "./diagnostics/tools.js";
 
@@ -135,6 +135,7 @@ describe("dsh-hashline-edit host plugin", () => {
     root.fire(fake.agent);
 
     expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
+    expect(resolveSwitches({}).writeAutoRead).toBe(false);
     expect(root.warnings).toEqual([]);
 
     fake.dispose();

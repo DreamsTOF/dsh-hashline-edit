@@ -64,6 +64,7 @@ export const Config = Schema.object({
   diagnostics: Schema.boolean().default(false).volatile(),
   rg: Schema.boolean().default(true).volatile(),
   rgPath: Schema.string().default("").volatile(),
+  writeAutoRead: Schema.boolean().default(false).volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -121,6 +122,14 @@ export interface PluginConfig {
    * ripgrep lives outside `PATH` or a specific install must be pinned.
    */
   rgPath?: string;
+
+  /**
+   * Append the written file's anchored page to the built-in `write` result, so the next
+   * `edit` needs no `read`. Defaults to **false**: the write returns the native one-line
+   * success, and the whole-file page is never injected unasked. The served hash-echo
+   * refusal guard runs either way.
+   */
+  writeAutoRead?: boolean;
 }
 
 /** The feature switches after the shipped defaults are applied. */
@@ -133,6 +142,7 @@ export interface ResolvedSwitches {
   readonly diagnostics: boolean;
   readonly rg: boolean;
   readonly rgPath: string;
+  readonly writeAutoRead: boolean;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -171,7 +181,7 @@ function stringValue(value: unknown, fallback: string): string {
   return fallback;
 }
 
-/** Resolve the plugin's switches with the shipped defaults: read, apply_patch and rg on; edit, codegraph and diagnostics off. */
+/** Resolve the plugin's switches with the shipped defaults: read, apply_patch and rg on; edit, codegraph, diagnostics and the write auto-read off. */
 export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   const fields = config as Record<string, unknown>;
   return {
@@ -183,6 +193,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     diagnostics: switchValue(fields.diagnostics, false),
     rg: switchValue(fields.rg, true),
     rgPath: stringValue(fields.rgPath, ""),
+    writeAutoRead: switchValue(fields.writeAutoRead, false),
   };
 }
 
@@ -331,7 +342,11 @@ export function installAgentTools(
       // WHY: `read`: without it a served `HASH│` echo can be written back, and no
       // WHY: fresh anchors or post-write `fs/observed` follow a successful write.
       if (switches.read || switches.applyPatch || switches.edit) {
-        disposers.push(registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations));
+        disposers.push(
+          registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations, {
+            autoReadEnabled: switches.writeAutoRead,
+          }),
+        );
       }
       if (switches.read) {
         // WHY: the shell hook serves bash output through the read seam, so it follows `read`.

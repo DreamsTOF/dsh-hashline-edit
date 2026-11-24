@@ -82,6 +82,13 @@ export interface WriteHookDeps {
    */
   readonly observations?: FsObservationChannel;
 
+  /**
+   * Whether the post-write auto-read runs and appends the written file's anchored page to the
+   * result. Absent or false returns the write's own result untouched — the native one-line
+   * success — so the whole-file page is never injected unasked.
+   */
+  readonly autoReadEnabled?: boolean;
+
   /** Host diagnostic sink; the hook must never throw through this. */
   warn(message: string): void;
 }
@@ -227,6 +234,9 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
       if (exec.name !== "write" || result.isError || decision.kind !== "accept") return decision;
       // WHY: a custom value projection has no content channel to extend; leave it exactly as the tool produced it rather than replacing its value.
       if ("value" in decision) return decision;
+      // WHY: the auto-read is opt-in. With it off the write returns exactly what the native
+      // WHY: tool produced, so a caller's own content argument is never echoed back at full size.
+      if (deps.autoReadEnabled !== true) return decision;
       const request = writeRequest(exec);
       if (request === undefined) return decision;
       const { cwd, sessionKey } = execContext(exec);
@@ -317,11 +327,21 @@ async function defaultAutoRead(
   return prepared.preview;
 }
 
+/** Options for the write integration. The auto-read is opt-in: absent means off. */
+export interface WriteHookOptions {
+  /**
+   * Append the written file's anchored page to the `write` result so the next `edit` needs no
+   * `read`. Off by default — the whole-file page is context the write call did not ask for.
+   */
+  readonly autoReadEnabled?: boolean;
+}
+
 /** The production dependency set: the byte seam plus core served state, core read pipeline, local paths. */
 export function defaultWriteHookDeps(
   warn: (message: string) => void,
   io: FileIO,
   observations?: FsObservationChannel,
+  options: WriteHookOptions = {},
 ): WriteHookDeps {
   return {
     async resolvePath(rawPath, cwd, signal) {
@@ -346,6 +366,7 @@ export function defaultWriteHookDeps(
       return defaultAutoRead(io, rawPath, cwd, sessionKey, signal);
     },
     ...(observations === undefined ? {} : { observations }),
+    ...(options.autoReadEnabled === true ? { autoReadEnabled: true } : {}),
     warn,
   };
 }
@@ -369,9 +390,10 @@ export function registerWriteHook(
   agentCtx: Context,
   io: FileIO,
   observations?: FsObservationChannel,
+  options: WriteHookOptions = {},
 ): () => void {
   const hooks = createWriteHooks(
-    defaultWriteHookDeps((message) => warnVia(rootCtx, message), io, observations),
+    defaultWriteHookDeps((message) => warnVia(rootCtx, message), io, observations, options),
   );
   const disposeGuard = agentCtx.on("tools/pre-execute", (exec, next) =>
     hooks.preExecute(exec, next),

@@ -386,7 +386,9 @@ describe("host observation channel", () => {
       expect(h.policy.observedFor(path)).toBe(3);
       expect(h.policy.intentsFor(path)).toBe(1);
 
-      const writeHooks = createWriteHooks(defaultWriteHookDeps(warn, h.deps.io, h.observations));
+      const writeHooks = createWriteHooks(
+        defaultWriteHookDeps(warn, h.deps.io, h.observations, { autoReadEnabled: true }),
+      );
       const written = await writeHooks.postExecute(
         {
           ...makeExec(cwd, "write"),

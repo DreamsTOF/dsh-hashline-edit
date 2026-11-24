@@ -96,6 +96,7 @@ interface DepsOptions {
   served?: readonly (string | null)[];
   canonDigests?: readonly (string | null)[];
   autoRead?: string | Error;
+  autoReadEnabled?: boolean;
   resolvePath?: (rawPath: string, cwd: string) => Promise<string>;
   loadFails?: boolean;
 }
@@ -112,6 +113,7 @@ function fakeDeps(options: DepsOptions = {}): {
     canonDigests: options.canonDigests ?? [],
   };
   const deps: WriteHookDeps = {
+    autoReadEnabled: options.autoReadEnabled !== false,
     async resolvePath(rawPath, cwd) {
       calls.resolve += 1;
       return options.resolvePath === undefined
@@ -255,6 +257,19 @@ describe("post-execute: anchored auto-read", () => {
     expect(calls.autoRead).toBe(0);
   });
 
+  it("returns the native result untouched when the auto-read switch is off", async () => {
+    const { deps, calls } = fakeDeps({ autoReadEnabled: false });
+    const hooks = createWriteHooks(deps);
+    const next: PostToolDecision = { kind: "accept" };
+
+    const decision = await hooks.postExecute(fakeExec(), successResult("written"), () =>
+      Promise.resolve(next),
+    );
+
+    expect(decision).toBe(next);
+    expect(calls.autoRead).toBe(0);
+  });
+
   it("leaves error results, non-write tools and non-accepted decisions untouched", async () => {
     const { deps, calls } = fakeDeps();
     const hooks = createWriteHooks(deps);
@@ -328,7 +343,9 @@ describe("default dependency set over a real file", () => {
     const sessionKey = "session-write-hook";
     const warnings: string[] = [];
     const hooks = createWriteHooks(
-      defaultWriteHookDeps((message) => warnings.push(message), createLocalFileIO()),
+      defaultWriteHookDeps((message) => warnings.push(message), createLocalFileIO(), undefined, {
+        autoReadEnabled: true,
+      }),
     );
 
     const decision = await hooks.postExecute(
