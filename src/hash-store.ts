@@ -544,9 +544,7 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
     if (hasLeases) {
       db.exec(`DELETE FROM served_leases WHERE ${FOREIGN_GENERATION_LEASE_SQL}`);
     }
-    db.exec(
-      `DELETE FROM file_snapshots WHERE ${FOREIGN_GENERATION_SNAPSHOT_SQL}`,
-    );
+    db.exec(`DELETE FROM file_snapshots WHERE ${FOREIGN_GENERATION_SNAPSHOT_SQL}`);
     if (hasTable("file_undo") && readTableColumns(db, "file_undo").has("anchor_generation")) {
       db.exec(`DELETE FROM file_undo WHERE anchor_generation NOT IN (0, ${ANCHOR_GENERATION})`);
     }
@@ -667,32 +665,37 @@ function reclaimStoreSpace(db: DatabaseSync): void {
   try {
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   } catch {
-    // best-effort: a held reader only defers the truncate
+    // WHY: best-effort: a held reader only defers the truncate
   }
   try {
-    const total = Number((db.prepare("PRAGMA page_count").get() as { page_count?: number }).page_count ?? 0);
-    const free = Number((db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number }).freelist_count ?? 0);
+    const total = Number(
+      (db.prepare("PRAGMA page_count").get() as { page_count?: number }).page_count ?? 0,
+    );
+    const free = Number(
+      (db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number }).freelist_count ??
+        0,
+    );
     if (total > 0 && free > 2048 && free / total > 0.2) {
       try {
         db.exec("PRAGMA auto_vacuum = INCREMENTAL");
       } catch {
-        // pre-existing auto_vacuum cannot always be changed; the standalone VACUUM below still reclaims
+        // WHY: pre-existing auto_vacuum cannot always be changed; the standalone VACUUM below still reclaims
       }
       db.exec("VACUUM");
       try {
         db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       } catch {
-        // best-effort
+        // WHY: best-effort
       }
     } else {
       try {
         db.exec("PRAGMA incremental_vacuum");
       } catch {
-        // best-effort
+        // WHY: best-effort
       }
     }
   } catch {
-    // best-effort: space reclamation must never fail an otherwise-good open
+    // WHY: best-effort: space reclamation must never fail an otherwise-good open
   }
 }
 function buildStore(db: DatabaseSync): boolean {

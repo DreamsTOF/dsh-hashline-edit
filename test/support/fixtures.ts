@@ -433,7 +433,7 @@ export function getText(result: { content: Array<{ text?: string }> }): string {
     .join("\n");
 }
 export function extractHash(line: string): string {
-  return line.split("│")[0]!;
+  return line.replace(/^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))/, "").split("│")[0]!;
 }
 
 /**

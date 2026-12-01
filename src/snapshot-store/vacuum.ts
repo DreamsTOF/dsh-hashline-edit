@@ -189,7 +189,7 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
     // WHY: with incremental auto-vacuum (set on first upgrade reclaim) this returns freed TTL pages cheaply.
     db.exec("PRAGMA incremental_vacuum");
   } catch {
-    // best-effort: a legacy auto_vacuum=0 store reclaims on the next slow open instead.
+    // WHY: best-effort: a legacy auto_vacuum=0 store reclaims on the next slow open instead.
   }
   const deferredBytes = Math.max(0, total - VACUUM_GLOBAL_BUDGET_BYTES);
   return {
