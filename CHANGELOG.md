@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-01
+
+### Fixes
+
+* **store:** reclaim the free pages a large generation/schema migration leaves behind — after the slow-path sweep, `wal_checkpoint(TRUNCATE)` and, when free pages dominate, switch to incremental auto-vacuum and `VACUUM` once, so a ~1.16GB-for-~100MB store collapses instead of making every open crawl; `PRAGMA incremental_vacuum` on the vacuum pass keeps later TTL pruning cheap.
+* **store:** drop old-generation `file_undo` rows (generation-gated, column-guarded) in the same sweep and bump `HASH_STORE_VERSION` to 12 to force one reclaiming slow open on upgrade.
+
 ## [0.5.5] - 2026-12-01
 
 ### Features

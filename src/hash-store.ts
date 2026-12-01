@@ -544,7 +544,12 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
     if (hasLeases) {
       db.exec(`DELETE FROM served_leases WHERE ${FOREIGN_GENERATION_LEASE_SQL}`);
     }
-    db.exec(`DELETE FROM file_snapshots WHERE ${FOREIGN_GENERATION_SNAPSHOT_SQL}`);
+    db.exec(
+      `DELETE FROM file_snapshots WHERE ${FOREIGN_GENERATION_SNAPSHOT_SQL}`,
+    );
+    if (hasTable("file_undo") && readTableColumns(db, "file_undo").has("anchor_generation")) {
+      db.exec(`DELETE FROM file_undo WHERE anchor_generation NOT IN (0, ${ANCHOR_GENERATION})`);
+    }
     db.exec(`DELETE FROM line_lineage WHERE ${ORPHAN_LINEAGE_SQL}`);
     // WHY: one provenance rule as of this sweep — a lease that names no surviving
     // WHY: snapshot for its own path is dangling (same-generation pre-column rows read
@@ -651,6 +656,45 @@ export function ensureFileUndoSchema(db: DatabaseSync): void {
   addColumnIfMissing(db, "cut_intent", "direction");
 }
 
+/**
+ * WHY: deleted rows leave free pages SQLite never returns to the OS without a VACUUM, so a large
+ * generation/schema migration (or months of TTL pruning) can leave the file tens of times its live
+ * size — the 1.16GB-for-100MB case that made every open of a big store crawl. After the slow-path
+ * sweep we checkpoint the WAL and, when free pages dominate, switch to incremental auto-vacuum and
+ * VACUUM once; later TTL deletes are then reclaimed cheaply by `PRAGMA incremental_vacuum`.
+ */
+function reclaimStoreSpace(db: DatabaseSync): void {
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch {
+    // best-effort: a held reader only defers the truncate
+  }
+  try {
+    const total = Number((db.prepare("PRAGMA page_count").get() as { page_count?: number }).page_count ?? 0);
+    const free = Number((db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number }).freelist_count ?? 0);
+    if (total > 0 && free > 2048 && free / total > 0.2) {
+      try {
+        db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+      } catch {
+        // pre-existing auto_vacuum cannot always be changed; the standalone VACUUM below still reclaims
+      }
+      db.exec("VACUUM");
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } catch {
+        // best-effort
+      }
+    } else {
+      try {
+        db.exec("PRAGMA incremental_vacuum");
+      } catch {
+        // best-effort
+      }
+    }
+  } catch {
+    // best-effort: space reclamation must never fail an otherwise-good open
+  }
+}
 function buildStore(db: DatabaseSync): boolean {
   // WHY: the open's stamp-due decision is made ONCE here and handed back through `openDb`: it gates the
   // WHY: sweep below and the `version` upsert at the end, and it is what `openStore` owes a stamp write
@@ -772,6 +816,7 @@ function buildStore(db: DatabaseSync): boolean {
   // WHY: its value is a build constant, so it belongs to the build. The halves that certify the WHOLE
   // WHY: open are owed to `openStore` instead: written here they would certify hook work that has not run.
   if (!stampDue) return false;
+  reclaimStoreSpace(db);
   db.prepare(
     "INSERT INTO meta (key, value) VALUES ('version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

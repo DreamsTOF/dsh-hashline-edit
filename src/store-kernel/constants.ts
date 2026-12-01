@@ -29,7 +29,7 @@ export const HASH_STORE_BUSY_TIMEOUT = 250;
 // WHY: needs to stay covered. Without it every materialization re-scanned each path's lease set.
 // WHY: v11 adds `file_snapshots.stat_key` plus `idx_snapshots_path_stat` — the stat identity a read
 // WHY: materialization saw, so an unchanged file's next read adopts on `stat(2)` alone (ADR-0043).
-export const HASH_STORE_VERSION = 11;
+export const HASH_STORE_VERSION = 12;
 
 const BUSY_MAX_ATTEMPTS = 8;
 const BUSY_BACKOFF_BASE_MS = 50;
