@@ -181,7 +181,7 @@ function readEvents(file: string): ParsedEvent[] {
     .map((line) => JSON.parse(line) as ParsedEvent);
 }
 
-const HASH_ROW = new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}│`, "u");
+const HASH_ROW = new RegExp(`^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?[A-Za-z0-9]{${HASH_LEN}}│`, "u");
 
 describe("dsh metric wiring", () => {
   it("records read and edit events with parseable facts", async () => {
@@ -196,7 +196,10 @@ describe("dsh metric wiring", () => {
       )) as { text: string };
       const rows = readValue.text.split("\n").filter((line) => HASH_ROW.test(line));
       expect(rows).toHaveLength(3);
-      const anchor = rows[1]?.split("│")[0] ?? "";
+      const anchor = (rows[1]?.split("│")[0] ?? "").replace(
+        /^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))/,
+        "",
+      );
 
       await buildEditTool(deps).execute(
         { file: "sample.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BBB" }] },
@@ -417,7 +420,10 @@ describe("dsh metric wiring", () => {
         makeExec(cwd, { name: "read" }),
       )) as { text: string };
       const rows = readValue.text.split("\n").filter((line) => HASH_ROW.test(line));
-      const anchor = rows[1]?.split("│")[0] ?? "";
+      const anchor = (rows[1]?.split("│")[0] ?? "").replace(
+        /^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))/,
+        "",
+      );
       const refused = {
         file: "sample.ts",
         edits: [{ anchor_from: "zzzz", anchor_to: "zzzz", text: "x" }],

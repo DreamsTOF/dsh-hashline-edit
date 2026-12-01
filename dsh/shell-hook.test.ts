@@ -37,7 +37,9 @@ import { buildEditTool } from "./tools/edit.js";
 import { HASH_LEN } from "../src/hashline/alphabet.js";
 const roots: string[] = [];
 const TEST_SESSION = "shell-hook-session";
-const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
+const HASH_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│(.*)$`,
+);
 
 beforeAll(async () => {
   await initHasher();

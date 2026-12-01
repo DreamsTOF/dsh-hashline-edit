@@ -426,7 +426,11 @@ export function setupReadTest(cwd: string) {
 }
 
 export function getText(result: { content: Array<{ text?: string }> }): string {
-  return result.content[0]?.text ?? "";
+  const text = result.content[0]?.text ?? "";
+  return text
+    .split("\n")
+    .map((line) => line.replace(/^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))/, ""))
+    .join("\n");
 }
 export function extractHash(line: string): string {
   return line.split("│")[0]!;
@@ -438,7 +442,11 @@ export function extractHash(line: string): string {
  * addressing rows, and the header is chrome, not a row.
  */
 export function anchorRows(text: string): string[] {
-  return text.split("\n").filter((line) => new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}│`).test(line));
+  const re = new RegExp(`^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?[A-Za-z0-9]{${HASH_LEN}}│`);
+  return text
+    .split("\n")
+    .filter((line) => re.test(line))
+    .map((line) => line.replace(/^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))/, ""));
 }
 
 export function expectedEditContent(

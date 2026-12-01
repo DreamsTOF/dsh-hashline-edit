@@ -35,7 +35,7 @@ describe("anchor width configuration (ADR-0020)", () => {
 
   it("keys the anchor generation to the width so a switch is a hard cache miss", () => {
     expect(anchorGenerationFor(4)).toBe(1);
-    expect(anchorGenerationFor(3)).toBe(2);
+    expect(anchorGenerationFor(3)).toBe(3);
     expect(anchorGenerationFor(5)).toBe(105);
   });
 

@@ -36,7 +36,9 @@ import { getServed, loadLeases } from "../../src/served-session/index.js";
 import { resolveTarget } from "../../src/fs-write.js";
 
 import { HASH_LEN } from "../../src/hashline/alphabet.js";
-const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
+const HASH_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│(.*)$`,
+);
 
 /** Twelve addressable lines, matching the core's own window fixtures. */
 const TWELVE = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n") + "\n";
@@ -363,7 +365,7 @@ describe("dsh read tool — verbatim mode", () => {
     const result = (await tool.execute({ path: "plain.txt", mode: "verbatim" }, exec)) as {
       text: string;
     };
-    expect(result.text).toBe("alpha\nbeta");
+    expect(result.text).toBe("1→alpha\n2→beta");
     expect(anchorRows(result.text)).toEqual([]);
     expect(loadLeases(store, sessionKey, absolutePath)).toEqual([]);
     expect(getServed(store, sessionKey, absolutePath)).toEqual([]);
@@ -417,7 +419,12 @@ describe("dsh read tool — verbatim mode", () => {
     const verbatim = (await tool.execute({ path: "reserved.txt", mode: "verbatim" }, exec)) as {
       text: string;
     };
-    expect(verbatim.text).toBe(TWELVE.trimEnd());
+    expect(verbatim.text).toBe(
+      TWELVE.trimEnd()
+        .split("\n")
+        .map((line, i) => `${i + 1}→${line}`)
+        .join("\n"),
+    );
     expect(anchorRows(verbatim.text)).toEqual([]);
     expect(loadLeases(store, sessionKey, absolutePath)).toEqual(leasesBefore);
     expect(
@@ -431,7 +438,7 @@ describe("dsh read tool — verbatim mode", () => {
       { path: "reserved.txt", mode: "verbatim", windows: [{ around_anchor: anchor3, radius: 1 }] },
       exec,
     )) as { text: string };
-    expect(anchored.text).toBe("line 2\nline 3\nline 4");
+    expect(anchored.text).toBe("2→line 2\n3→line 3\n4→line 4");
     expect(loadLeases(store, sessionKey, absolutePath)).toEqual(leasesBefore);
     expect(
       store.db.prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?").all(absolutePath),

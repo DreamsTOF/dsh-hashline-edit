@@ -66,7 +66,9 @@ const deps: ToolDependencies = {
 };
 
 /** One served row: the anchor, the separator, the line's own text. */
-const HASH_ROW = new RegExp("^([A-Za-z0-9]{" + HASH_LEN + "})│(.*)$");
+const HASH_ROW = new RegExp(
+  "^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{" + HASH_LEN + "})│(.*)$",
+);
 
 afterAll(async () => {
   shutdownHashStore();

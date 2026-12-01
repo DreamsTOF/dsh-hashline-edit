@@ -362,7 +362,10 @@ describe("default dependency set over a real file", () => {
     expect(appended !== undefined && "text" in appended).toBe(true);
     const text = appended !== undefined && "text" in appended ? appended.text : "";
     expect(text).toContain(AUTO_READ_HEADING);
-    const row = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│alpha$`, "m").exec(text);
+    const row = new RegExp(
+      `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│alpha$`,
+      "m",
+    ).exec(text);
     expect(row, text).not.toBeNull();
     const anchor = row?.[1] ?? "";
 

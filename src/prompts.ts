@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { HASH_LEN } from "./hashline/alphabet.js";
+import { getRowGutter } from "./hashline/row-mode.js";
 
 /**
  * Resolve template variables in shipped prompt prose. Beyond caller-supplied replacements, the
@@ -14,7 +15,8 @@ function applyReplacements(content: string, replacements?: Record<string, string
       out = out.split(`{{${key}}}`).join(value);
     }
   }
-  return out.split("{{HASH_LEN}}").join(String(HASH_LEN));
+  const withWidth = out.split("{{HASH_LEN}}").join(String(HASH_LEN));
+  return withWidth.split("{{GUTTER}}").join(getRowGutter() === "native" ? ": " : "→");
 }
 
 export function loadP(relativePath: string, replacements?: Record<string, string>): string {

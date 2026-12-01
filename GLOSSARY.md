@@ -79,12 +79,16 @@ _Avoid_: batch write, multi-step save
 
 
 **anchor**:
-The short base62 token at the start of a served row, before the `│` separator. It is a presentation token, not the line identity; its width is fixed per build (3 or 4 characters), and the model copies only the token, never the row. `apply_patch` writes one as `@@<anchor>`; `edit` passes one as `anchor_from`, or two as `anchor_from`/`anchor_to` for a multi-line range.
+The base62 token immediately left of the `│` separator in a served row — the segment between the display-only line-number gutter and `│`. It is a presentation token, not the line identity; its width is fixed per build (3 or 4 characters), and the model copies only the token, never the gutter or the row. `apply_patch` writes one as `@@<anchor>`; `edit` passes one as `anchor_from`, or two as `anchor_from`/`anchor_to` for a multi-line range.
 _Avoid_: hash (unqualified), line number, anchor id
 
 **served row**:
-A line of tool output in the form `HASH│content`, where the leading hash is a session anchor for that line. A served read, shell/grep view, post-patch diff or fresh-read rejection can carry served rows; only a served row's anchor is usable in the mutation tools.
+A line of tool output in the form `12→HASH│content` (arrow gutter) or `12: HASH│content` (native gutter), where `12→` is a display-only line-number gutter and the anchor is the build-width characters immediately left of `│`. A served read, shell/grep view, post-patch diff or fresh-read rejection can carry served rows; only a served row's anchor is usable in the mutation tools.
 _Avoid_: read row, output line, hashed line
+
+**line-number gutter**:
+The display-only `<n>→` prefix (`12→`, arrow U+2192) every served row carries before its anchor and `│` content, or `<n>: ` in the opt-in native gutter; a folded range row uses `12..30→`. It is presentation only — never part of the anchor and never addressable. Configured by `PI_BETTER_EDIT_ROW_GUTTER` (`arrow` default, `native` for A/B), because the native space merges with the anchor's first token in about 23% of anchors ([ADR-0034](docs/adr/0034-line-number-gutter-and-two-token-codebook.md)).
+_Avoid_: line number prefix, position prefix
 
 **serve**:
 To deliver a line's `HASH│content` row into the model's context through tool output. A default (`served`) read serves the rows it shows; a post-patch diff serves its rows; an error's fresh-anchor feedback serves its rows.
@@ -229,7 +233,7 @@ A pair of boundary anchors (`anchor_from`, `anchor_to`) identifying the first an
 _Avoid_: hunk, region
 
 **separator**:
-The `│` character dividing a served row into `HASH│content`. The model copies only the build-width characters before it (3 or 4) into `anchor_from`/`anchor_to` for `edit`, or into `@@<anchor>` for `apply_patch`, and never emits the separator — in `text`, in anchors, or anywhere in the call — except under a `literal declaration`, which asserts the bytes are content.
+The `│` character dividing a served row into `HASH│content` (after the display-only line-number gutter). The model copies only the build-width characters immediately left of it (3 or 4, the segment between the gutter and `│`) into `anchor_from`/`anchor_to` for `edit`, or into `@@<anchor>` for `apply_patch`, and never emits the separator — in `text`, in anchors, or anywhere in the call — except under a `literal declaration`, which asserts the bytes are content.
 _Avoid_: pipe, delimiter
 
 **patch path**:
@@ -280,7 +284,7 @@ The whitespace-stripped form `line.replace(CANON_RE, "")` where `CANON_RE` is th
 _Avoid_: content (byte-level, not canon)
 
 **E_LARGE_FILE**:
-Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/apply_patch load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the allocatable-anchor ceiling at the build width (14,766,336 at 4 chars, 237,328 at 3 chars) — `62^HASH_LEN` minus the 10,000 reserved all-digit spellings, carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
+Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/apply_patch load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the allocatable-anchor ceiling at the build width (14,766,336 at 4 chars — `62^4` minus the 10,000 reserved all-digit spellings; 157,943 at 3 chars, the DeepSeek-V4.1 two-token codebook, [ADR-0034](docs/adr/0034-line-number-gutter-and-two-token-codebook.md)), carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md); at width 3 this ceiling sits below `SERVED_MAX_LINES`). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
 _Avoid_: E_TOO_BIG (unclaimed code)
 
 **E_UNKNOWN**:

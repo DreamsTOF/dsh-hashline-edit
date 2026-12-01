@@ -1,6 +1,7 @@
 import { abortIf, rejectUnknownFields } from "../utils.js";
 import { DomainError, formatWarning } from "../domain-errors.js";
 import { HASH_CLASS, HASH_LEN } from "./hash-identity.js";
+import { ROW_GUTTER_PREFIX, stripLineGutter } from "./gutter.js";
 import { parseHashRef, parseText, type Anchor } from "./parse.js";
 import type { ServedRow } from "../served-session/serve-render.js";
 import type { FileSnapshotContext } from "../served-session/serve-render.js";
@@ -410,14 +411,15 @@ function assertItem(edit: Record<string, unknown>): void {
 }
 
 // SAFETY: HASH_CLASS is derived from the trusted alphabet at the configured width, linear row prefix — bounded, no user input, no ReDoS.
-const ANCHOR_ROW_RE = new RegExp(`^([+-]?)(${HASH_CLASS})│`);
+const ANCHOR_ROW_RE = new RegExp(`^([+-]?)(?:${ROW_GUTTER_PREFIX})?(${HASH_CLASS})│`);
 function firstHashFromBlock(block: string): string | undefined {
   for (const line of block.split("\n")) {
     const m = line.match(ANCHOR_ROW_RE);
     if (m) return m[2]!;
-    // SAFETY: HASH_CLASS is derived from the trusted alphabet at the configured width, bounded linear search — no user-controlled pattern, no ReDoS.
-    const bare = line.match(new RegExp(HASH_CLASS));
-    if (bare) return bare[0]!;
+    // WHY: strip the display-only gutter and reject an all-digit run (a line number, never a served
+    // WHY: anchor) so a pasted `12: abcd│…` resolves to `abcd`, not the leading digits.
+    const bare = stripLineGutter(line).match(new RegExp(HASH_CLASS));
+    if (bare && !/^\d+$/.test(bare[0]!)) return bare[0]!;
   }
   return undefined;
 }
@@ -449,7 +451,7 @@ export function resEdit(edit: HTEdit): HEdit {
       } else if (match[1] === "-") {
         reason = `anchor carries a leading "-" marker ("${trimmed}"). Nothing was written; pass the bare ${HASH_LEN}-char anchor and retry.`;
       } else {
-        reason = `anchor carries a "HASH│" prefix ("${trimmed}"). Nothing was written; copy only the ${HASH_LEN} chars before │ and retry.`;
+        reason = `anchor carries a served-row prefix ("${trimmed}"). Nothing was written; copy only the ${HASH_LEN}-char anchor immediately left of │ and retry.`;
       }
       throw new DomainError("E_MALFORMED_ANCHOR", { rawAnchor: trimmed, reason });
     }

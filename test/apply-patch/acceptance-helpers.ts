@@ -73,7 +73,10 @@ export interface AnchorRow {
   readonly content: string;
 }
 
-const ANCHOR_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`, "u");
+const ANCHOR_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│(.*)$`,
+  "u",
+);
 
 /** Every anchored row in a served block, in order; chrome lines are ignored. */
 export function anchorRows(text: string): AnchorRow[] {

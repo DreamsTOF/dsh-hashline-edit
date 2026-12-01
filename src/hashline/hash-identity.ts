@@ -5,6 +5,12 @@ import { SERVED_MAX_LINES } from "../constants.js";
 import type { HashSnapshotIO, HashSnapshotUpsertOptions } from "../snapshot-store";
 import { xxh32, contentChecksum, initHasher } from "./hasher.js";
 import { HASH_LEN, ALPHA, ALPHA_RE, HASH_CLASS } from "./alphabet.js";
+import {
+  ANCHOR_CODEBOOK_ARROW_B64,
+  ANCHOR_CODEBOOK_NATIVE_B64,
+  ANCHOR_CODEBOOK_WIDTH,
+} from "./anchor-codebook.js";
+import { getRowGutter, type RowGutter } from "./row-mode.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
 export { initHasher, HASH_LEN, ALPHA_RE, HASH_CLASS };
@@ -58,24 +64,41 @@ export const ANCHOR_LEN = HASH_LEN;
 export const HASH_SEP = "│";
 export const HASH_SPACE = ALPHA.length ** HASH_LEN;
 const BITSET_WORDS = Math.ceil(HASH_SPACE / 32);
-// WHY: an all-digit anchor is structurally confusable with a line number, and a
-// WHY: served one pasted back resolves to a legitimate line and verifies —
-// WHY: undetectable after the fact. So the digit subcube is reserved at
-// WHY: allocation time and never served; the set derives from ALPHA (no new
-// WHY: width/size literals) so a width or alphabet change recomputes it.
+// WHY: served anchors must read as stable two-token units. For width 3 the allowed spellings come
+// WHY: from anchor-codebook.ts (arrow: 157,943 two-token; native: 21,330 strictly-separated two-token);
+// WHY: every other spelling is reserved and never allocated. Any other width keeps the historical rule:
+// WHY: the all-digit subcube is reserved (a pure-number anchor is confusable with a line number).
+// WHY: Reserved index -> set bit in RESERVED_BITS, so the probe skips it and exhaustion stays exact.
 const DIGIT_CHARS = ALPHA.split("").filter((c) => c >= "0" && c <= "9");
-const RESERVED_HASH_SPELLINGS = DIGIT_CHARS.length ** HASH_LEN;
-export const USABLE_HASH_SPACE = HASH_SPACE - RESERVED_HASH_SPELLINGS;
 // SAFETY: fixed digit set from the trusted alphabet at the configured width, no user input, linear character class, no ReDoS.
 export const DIGIT_ANCHOR_RE = new RegExp(`^[${DIGIT_CHARS.join("")}]{${HASH_LEN}}$`);
-// WHY: the reservation is a fixed pre-set bit mask, so allocation still derives
-// WHY: the base index from content and identical content keeps identical anchors.
-const RESERVED_BITS: Uint32Array = (() => {
+
+function popcount32(value: number): number {
+  let v = value >>> 0;
+  v = v - ((v >>> 1) & 0x55555555);
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function buildReservedBits(): Uint32Array {
+  const bits = new Uint32Array(BITSET_WORDS);
+  if (HASH_LEN === ANCHOR_CODEBOOK_WIDTH) {
+    // WHY: the codebook artifact is an ALLOWED bitmap; reserve its complement.
+    const allowed = Buffer.from(
+      getRowGutter() === "native" ? ANCHOR_CODEBOOK_NATIVE_B64 : ANCHOR_CODEBOOK_ARROW_B64,
+      "base64",
+    );
+    for (let idx = 0; idx < HASH_SPACE; idx++) {
+      const isAllowed = ((allowed[idx >>> 3]! >>> (idx & 7)) & 1) !== 0;
+      if (!isAllowed) bits[idx >>> 5] |= 1 << (idx & 31);
+    }
+    return bits;
+  }
   const digitIdx = DIGIT_CHARS.map((c) => ALPHA.indexOf(c));
   const radix = digitIdx.length;
   const base = ALPHA.length;
-  const bits = new Uint32Array(BITSET_WORDS);
-  for (let n = 0; n < RESERVED_HASH_SPELLINGS; n++) {
+  const digitSpellings = radix ** HASH_LEN;
+  for (let n = 0; n < digitSpellings; n++) {
     let idx = 0;
     let mult = 1;
     let m = n;
@@ -87,14 +110,22 @@ const RESERVED_BITS: Uint32Array = (() => {
     bits[idx >>> 5] |= 1 << (idx & 31);
   }
   return bits;
-})();
-export const MAX_HASH_LINES = USABLE_HASH_SPACE;
+}
+
+// WHY: the active codebook follows the runtime gutter mode, so these are live `let` bindings that
+// WHY: `configureAnchorSpace()` refreshes when the plugin's `nativeGutter` switch changes (Volatile config).
+let RESERVED_BITS: Uint32Array = buildReservedBits();
+export let USABLE_HASH_SPACE = HASH_SPACE - RESERVED_BITS.reduce((t, w) => t + popcount32(w), 0);
+export let MAX_HASH_LINES = USABLE_HASH_SPACE;
 // WHY: single owner of the space-exhaustion payload — the producer throws it
 // WHY: and the capacity tests assert it, so the binding cannot drift.
-export const HASH_SPACE_EXHAUSTED_PAYLOAD = {
+export let HASH_SPACE_EXHAUSTED_PAYLOAD: {
+  readonly limitKind: "hash-space";
+  readonly limit: number;
+} = {
   limitKind: "hash-space",
   limit: USABLE_HASH_SPACE,
-} as const;
+};
 
 // WHY: the stride stays coprime with both the raw space and the usable space
 // WHY: (see the stride pin) — the probe cycles the raw bitset where reserved
@@ -134,11 +165,22 @@ export const CANON_VERSION = 3;
  * another. Width 4 stays generation 1 — the original persisted generation — so existing stores keep
  * their anchors; width 3 gets generation 2, and any future width gets `100 + width`.
  */
-export function anchorGenerationFor(width: number): number {
-  return width === 4 ? 1 : width === 3 ? 2 : 100 + width;
+export function anchorGenerationFor(width: number, gutter: RowGutter = getRowGutter()): number {
+  if (width === 4) return 1;
+  if (width === 3) return gutter === "native" ? 4 : 3;
+  return 100 + width;
 }
 
-export const ANCHOR_GENERATION = anchorGenerationFor(HASH_LEN);
+export let ANCHOR_GENERATION = anchorGenerationFor(HASH_LEN);
+
+/** Recompute the active codebook, capacity, exhaustion payload and generation for the current gutter mode. */
+export function configureAnchorSpace(): void {
+  RESERVED_BITS = buildReservedBits();
+  USABLE_HASH_SPACE = HASH_SPACE - RESERVED_BITS.reduce((t, w) => t + popcount32(w), 0);
+  MAX_HASH_LINES = USABLE_HASH_SPACE;
+  HASH_SPACE_EXHAUSTED_PAYLOAD = { limitKind: "hash-space", limit: USABLE_HASH_SPACE };
+  ANCHOR_GENERATION = anchorGenerationFor(HASH_LEN);
+}
 
 /**
  * WHY: an explicit code-point list, never a Unicode property escape — \p{White_Space} and \p{Cf}

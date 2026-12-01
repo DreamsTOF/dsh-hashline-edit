@@ -63,7 +63,9 @@ const deps: ToolDependencies = {
   sandbox: {} as unknown as ToolDependencies["sandbox"],
 };
 
-const HASH_ROW = new RegExp("^([A-Za-z0-9]{" + HASH_LEN + "})│(.*)$");
+const HASH_ROW = new RegExp(
+  "^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{" + HASH_LEN + "})│(.*)$",
+);
 
 const SAMPLE =
   ["export const alpha = 1;", "", "export function beta() {", "  return 4;", "}"].join("\n") + "\n";

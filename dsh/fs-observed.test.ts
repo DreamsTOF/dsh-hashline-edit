@@ -59,7 +59,10 @@ afterAll(() => {
 });
 
 const SESSION = "fs-observed-session";
-const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│`, "u");
+const HASH_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│`,
+  "u",
+);
 
 const sandbox: SandboxController = {
   escalationModes: [],
@@ -74,7 +77,7 @@ const sandbox: SandboxController = {
 /** Anchor of one served row, so a following edit has a resolvable lease. */
 function anchorAt(text: string, index: number): string {
   const rows = text.split("\n").filter((line) => HASH_ROW.test(line));
-  return rows[index]?.slice(0, HASH_LEN) ?? "";
+  return rows[index]?.replace(/^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))/, "").slice(0, HASH_LEN) ?? "";
 }
 
 /**

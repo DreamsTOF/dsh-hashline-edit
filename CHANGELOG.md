@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-01
+
+### Features
+
+* **dsh:** line-number gutter on every served row — `12→HASH│content` by default, `12: HASH│content` when the new live `nativeGutter` switch is on (Settings card, Volatile config; `PI_BETTER_EDIT_ROW_GUTTER` pins it for tests). The gutter is display-only; the anchor stays the `HASH` immediately left of `│`. Verbatim rows become `12→content`; folded range rows `12..30→H1..H2│opening`.
+* **anchor:** draw width-3 anchors from a two-token codebook so each anchor reads as a stable two-token unit under DeepSeek-V4.1: arrow keeps 157,943 spellings, native keeps the 21,330 that stay token-separated after `N: `. The active codebook, `USABLE_HASH_SPACE`, `MAX_HASH_LINES` and `ANCHOR_GENERATION` follow the mode (width3 arrow=3 / native=4; width4 unchanged), so a switch is a hard cache miss.
+* **prompts:** gutter descriptions in shipped prompts use a `{{GUTTER}}` placeholder resolved from the live mode, so the model text matches the active separator.
+
 
 ## [0.5.4] - 2026-11-24
 

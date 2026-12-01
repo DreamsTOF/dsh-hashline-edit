@@ -26,6 +26,7 @@ import {
 import { formatPageHeader } from "../../src/file-content/served-header.js";
 import { DomainError } from "../../src/domain-errors.js";
 import { HASH_SEP } from "../../src/hashline/hash-identity.js";
+import { lineGutter, rangeGutter } from "../../src/hashline/gutter.js";
 import type { SkeletonItem, SpanDecline } from "../../src/read-expansion/span-expansion.js";
 
 /** The nesting a folded read keeps when the caller names none: top-level items only. */
@@ -242,16 +243,16 @@ export async function renderFoldedPage(input: FoldedPageInput): Promise<FoldedPa
       itemCount += 1;
       rows.push(
         segment.endLine === segment.startLine
-          ? `${first.hash}${HASH_SEP}${first.text}`
-          : `${first.hash}..${last.hash}${HASH_SEP}${first.text}`,
+          ? `${lineGutter(first.line)}${first.hash}${HASH_SEP}${first.text}`
+          : `${rangeGutter(segment.startLine, segment.endLine)}${first.hash}..${last.hash}${HASH_SEP}${first.text}`,
       );
       continue;
     }
     const count = segment.endLine - segment.startLine + 1;
     rows.push(
       segment.endLine === segment.startLine
-        ? `${first.hash}${HASH_SEP}${gapContent(count)}`
-        : `${first.hash}..${last.hash}${HASH_SEP}${gapContent(count)}`,
+        ? `${lineGutter(first.line)}${first.hash}${HASH_SEP}${gapContent(count)}`
+        : `${rangeGutter(segment.startLine, segment.endLine)}${first.hash}..${last.hash}${HASH_SEP}${gapContent(count)}`,
     );
   }
 

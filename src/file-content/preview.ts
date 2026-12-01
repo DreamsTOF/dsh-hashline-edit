@@ -17,7 +17,8 @@ import {
 import { fmtRegion } from "../hashline/apply.js";
 import { loadHashStore } from "../hash-store.js";
 import { snapshotIOFor } from "../snapshot-store";
-import type { ServedRow } from "../served-session/serve-render.js";
+import { type ServedRow, formatServedRow } from "../served-session/serve-render.js";
+import { lineGutter } from "../hashline/gutter.js";
 import { formatSectionHeader } from "./served-header.js";
 import { mergeRanges, visibleLineTotal, walkLines, type LineRange } from "./line-walker.js";
 
@@ -80,11 +81,16 @@ function normWindows(windows: ReadWindow[] | undefined): ReadWindow[] | undefine
 
 // WHY: verbatim renders the identical admitted rows with no anchor prefix; the row set and budgets
 // WHY: are computed once, so only this formatter differs between the two modes.
-function fmtRows(hashes: readonly string[], lines: readonly string[], verbatim: boolean): string {
-  if (!verbatim) return fmtRegion(hashes, lines);
-  const joined = lines.join("\n");
-  // WHY: a lone empty line renders as "" — indistinguishable from an empty result, so mark it.
-  return joined === "" && lines.length > 0 ? "[1 empty line]" : joined;
+function fmtRows(
+  hashes: readonly string[],
+  lines: readonly string[],
+  verbatim: boolean,
+  startLine: number,
+): string {
+  if (!verbatim) return fmtRegion(startLine, hashes, lines);
+  if (lines.length === 0) return "";
+  // WHY: the `N: ` gutter already distinguishes a lone empty line from an empty result.
+  return lines.map((line, index) => `${lineGutter(startLine + index)}${line}`).join("\n");
 }
 
 function emptyFilePreview(
@@ -102,7 +108,7 @@ function emptyFilePreview(
       throw new Error("empty file preview is missing its walk anchor");
     }
     return {
-      text: `${emptyLineHash}${hashSep}\n[File is empty. Use edit to insert content.]`,
+      text: `${formatServedRow(1, emptyLineHash, "")}\n[File is empty. Use edit to insert content.]`,
       served: [{ position: 0, hash: emptyLineHash }],
     };
   }
@@ -163,7 +169,7 @@ function buildOversizedPreview(params: {
     if (hash === undefined || line === undefined) {
       throw new Error(`preview row ${index} has no selected line`);
     }
-    return fmtRows([hash], [line], verbatim);
+    return fmtRows([hash], [line], verbatim, startLine + index);
   });
   const skippedTruncation = truncateHead(rows.join("\n"), { maxBytes, maxLines: maxTruncLines });
   const shownRowCount =
@@ -295,7 +301,7 @@ function buildWindowSection(params: {
     });
   }
   const normal = buildNormalPreview({
-    formatted: fmtRows(selectedHashes, selected, verbatim),
+    formatted: fmtRows(selectedHashes, selected, verbatim, startLine),
     startLine,
     endIdx,
     totalLines,
@@ -431,7 +437,7 @@ function buildWindowedPreview(params: {
       );
       // WHY: `metrics.truncated` must be honest when the shared budget cut a window away, so the
       // WHY: same function that reports truncation elsewhere derives it from the budget actually spent.
-      const skipped = truncateHead(fmtRows(selectedHashes, selected, verbatim), {
+      const skipped = truncateHead(fmtRows(selectedHashes, selected, verbatim, window.offset), {
         maxBytes: Math.max(0, remainingBytes),
         maxLines: Math.max(0, remainingLines),
       });
@@ -441,7 +447,9 @@ function buildWindowedPreview(params: {
     const rowSizes = selected.map((line, index) => ({
       lineNumber: window.offset + index,
       bytes: Buffer.byteLength(
-        verbatim ? line : `${selectedHashes[index]}${HASH_SEP}${line}`,
+        verbatim
+          ? `${lineGutter(window.offset + index)}${line}`
+          : formatServedRow(window.offset + index, selectedHashes[index] ?? "", line),
         "utf-8",
       ),
     }));
@@ -738,12 +746,14 @@ export async function fmtReadPreview(
   // WHY: a ranged source is already page-aligned (its array starts at `startLine`), while a full anchor
   // WHY: array is indexed by absolute line — slice only the latter (ADR-0043).
   const selectedHashes = ranged !== undefined ? allHashes : allHashes.slice(startLine - 1, endIdx);
-  const formatted = fmtRows(selectedHashes, selected, verbatim);
+  const formatted = fmtRows(selectedHashes, selected, verbatim, startLine);
   const maxBytes = maxLineBytes;
   const rowSizes = selected.map((line, index) => ({
     lineNumber: startLine + index,
     bytes: Buffer.byteLength(
-      verbatim ? line : `${selectedHashes[index]}${HASH_SEP}${line}`,
+      verbatim
+        ? `${lineGutter(startLine + index)}${line}`
+        : formatServedRow(startLine + index, selectedHashes[index] ?? "", line),
       "utf-8",
     ),
   }));

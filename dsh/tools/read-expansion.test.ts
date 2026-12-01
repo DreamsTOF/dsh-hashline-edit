@@ -43,7 +43,9 @@ import { resolveTarget } from "../../src/fs-write.js";
 
 import { HASH_LEN } from "../../src/hashline/alphabet.js";
 const FIXTURE_DIR = fileURLToPath(new URL("../../test/fixtures/grammars/", import.meta.url));
-const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
+const HASH_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│(.*)$`,
+);
 
 /** One file whose probe line sits inside a JSDoc-annotated exported function. */
 const SOURCE =

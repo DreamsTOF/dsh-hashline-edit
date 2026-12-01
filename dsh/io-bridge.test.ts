@@ -124,7 +124,12 @@ describe("ctx.fs CoreReadIo bridge", () => {
       };
       expect(result.text).toContain("remote alpha");
       expect(result.text).toContain("remote beta");
-      expect(result.text).toMatch(new RegExp(`^[A-Za-z0-9]{${HASH_LEN}}│remote alpha$`, "m"));
+      expect(result.text).toMatch(
+        new RegExp(
+          `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?[A-Za-z0-9]{${HASH_LEN}}│remote alpha$`,
+          "m",
+        ),
+      );
     });
   });
 

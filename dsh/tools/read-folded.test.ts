@@ -45,7 +45,7 @@ const FIXTURE_DIR = fileURLToPath(new URL("../../test/fixtures/grammars/", impor
 
 /** The folded row shapes: `HASH│line` and `HASH1..HASH2│line`. */
 const FOLDED_ROW = new RegExp(
-  `^([A-Za-z0-9]{${HASH_LEN}})(?:\\.\\.([A-Za-z0-9]{${HASH_LEN}}))?│([\\s\\S]*)$`,
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})(?:\\.\\.([A-Za-z0-9]{${HASH_LEN}}))?│([\\s\\S]*)$`,
 );
 
 /** The 25-line TypeScript fixture; indices are 0-based and every expectation below names its lines. */
@@ -391,7 +391,9 @@ describe("dsh read tool — folded mode", () => {
     const plain = (await tool.execute({ path: "notes.unknown" }, exec)) as { text: string };
     expect(result.text.slice(note.length + 2)).toBe(plain.text);
     const served = plain.text.split("\n").flatMap((line) => {
-      const match = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│([\\s\\S]*)$`).exec(line);
+      const match = new RegExp(
+        `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│([\\s\\S]*)$`,
+      ).exec(line);
       return match?.[2] === undefined ? [] : [match[2]];
     });
     expect(served).toEqual(["alpha", "beta", "gamma"]);

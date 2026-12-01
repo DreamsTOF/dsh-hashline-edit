@@ -42,7 +42,7 @@ type SettingsProps = PluginConfigViewProps & { readonly t: Translator };
 
 /** The switches, each with its config key, label key, hint key and default. */
 interface SwitchSpec {
-  readonly key: "read" | "applyPatch" | "edit" | "codegraph" | "diagnostics";
+  readonly key: "read" | "applyPatch" | "edit" | "codegraph" | "diagnostics" | "nativeGutter";
   readonly label: string;
   readonly hint: string;
   readonly fallback: boolean;
@@ -54,6 +54,7 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: "edit", label: "swEdit", hint: "swEditHint", fallback: false },
   { key: "codegraph", label: "swCodegraph", hint: "swCodegraphHint", fallback: false },
   { key: "diagnostics", label: "swDiagnostics", hint: "swDiagnosticsHint", fallback: false },
+  { key: "nativeGutter", label: "swNativeGutter", hint: "swNativeGutterHint", fallback: false },
 ];
 
 const en = {
@@ -81,6 +82,9 @@ const en = {
   loading: "Loading host settings…",
   unavailable: "Enable this row with the built-in switch to edit its settings.",
   rowSummary: "Read, apply_patch, edit, codegraph and diagnostics switches.",
+  swNativeGutter: "Native line-number gutter (A/B)",
+  swNativeGutterHint:
+    "Render served rows as `12: HASH│content` (host read style) instead of the default `12→HASH│content`. Native needs the smaller strictly-separated 2-token codebook (21,330 vs 157,943) and invalidates old anchors — open a new session after switching.",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -108,6 +112,9 @@ const zh: Record<keyof typeof en, string> = {
   loading: "正在加载宿主设置…",
   unavailable: "请先用内置开关启用此行后再编辑设置。",
   rowSummary: "读取、apply_patch、区间编辑、codegraph 与 diagnostics 开关。",
+  swNativeGutter: "原生行号（A/B 实测）",
+  swNativeGutterHint:
+    "服务行渲染为 `12: HASH│content`（宿主 read 风格），替代默认的 `12→HASH│content`。原生需更小的“严格分离”2-token 码本（21,330 vs 157,943），且会让旧锚点失效——切换后请开新会话。",
 };
 
 const CSS = `

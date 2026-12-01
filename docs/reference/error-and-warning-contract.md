@@ -20,7 +20,7 @@
 | Error Code | Category | Cause & Diagnostic Details | Remediation Guidance / Runtime Options |
 | :--- | :--- | :--- | :--- |
 | `[E_BAD_PAYLOAD]` | Schema | Payload fails schema validation (missing fields, wrong types, empty `edits` array, specifying both or neither of `text` and `text_ref`). | Fix payload structure to match tool schema. |
-| `[E_MALFORMED_ANCHOR]` | Schema | Anchor string is invalid — not a bare 4-char base62 token (e.g., contains delimiter `│`, line number prefix, or diff marker). | Pass bare 4-character anchor hashes (e.g. `"szJx"`). |
+| `[E_MALFORMED_ANCHOR]` | Schema | Anchor string is invalid — not a bare build-width base62 token (e.g., contains the `│` delimiter, the display-only line-number gutter, a diff marker, or a line-number prefix). | Pass the bare build-width anchor (the characters immediately left of `│`, e.g. `"szJ"`). |
 | `[E_STALE_ANCHOR]` | Resolution | The anchor was served in this session, but the line identity no longer resolves to a valid position in the current file snapshot. | Re-read the target section or use the fresh rows served in error. |
 | `[E_UNKNOWN_ANCHOR]` | Leases | The anchor was never served for this file in the current session. Leases are strictly session-keyed and path-scoped. | Read the file first to acquire valid leases. |
 | `[E_FOREIGN_ANCHOR]` | Leases | Anchor belongs to a different file and was not served for the target file. | Ensure anchors match the file specified in `file`. |
@@ -38,7 +38,7 @@
 | `[E_UNDO_STALE]` | Undo | Target file was modified or deleted externally after the last edit. Undo refused to prevent clobbering newer work. | Inspect current file state; re-read before modifying. |
 | `[E_UNDO_UNAVAILABLE]` | Storage | Undo snapshot could not be persisted to the CAS store during edit application. Edit was refused and disk left untouched. | Retry the edit; or use `write` if the store stays unavailable. |
 | `[E_UNDO_REVERT_FAILED]`| Undo | Correlated foreign-source cut transaction was interrupted mid-revert. Undo history retained for safety. | Inspect both files; repair remaining inconsistencies. |
-| `[E_LARGE_FILE]` | Admission | File exceeds admission budget (200,000 lines `SERVED_MAX_LINES`) or anchor address space ($14,766,336$ lines). | Fact-only: no options rendered (per [ADR-0047](../adr/0047-remediation-options-are-refusal-scoped-and-neutral.md)). |
+| `[E_LARGE_FILE]` | Admission | File exceeds admission budget (200,000 lines `SERVED_MAX_LINES`) or anchor address space (14,766,336 at width 4; 157,943 at width 3, the two-token codebook — below `SERVED_MAX_LINES`). | Fact-only: no options rendered (per [ADR-0047](../adr/0047-remediation-options-are-refusal-scoped-and-neutral.md)). |
 | `[E_INTERNAL_INVARIANT]`| Invariant | An internal MVCC or CAS store invariant failed. | Check error message details; report issue if persistent. |
 | `[E_UNKNOWN]` | Runtime | Unexpected filesystem or runtime exception. | Inspect raw error string. |
 

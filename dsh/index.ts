@@ -38,6 +38,8 @@ import { resolveRgInvocation } from "./rg/cli.js";
 import { buildCodegraphTools } from "./codegraph/tools.js";
 import { buildDiagnosticsTools } from "./diagnostics/tools.js";
 import { buildRgTool } from "./rg/tools.js";
+import { applyConfigRowGutter } from "../src/hashline/row-mode.js";
+import { configureAnchorSpace } from "../src/hashline/hash-identity.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
 
@@ -65,6 +67,7 @@ export const Config = Schema.object({
   rg: Schema.boolean().default(true).volatile(),
   rgPath: Schema.string().default("").volatile(),
   writeAutoRead: Schema.boolean().default(false).volatile(),
+  nativeGutter: Schema.boolean().default(false).volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -143,6 +146,7 @@ export interface ResolvedSwitches {
   readonly rg: boolean;
   readonly rgPath: string;
   readonly writeAutoRead: boolean;
+  readonly nativeGutter: boolean;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -194,6 +198,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     rg: switchValue(fields.rg, true),
     rgPath: stringValue(fields.rgPath, ""),
     writeAutoRead: switchValue(fields.writeAutoRead, false),
+    nativeGutter: switchValue(fields.nativeGutter, false),
   };
 }
 
@@ -230,6 +235,8 @@ export function installAgentTools(
   config: PluginConfig = {},
 ): () => void {
   const switches = resolveSwitches(config);
+  applyConfigRowGutter(switches.nativeGutter ? "native" : "arrow");
+  configureAnchorSpace();
   return agent.ctx.effect(() => {
     const agentTools = toolsOfAgent(agent);
     if (agentTools === undefined) {
@@ -469,6 +476,8 @@ function liveAgentsFrom(rootCtx: Context): Agent[] {
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
   const switches = resolveSwitches(config);
+  applyConfigRowGutter(switches.nativeGutter ? "native" : "arrow");
+  configureAnchorSpace();
   // WHY: the prompt UI reads preset/global sections, so the same guidance is also
   // WHY: registered at root scope; the agent-scoped sections still own the live prompt.
   if (

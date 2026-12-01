@@ -18,6 +18,7 @@ import { dirname, isAbsolute } from "node:path";
 
 import { reportDiagnostic } from "../../src/diagnostics.js";
 import { HASH_SEP } from "../../src/hashline/hash-identity.js";
+import { lineGutter } from "../../src/hashline/gutter.js";
 import { toCwd } from "../../src/paths.js";
 import type { ToolDependencies } from "../contracts.js";
 import { decodeFileLines, serveFileLines } from "../tools/read.js";
@@ -166,7 +167,7 @@ async function rowsOf(
     const rows: string[] = [];
     for (const row of served) {
       if (disk[row.line - 1] !== row.text) return undefined;
-      rows.push(`${row.hash}${HASH_SEP}${row.text}`);
+      rows.push(`${lineGutter(row.line)}${row.hash}${HASH_SEP}${row.text}`);
     }
     state.served.add(absolutePath);
     return rows;

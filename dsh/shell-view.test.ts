@@ -37,7 +37,9 @@ const GBK_BYTES = new Uint8Array([
   0xd0, 0x0a,
 ]);
 
-const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
+const HASH_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│(.*)$`,
+);
 
 const roots: string[] = [];
 const io: FileIO = {

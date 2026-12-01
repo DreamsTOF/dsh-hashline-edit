@@ -54,7 +54,9 @@ const CONTENT_A = "alpha\nbravo\ncharlie\ndelta\n";
 // WHY: change an identity that failed to advance would otherwise hide (ADR-0043).
 const CONTENT_B = "alphA\nbravO\ncharliE\ndeltA\n";
 
-const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
+const HASH_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│(.*)$`,
+);
 
 interface SnapshotRow {
   snapshot_id: number;

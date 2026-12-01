@@ -13,6 +13,7 @@
  */
 import { reportDiagnostic } from "../../src/diagnostics.js";
 import { HASH_SEP } from "../../src/hashline/hash-identity.js";
+import { lineGutter } from "../../src/hashline/gutter.js";
 import { toCwd } from "../../src/paths.js";
 import type { ToolDependencies } from "../contracts.js";
 import { decodeFileLines, serveFileLines } from "../tools/read.js";
@@ -141,7 +142,7 @@ async function serveVerifiedRows(
     for (let index = 0; index < lineNumbers.length; index += 1) {
       const hash = hashes.get(lineNumbers[index] ?? 0);
       if (hash === undefined) return undefined;
-      rows.push(`${hash}${HASH_SEP}${texts[index] ?? ""}`);
+      rows.push(`${lineGutter(lineNumbers[index] ?? 0)}${hash}${HASH_SEP}${texts[index] ?? ""}`);
     }
     state.served.add(absolutePath);
     return rows;

@@ -4,7 +4,7 @@ Date: 2026-11-06
 
 ## Status
 
-Accepted — amends the fixed-4-char statement of [ADR-0002](0002-tokenizer-stable-4-character-anchors-canon-v3.md) (the width is now a build-time setting); the derivation, canon and generation rules of ADR-0002/ADR-0031 stand.
+Accepted — amends the fixed-4-char statement of [ADR-0002](0002-tokenizer-stable-4-character-anchors-canon-v3.md) (the width is now a build-time setting); the derivation, canon and generation rules of ADR-0002/ADR-0031 stand. Amended by [ADR-0034](0034-line-number-gutter-and-two-token-codebook.md): at width 3 the usable space is now 157,943 (the DeepSeek-V4.1 two-token codebook) and the width-3 generation is 3; width 4 is unchanged.
 
 ## Context
 
@@ -25,7 +25,7 @@ The 4-char "~99% exactly 3 tokens" does **not** reproduce (only 62.4%); 3-char i
 2. **`HASH_LEN` stays the single owner.** Every shape, regex, bitset, stride and capacity constant still derives from `HASH_LEN`; `alphabet.ts` remains a zero-import leaf (the define is a `declare const`, not an import). A dev/test import with no build define falls back to `resolveAnchorWidth(process.env)` (default 4), so tests need no build step.
 3. **Generation is keyed to the width.** `anchorGenerationFor(width)` maps 4 → 1 (the historical persisted generation, so existing stores keep their anchors), 3 → 2, and any future width → `100 + width`. Switching the build width is therefore a hard generation miss (served rows are re-read), never a cross-width hit.
 4. **Prompt prose is width-neutral.** Shipped prompt files carry `{{HASH_LEN}}` tokens resolved at load by the baked `HASH_LEN`, so a 3-char build exposes 3-char text through every surface (`read`, `apply_patch`, undo, guidance sections). No prompt file hardcodes a width digit.
-5. **Capacity.** At width 3 the usable space is `62^3 − 10^3 = 237,328`, still above `SERVED_MAX_LINES` (200,000), so the admission budget is unchanged.
+5. **Capacity.** At width 3 the usable space is `62^3 − 10^3 = 237,328`, still above `SERVED_MAX_LINES` (200,000), so the admission budget is unchanged. *(Superseded by [ADR-0034](0034-line-number-gutter-and-two-token-codebook.md): at width 3 the two-token codebook reduces usable space to 157,943, below `SERVED_MAX_LINES`.)*
 
 ## Considered Options
 
@@ -37,6 +37,6 @@ The 4-char "~99% exactly 3 tokens" does **not** reproduce (only 62.4%); 3-char i
 ## Consequences
 
 - `PI_BETTER_EDIT_ANCHOR_WIDTH=3 pnpm run build` / `pnpm pack` yields a fully 3-char artifact; unset yields the 4-char default.
-- Width 4 stores are untouched (generation 1); a width-3 build re-derives every anchor (generation 2).
+- Width 4 stores are untouched (generation 1); a width-3 build re-derives every anchor (generation 2, now 3 per [ADR-0034](0034-line-number-gutter-and-two-token-codebook.md)).
 - Prompt files are width-neutral; `src/prompts.ts` resolves `{{HASH_LEN}}` from the baked width.
 - Measurement basis: `tokenizers 0.23.3`, `deepseek-ai/DeepSeek-V4.1-Flash` `tokenizer.json` (vocab 129,280); V4-Flash / V3 / V2 give identical anchor-subspace results. Sample scripts were throwaway (not shipped).

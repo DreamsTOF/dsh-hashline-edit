@@ -45,7 +45,9 @@ import { buildEditTool } from "./tools/edit.js";
 import { HASH_LEN } from "../src/hashline/alphabet.js";
 const roots: string[] = [];
 const TEST_SESSION = "grep-view-session";
-const HASH_ROW = new RegExp(`^([A-Za-z0-9]{${HASH_LEN}})│(.*)$`);
+const HASH_ROW = new RegExp(
+  `^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))?([A-Za-z0-9]{${HASH_LEN}})│(.*)$`,
+);
 const SEARCH_BANNER = "[Bash search (anchors)]";
 
 beforeAll(async () => {
@@ -300,7 +302,7 @@ describe("dsh grep view", () => {
 
     // The budget is the host policy's own price for the rendered text: ceil(chars / 4) + 4.
     const limitChars = (GREP_VIEW_MAX_INLINE_TOKENS - 4) * 4;
-    const head = (path: string): string => `${SEARCH_BANNER}\n[${path} (1 match)]\n0000│`;
+    const head = (path: string): string => `${SEARCH_BANNER}\n[${path} (1 match)]\n1→0000│`;
     const atBudget = "a".repeat(limitChars - head("at-budget.txt").length);
     expect(estimateTextTokens(`${head("at-budget.txt")}${atBudget}`)).toBe(
       GREP_VIEW_MAX_INLINE_TOKENS,
