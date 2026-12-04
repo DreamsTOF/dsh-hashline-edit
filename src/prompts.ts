@@ -16,7 +16,10 @@ function applyReplacements(content: string, replacements?: Record<string, string
     }
   }
   const withWidth = out.split("{{HASH_LEN}}").join(String(HASH_LEN));
-  return withWidth.split("{{GUTTER}}").join(getRowGutter() === "native" ? ": " : "→");
+  const gutter = getRowGutter();
+  return withWidth
+    .split("{{GUTTER}}")
+    .join(gutter === "native" ? ": " : gutter === "bare" ? "" : "→");
 }
 
 export function loadP(relativePath: string, replacements?: Record<string, string>): string {

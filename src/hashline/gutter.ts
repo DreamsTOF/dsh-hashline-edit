@@ -4,23 +4,18 @@
  */
 import { getRowGutter } from "./row-mode.js";
 
-export type { RowGutter } from "./row-mode.js";
-export {
-  ROW_GUTTER_ENV_VAR,
-  ROW_GUTTER_DEFAULT,
-  resolveRowGutter,
-  getRowGutter,
-  applyConfigRowGutter,
-} from "./row-mode.js";
-
-/** The prefix one numbered row carries before its anchor/content: `12→` (arrow) or `12: ` (native). */
+/** The prefix one numbered row carries before its anchor/content: `12→` (arrow), `12: ` (native), or "" (bare: no line numbers). */
 export function lineGutter(lineNumber: number): string {
-  return getRowGutter() === "native" ? `${lineNumber}: ` : `${lineNumber}→`;
+  const mode = getRowGutter();
+  if (mode === "bare") return "";
+  return mode === "native" ? `${lineNumber}: ` : `${lineNumber}→`;
 }
 
-/** The prefix a folded range row carries: `12..30→` (arrow) or `12..30: ` (native). */
+/** The prefix a folded range row carries: `12..30→` (arrow), `12..30: ` (native), or "" (bare: no line numbers). */
 export function rangeGutter(startLine: number, endLine: number): string {
-  return getRowGutter() === "native" ? `${startLine}..${endLine}: ` : `${startLine}..${endLine}→`;
+  const mode = getRowGutter();
+  if (mode === "bare") return "";
+  return mode === "native" ? `${startLine}..${endLine}: ` : `${startLine}..${endLine}→`;
 }
 
 /**

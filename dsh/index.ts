@@ -38,7 +38,7 @@ import { resolveRgInvocation } from "./rg/cli.js";
 import { buildCodegraphTools } from "./codegraph/tools.js";
 import { buildDiagnosticsTools } from "./diagnostics/tools.js";
 import { buildRgTool } from "./rg/tools.js";
-import { applyConfigRowGutter } from "../src/hashline/row-mode.js";
+import { applyConfigRowGutter, type RowGutter } from "../src/hashline/row-mode.js";
 import { configureAnchorSpace } from "../src/hashline/hash-identity.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
@@ -67,7 +67,7 @@ export const Config = Schema.object({
   rg: Schema.boolean().default(true).volatile(),
   rgPath: Schema.string().default("").volatile(),
   writeAutoRead: Schema.boolean().default(false).volatile(),
-  nativeGutter: Schema.boolean().default(false).volatile(),
+  rowGutter: Schema.string().default("arrow").volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -133,6 +133,14 @@ export interface PluginConfig {
    * refusal guard runs either way.
    */
   writeAutoRead?: boolean;
+
+  /**
+   * Row rendering mode. `arrow` (default) prefixes each served row with `12→`; `native` uses
+   * `12: `; `bare` shows no line numbers at all — rows are bare `HASH│content` and anchors are
+   * drawn from the full base62 space (no codebook, no digit reservation). Changing the mode is a
+   * fresh anchor generation, so served rows are simply re-read.
+   */
+  rowGutter?: "arrow" | "native" | "bare";
 }
 
 /** The feature switches after the shipped defaults are applied. */
@@ -146,7 +154,7 @@ export interface ResolvedSwitches {
   readonly rg: boolean;
   readonly rgPath: string;
   readonly writeAutoRead: boolean;
-  readonly nativeGutter: boolean;
+  readonly rowGutter: RowGutter;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -185,6 +193,12 @@ function stringValue(value: unknown, fallback: string): string {
   return fallback;
 }
 
+/** Resolve the configured row-gutter mode string to a valid RowGutter (invalid → arrow). */
+function rowGutterValue(value: unknown): RowGutter {
+  const raw = stringValue(value, "arrow");
+  return raw === "native" || raw === "bare" ? raw : "arrow";
+}
+
 /** Resolve the plugin's switches with the shipped defaults: read, apply_patch and rg on; edit, codegraph, diagnostics and the write auto-read off. */
 export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   const fields = config as Record<string, unknown>;
@@ -198,7 +212,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     rg: switchValue(fields.rg, true),
     rgPath: stringValue(fields.rgPath, ""),
     writeAutoRead: switchValue(fields.writeAutoRead, false),
-    nativeGutter: switchValue(fields.nativeGutter, false),
+    rowGutter: rowGutterValue(fields.rowGutter),
   };
 }
 
@@ -235,7 +249,7 @@ export function installAgentTools(
   config: PluginConfig = {},
 ): () => void {
   const switches = resolveSwitches(config);
-  applyConfigRowGutter(switches.nativeGutter ? "native" : "arrow");
+  applyConfigRowGutter(switches.rowGutter);
   configureAnchorSpace();
   return agent.ctx.effect(() => {
     const agentTools = toolsOfAgent(agent);
@@ -476,7 +490,7 @@ function liveAgentsFrom(rootCtx: Context): Agent[] {
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
   const switches = resolveSwitches(config);
-  applyConfigRowGutter(switches.nativeGutter ? "native" : "arrow");
+  applyConfigRowGutter(switches.rowGutter);
   configureAnchorSpace();
   // WHY: the prompt UI reads preset/global sections, so the same guidance is also
   // WHY: registered at root scope; the agent-scoped sections still own the live prompt.

@@ -36,9 +36,11 @@ Prompt prose is width-neutral: shipped prompt files use the `{{HASH_LEN}}` place
 
 Measured on the DeepSeek-V4.1 tokenizer, every width-3 anchor is exactly two tokens (the codebook admits only the 157,943 two-token spellings) and a width-4 anchor averages ~3.0 tokens per served line (see [ADR-0034](docs/adr/0034-line-number-gutter-and-two-token-codebook.md)). The default is 3; build with `PI_BETTER_EDIT_ANCHOR_WIDTH=4` to ship the 4-char artifact, whose generation-1 store keeps existing rows valid.
 
-### Line-number gutter and the 2-token codebook
+### Line-number gutter, the 2-token codebook, and the bare mode
 
 Every served row is prefixed by a **display-only line-number gutter** — `12→` by default (line number, then U+2192), or `12: ` in the opt-in **native** gutter. The gutter is presentation only: the anchor is the build-width characters immediately left of `│`, and the gutter never participates in addressing. `PI_BETTER_EDIT_ROW_GUTTER` selects `arrow` (default) or `native`; native exists only for A/B measurement, because `12: ` merges with the anchor's first token for about 23% of anchors (only ~77% keep the two-token boundary, versus 100% with `12→`).
+
+**Bare gutter (`rowGutter: "bare"`).** The `nativeGutter` boolean is now a three-value `rowGutter` switch — `arrow` (default), `native`, or `bare`. `bare` renders no line number at all: every served row is bare `HASH│content`. Because no line number can be confused with an anchor, `bare` drops both the width-3 two-token codebook and the width-4 all-digit reservation, so anchors are drawn from the full `62^N` base62 space (`USABLE_HASH_SPACE = 62^N`). Each mode carries its own anchor generation (width 4: arrow `1`, bare `6`; width 3: arrow `3`, native `4`, bare `5`), so switching re-reads served rows. `PI_BETTER_EDIT_ROW_GUTTER` accepts `arrow` / `native` / `bare`, and `resolveRowGutter` rejects anything else.
 
 At width 3 the served anchors are drawn only from the **157,943 base62 three-character spellings that tokenize to exactly two tokens** on DeepSeek-V4.1 (a subset of the 238,328 total `62^3` spellings), so every anchor reads as a stable two-token unit. Width 4 keeps the historical rule (the all-digit sub-cube stays reserved; `62^4 − 10^4 = 14,766,336` usable). The width-3 generation is `3` (width 4 stays `1`), so a width-3 build is a one-time hard cache miss — existing width-3 anchors and stores are re-read once.
 
@@ -212,6 +214,7 @@ Each item names one inclusive bare anchor, `anchor_from`, and exactly one payloa
 
 - **`indent: "auto"`** (default `as-is`) re-bases the payload's indentation: the common leading-whitespace prefix of `text` is stripped and the leading whitespace of the `anchor_from` line is applied instead, with blank lines untouched. It is refused together with `text_ref` or a deletion (`text: ""`), and the applied change is reported in the call's notes channel ([ADR-0030](docs/adr/0030-edit-auto-indent.md)).
 - **`expand: "item"`** replaces the whole innermost enclosing syntax item — leading doc comment and attributes through the matching closing brace — instead of only the named rows. It names only `anchor_from` (an `anchor_to` is refused) and must be the only item in the call; an unsupported file or grammar refuses with `[E_EXPAND_UNAVAILABLE]` and writes nothing. Normal undo, diff and served rows still apply ([ADR-0031](docs/adr/0031-edit-expand-to-item.md)).
+- **String replacement** (`{ old_string, new_string }`) is an alternative to anchors when anchors are unavailable or awkward: the item replaces the exact, unique occurrence of `old_string` with `new_string` character-for-character (a match inside one line is supported). `old_string` must occur exactly once — zero or multiple matches refuse with `[E_UNIQUE_MATCH]` and write nothing. A call may mix anchor items and string items; items apply in order, each to the result of the previous.
 
 ### `rg`
 

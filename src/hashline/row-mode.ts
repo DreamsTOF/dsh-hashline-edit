@@ -2,12 +2,14 @@
  * The active line-number gutter mode, shared by every renderer and by the anchor codebook.
  *
  * WHY module state + a setter rather than a load-time constant: the mode is a live plugin setting
- * (the `nativeGutter` Volatile switch). The host re-mounts agents on a volatile update, and the plugin
- * calls `applyConfigRowGutter()` then `configureAnchorSpace()` so the codebook, capacity and anchor
- * generation all follow the switch. Changing it invalidates old anchors (new generation) — the caller
- * opens a fresh session. `PI_BETTER_EDIT_ROW_GUTTER` pins the mode for tests/CI and wins over config.
+ * (the `rowGutter` Volatile switch: `arrow` / `native` / `bare`). The host re-mounts agents on a
+ * volatile update, and the plugin calls `applyConfigRowGutter()` then `configureAnchorSpace()` so the
+ * codebook, capacity and anchor generation all follow the switch. A `bare` switch additionally drops
+ * the two-token codebook and the all-digit reservation (full base62, no line numbers). Changing the
+ * mode invalidates old anchors (new generation) — the caller opens a fresh session.
+ * `PI_BETTER_EDIT_ROW_GUTTER` pins the mode for tests/CI and wins over config.
  */
-export type RowGutter = "arrow" | "native";
+export type RowGutter = "arrow" | "native" | "bare";
 
 export const ROW_GUTTER_ENV_VAR = "PI_BETTER_EDIT_ROW_GUTTER";
 
@@ -20,8 +22,9 @@ export function resolveRowGutter(env: Record<string, string | undefined>): RowGu
   const value = raw.trim().toLowerCase();
   if (value === "arrow") return "arrow";
   if (value === "native") return "native";
+  if (value === "bare") return "bare";
   throw new Error(
-    `${ROW_GUTTER_ENV_VAR} must be "arrow" or "native" (got ${JSON.stringify(raw)}).`,
+    `${ROW_GUTTER_ENV_VAR} must be "arrow", "native" or "bare" (got ${JSON.stringify(raw)}).`,
   );
 }
 

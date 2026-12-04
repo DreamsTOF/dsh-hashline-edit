@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
+### Features
+
+* **dsh:** replace the `nativeGutter` boolean with a three-value `rowGutter` switch (Settings-card selector; `PI_BETTER_EDIT_ROW_GUTTER` accepts `arrow`/`native`/`bare`). New `bare` shows no line numbers — every served row is bare `HASH│content` — and, since no line number can be confused with an anchor, drops both the width-3 two-token codebook and the width-4 all-digit reservation so anchors use the full `62^N` base62 space (`USABLE_HASH_SPACE = 62^N`). Each mode has its own anchor generation (width4 arrow=1 / bare=6; width3 arrow=3 / native=4 / bare=5), so switching is a hard re-read.
+* **edit:** an item may now target by exact text — `{ old_string, new_string }` — for native `str_replace`-style replacement: the unique occurrence of `old_string` is replaced character-for-character (a match inside one line is supported). Zero or multiple matches refuse with `E_UNIQUE_MATCH` and write nothing. A call may mix anchor items and string items; items apply in order, each to the result of the previous.
+
 ## [0.5.6] - 2026-12-01
 
 ### Fixes

@@ -248,6 +248,102 @@ function autoIndentedEdit(
   };
 }
 
+/** One string-replacement item's resolved effect on the working buffer. */
+type StringEditResolution =
+  | { kind: "noop" }
+  | {
+      kind: "applied";
+      content: string;
+      hashes: string[];
+      removedHashes: Set<string>;
+      range: ResolvedRange;
+      stats: { addedLines: number; removedLines: number };
+    };
+
+/** 1-based line number of the character at `offset` in `content`. */
+function lineOfOffset(content: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset; i++) if (content.charCodeAt(i) === 10) line += 1;
+  return line;
+}
+
+/**
+ * Native str_replace-style item: replace the unique occurrence of `old_string` with `new_string`
+ * character-for-character on the working buffer. No anchor lease is consulted — the match itself
+ * is the safety: zero matches and multiple matches are refused and nothing is written. Hashes are
+ * recomputed with the same stable remap the anchor path uses, so unchanged lines keep their anchors.
+ */
+async function applyStringEdit(input: {
+  target: { old_string: string; new_string: string };
+  content: string;
+  hashes: string[];
+  signal?: AbortSignal | undefined;
+  absolutePath: string;
+  store: HashStore;
+  blockedHashes?: ReadonlySet<string>;
+}): Promise<StringEditResolution> {
+  abortIf(input.signal);
+  const { old_string, new_string } = input.target;
+  let first = -1;
+  let count = 0;
+  for (
+    let at = input.content.indexOf(old_string);
+    at !== -1;
+    at = input.content.indexOf(old_string, at + old_string.length)
+  ) {
+    if (first === -1) first = at;
+    count += 1;
+  }
+  if (count === 0) {
+    throw new DomainError("E_UNIQUE_MATCH", {
+      message: 'The "old_string" to replace was not found in the file. Nothing was written.',
+    });
+  }
+  if (count > 1) {
+    throw new DomainError("E_UNIQUE_MATCH", {
+      message: `The "old_string" to replace matches ${count} places; it must match exactly once. Add surrounding content so it is unique. Nothing was written.`,
+    });
+  }
+  const start = first;
+  const end = first + old_string.length;
+  const nextContent = input.content.slice(0, start) + new_string + input.content.slice(end);
+  if (nextContent === input.content) return { kind: "noop" };
+  const preLines = splitLines(input.content);
+  const startLine = lineOfOffset(input.content, start);
+  const endLine = lineOfOffset(input.content, end - 1);
+  const removedHashes = new Set<string>();
+  for (let line = startLine; line <= endLine; line++) {
+    const hash = input.hashes[line - 1];
+    if (hash !== undefined) removedHashes.add(hash);
+  }
+  const removedLines = endLine - startLine + 1;
+  const nextLineCount = splitLines(nextContent).length;
+  const addedLines = nextLineCount - preLines.length + removedLines;
+  const range: ResolvedRange = {
+    startLine,
+    endLine,
+    startHash: input.hashes[startLine - 1] ?? "",
+    endHash: input.hashes[endLine - 1] ?? "",
+    delta: nextLineCount - preLines.length,
+  };
+  const hashes = await lineHashes(
+    nextContent,
+    input.absolutePath,
+    { content: input.content, hashes: input.hashes, removedHashes },
+    snapshotIOFor(input.store),
+    false,
+    input.blockedHashes,
+  );
+  return {
+    kind: "applied",
+    content: nextContent,
+    hashes,
+    removedHashes,
+    range,
+    stats: { addedLines, removedLines },
+  };
+}
+
 async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutcome> {
   abortIf(input.signal);
 
@@ -410,7 +506,10 @@ function replacementTextForPayload(payload: DesiredContent): string {
  * WHY: never reaches `applyEdit` and never consults the noop-loop tracker (no bytes are rewritten,
  * WHY: so there is no repeated-content episode to count).
  */
-type ParsedItem = { edit: HEdit } | { noopInsert: true };
+type ParsedItem =
+  | { edit: HEdit }
+  | { noopInsert: true }
+  | { stringItem: { old_string: string; new_string: string } };
 
 function parseEdits(
   items: NormalizedEditRequest["edits"],
@@ -424,6 +523,10 @@ function parseEdits(
   const failures: { error: Error; index: number }[] = [];
   for (let index = 0; index < items.length; index++) {
     const item = items[index]!;
+    if (item.string !== undefined) {
+      parsed.push({ stringItem: item.string });
+      continue;
+    }
     // WHY: the number the CALLER submitted — a per-file plan keeps its items' global positions,
     // WHY: so a multi-file refusal still names the item the model sent, not a per-file 0.
     const number = itemNumbers?.[index] ?? index;
@@ -960,10 +1063,56 @@ async function runMutations(
       );
       continue;
     }
-    const edit = parsedItem.edit;
-
+    let edit!: HEdit;
     let outcome: ApplyOneEditOutcome;
-    if (item.expand === "item") {
+    if ("stringItem" in parsedItem) {
+      try {
+        const replaced = await applyStringEdit({
+          target: parsedItem.stringItem,
+          content: currentContent,
+          hashes: currentHashes,
+          signal: options?.signal,
+          absolutePath,
+          store: hashStore,
+          blockedHashes: batchBlockedHashes,
+        });
+        if (replaced.kind === "noop") {
+          noopCount += 1;
+          warnings.push(
+            `edit[${number}] (${path}) was a noop: "old_string" equals "new_string"; nothing changed.`,
+          );
+          continue;
+        }
+        outcome = {
+          kind: "applied",
+          content: replaced.content,
+          hashes: replaced.hashes,
+          removedHashes: replaced.removedHashes,
+          range: replaced.range,
+          firstChangedLine: replaced.range.startLine,
+          lastChangedLine: replaced.range.endLine,
+          anchorWarnings: undefined,
+          literalBypass: false,
+          neverServedCount: 0,
+          sourceRange: undefined,
+          mutationSpans: undefined,
+          mutationStats: replaced.stats,
+        };
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+        await recordRejectionServe({
+          error,
+          sessionKey,
+          absolutePath,
+          isPreview,
+          lineCount: currentHashes.length,
+          contentHash: isPreview ? undefined : snapshotHashFor(currentContent),
+        });
+        if (items.length === 1) throw error;
+        throw batchAbortFor({ error, index: number, path });
+      }
+    } else if (item.expand === "item") {
+      edit = parsedItem.edit;
       // WHY: (ADR-0031) an expanded item is applied by its own seam: the AST decides the span, the
       // WHY: licensing anchor still resolves through the leases, and the outcome re-enters this loop so
       // WHY: identity bookkeeping, counting, drift, undo, commit and serve stay shared.
@@ -1005,6 +1154,7 @@ async function runMutations(
         throw batchAbortFor({ error, index: number, path });
       }
     } else {
+      edit = parsedItem.edit;
       outcome = await applyOneEdit({
         content: currentContent,
         hashes: currentHashes,

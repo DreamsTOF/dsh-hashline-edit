@@ -77,8 +77,8 @@ const EDIT_PARAMETERS = {
       properties: {
         anchor_from: {
           type: "string",
-          required: true,
-          description: "Bare hash anchor of the first range line (inclusive)",
+          description:
+            "Bare hash anchor of the first range line (inclusive); omit it to use old_string/new_string string replacement instead",
         },
         anchor_to: {
           oneOf: [
@@ -186,6 +186,26 @@ const EDIT_PARAMETERS = {
               enum: ["item"],
               description:
                 '"item" replaces the whole syntax item that contains anchor_from (leading doc comment through closing brace); takes only anchor_from and text',
+            },
+            { type: "null" },
+          ],
+        },
+        old_string: {
+          oneOf: [
+            {
+              type: "string",
+              description:
+                "Exact text to replace (must occur exactly once in the file); use it together with new_string, instead of anchor_from+text, for native str_replace-style string replacement",
+            },
+            { type: "null" },
+          ],
+        },
+        new_string: {
+          oneOf: [
+            {
+              type: "string",
+              description:
+                'Replacement text for old_string (use "" to delete the matched text); a call may mix this with anchor items',
             },
             { type: "null" },
           ],

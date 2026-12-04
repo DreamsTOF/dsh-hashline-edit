@@ -82,6 +82,9 @@ function popcount32(value: number): number {
 
 function buildReservedBits(): Uint32Array {
   const bits = new Uint32Array(BITSET_WORDS);
+  // WHY: bare mode renders no line-number gutter, so neither the all-digit subcube reservation
+  // WHY: nor the width-3 two-token codebook applies — every base62 spelling is usable.
+  if (getRowGutter() === "bare") return bits;
   if (HASH_LEN === ANCHOR_CODEBOOK_WIDTH) {
     // WHY: the codebook artifact is an ALLOWED bitmap; reserve its complement.
     const allowed = Buffer.from(
@@ -113,7 +116,7 @@ function buildReservedBits(): Uint32Array {
 }
 
 // WHY: the active codebook follows the runtime gutter mode, so these are live `let` bindings that
-// WHY: `configureAnchorSpace()` refreshes when the plugin's `nativeGutter` switch changes (Volatile config).
+// WHY: `configureAnchorSpace()` refreshes when the plugin's `rowGutter` switch changes (Volatile config).
 let RESERVED_BITS: Uint32Array = buildReservedBits();
 export let USABLE_HASH_SPACE = HASH_SPACE - RESERVED_BITS.reduce((t, w) => t + popcount32(w), 0);
 export let MAX_HASH_LINES = USABLE_HASH_SPACE;
@@ -166,6 +169,9 @@ export const CANON_VERSION = 3;
  * their anchors; width 3 gets generation 2, and any future width gets `100 + width`.
  */
 export function anchorGenerationFor(width: number, gutter: RowGutter = getRowGutter()): number {
+  // WHY: bare mode reserves nothing (full base62), so its anchor assignment differs from arrow and
+  // WHY: native at the same width — each needs its own generation so their stores never mix.
+  if (gutter === "bare") return width === 4 ? 6 : width === 3 ? 5 : 200 + width;
   if (width === 4) return 1;
   if (width === 3) return gutter === "native" ? 4 : 3;
   return 100 + width;

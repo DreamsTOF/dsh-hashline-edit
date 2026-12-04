@@ -45,6 +45,13 @@ type EditItem = {
    * end, so `anchor_to` is refused and only an in-place `text` payload is accepted.
    */
   expand?: "item";
+  /**
+   * Native str_replace-style string targeting: replace the unique occurrence of `old_string`
+   * character-for-character with `new_string`, instead of anchor addressing. Mutually exclusive
+   * with `anchor_from`/`anchor_to` and every payload slot; a call may mix anchor and string items.
+   */
+  old_string?: string;
+  new_string?: string;
 };
 
 type EditMode = "general" | "literal";
@@ -92,6 +99,8 @@ type NormalizedEditItem = {
   indent?: "auto";
   /** Admitted `expand` mode (ADR-0031): the AST decides the target span's end. */
   expand?: "item";
+  /** String-replacement target (present only on a string item; exclusive with anchor addressing). */
+  string?: { old_string: string; new_string: string };
 };
 
 export type NormalizedEditRequest = {
@@ -123,7 +132,7 @@ function isNormalizedEdit(input: unknown): input is Record<string, unknown> {
 }
 
 const ITEM_SHAPE =
-  'an item is one payload over its anchor pair — `text` (optionally with `indent: "auto"` and, alone, `expand: "item"`), `text_ref`, or one insertion slot `after`/`before` (optionally with `indent: "auto"`) — plus optional `at`';
+  'an item is one payload over its anchor pair — `text` (optionally with `indent: "auto"` and, alone, `expand: "item"`), `text_ref`, or one insertion slot `after`/`before` (optionally with `indent: "auto"`) — plus optional `at`; OR a string-replacement item `{ old_string, new_string }` that replaces the unique occurrence of `old_string`';
 
 const EDIT_PAYLOAD_HINT =
   "Edit must be called with exactly one payload per item, and each call edits ONE file. Use the canonical payload " +
@@ -216,6 +225,7 @@ const ITEM_KEY_SETS: readonly (readonly string[])[] = [
   ["anchor_from", "after", "anchor_to"],
   ["anchor_from", "before"],
   ["anchor_from", "before", "anchor_to"],
+  ["old_string", "new_string"],
 ];
 
 function keySetEquals(keys: Set<string>, shape: readonly string[]): boolean {
@@ -256,6 +266,8 @@ function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown>
     "before",
     "indent",
     "expand",
+    "old_string",
+    "new_string",
   ] as const) {
     if (isAbsentValue(folded[key])) delete folded[key];
   }
@@ -266,6 +278,36 @@ function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown>
   }
   return folded;
 }
+function analyzeStringItem(
+  value: Record<string, unknown>,
+  index: number,
+  keys: Set<string>,
+): string | undefined {
+  if (!keys.has("new_string")) {
+    return `edit[${index}] "new_string" is required for string replacement: use "" to delete the matched text.`;
+  }
+  if (!keys.has("old_string")) {
+    return `edit[${index}] "old_string" is required: the exact text to replace (it must occur exactly once in the file).`;
+  }
+  if (!keySetEquals(keys, ["old_string", "new_string"])) {
+    return (
+      `edit[${index}] string replacement takes exactly "old_string" and "new_string" — ` +
+      `delete any anchor, payload, "at", "indent" or "expand" field. (${ITEM_SHAPE})`
+    );
+  }
+  if (value.indent !== undefined || value.expand !== undefined) {
+    return `edit[${index}] "old_string"/"new_string" string replacement takes no "indent" or "expand".`;
+  }
+  const { old_string, new_string } = value;
+  if (typeof old_string !== "string" || old_string.length === 0) {
+    return `edit[${index}] "old_string" must be a non-empty string: the exact text to replace, which must occur exactly once in the file.`;
+  }
+  if (typeof new_string !== "string") {
+    return `edit[${index}] "new_string" must be a string (use "" to delete the matched text).`;
+  }
+  return undefined;
+}
+
 function analyzeItem(value: unknown, index: number): string | undefined {
   if (!isRec(value)) {
     return `edit[${index}] must be an object: ${ITEM_SHAPE}.`;
@@ -278,6 +320,11 @@ function analyzeItem(value: unknown, index: number): string | undefined {
   // WHY: validated as their own two-value enums. Keeping them out of every shape keeps the gate finite.
   const modifierKeys = new Set(["indent", "expand"]);
   const keys = new Set(Object.keys(value).filter((key) => !modifierKeys.has(key)));
+  // WHY: a string-replacement item targets by exact text, not anchors: it is its own shape and
+  // WHY: never carries anchor fields, payload slots, `indent` or `expand`. Mixing with anchors is ok.
+  if (keys.has("old_string") || keys.has("new_string")) {
+    return analyzeStringItem(value, index, keys);
+  }
   const hasText = keys.has("text");
   const hasRef = keys.has("text_ref");
   const hasAfter = keys.has("after");
@@ -532,6 +579,16 @@ function analyzeRequest(input: unknown): Admission {
 }
 
 function normalizedItemFrom(item: EditItem): NormalizedEditItem {
+  // WHY: a string-replacement item carries its own target; the anchor placeholder is never read by
+  // WHY: the engine (the mutate loop dispatches string items before any anchor resolution).
+  if (item.old_string !== undefined) {
+    return {
+      target: { anchor_from: "", anchor_to: "" },
+      at: "in-place",
+      payload: { kind: "empty" },
+      string: { old_string: item.old_string, new_string: item.new_string ?? "" },
+    };
+  }
   const at = item.at ?? "in-place";
   const payload: DesiredContent =
     item.text_ref !== undefined
@@ -600,6 +657,15 @@ function isNormalizedEditItem(value: unknown): value is NormalizedEditItem {
   // WHY: hand-built item cannot smuggle an unspellable mode past `assertReq`.
   if (value.indent !== undefined && value.indent !== "auto") return false;
   if (value.expand !== undefined && value.expand !== "item") return false;
+  // WHY: a string-replacement item carries `string` instead of an anchor target/payload.
+  if (isRec(value.string)) {
+    const s = value.string;
+    return (
+      typeof s.old_string === "string" &&
+      s.old_string.length > 0 &&
+      typeof s.new_string === "string"
+    );
+  }
   const { target, at, payload } = value;
   if (!isRec(target)) return false;
   if (typeof target.anchor_from !== "string" || typeof target.anchor_to !== "string") return false;

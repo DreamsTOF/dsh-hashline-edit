@@ -29,6 +29,13 @@ export type NormalizedEditItem = {
   indent?: "auto";
   /** Admitted `expand` mode (ADR-0031): the AST decides the target span's end. */
   expand?: "item";
+  /**
+   * String-replacement target: present only for a native str_replace-style item. When set, the
+   * engine matches `old_string` (must be unique) against the working buffer and splices
+   * `new_string` character-for-character, ignoring `target`/`payload`/`at`. A call may mix these
+   * with anchor items.
+   */
+  string?: { old_string: string; new_string: string };
 };
 
 export type NormalizedEditRequest = {

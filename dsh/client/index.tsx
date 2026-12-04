@@ -42,7 +42,7 @@ type SettingsProps = PluginConfigViewProps & { readonly t: Translator };
 
 /** The switches, each with its config key, label key, hint key and default. */
 interface SwitchSpec {
-  readonly key: "read" | "applyPatch" | "edit" | "codegraph" | "diagnostics" | "nativeGutter";
+  readonly key: "read" | "applyPatch" | "edit" | "codegraph" | "diagnostics";
   readonly label: string;
   readonly hint: string;
   readonly fallback: boolean;
@@ -54,8 +54,22 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: "edit", label: "swEdit", hint: "swEditHint", fallback: false },
   { key: "codegraph", label: "swCodegraph", hint: "swCodegraphHint", fallback: false },
   { key: "diagnostics", label: "swDiagnostics", hint: "swDiagnosticsHint", fallback: false },
-  { key: "nativeGutter", label: "swNativeGutter", hint: "swNativeGutterHint", fallback: false },
 ];
+
+const ROW_GUTTERS = ["arrow", "native", "bare"] as const;
+type RowGutterMode = (typeof ROW_GUTTERS)[number];
+
+/** Read the saved rowGutter mode, defaulting to `arrow` for absent/unknown values. */
+function readGutter(value: Record<string, unknown>): RowGutterMode {
+  const raw = value["rowGutter"];
+  return raw === "native" || raw === "bare" ? raw : "arrow";
+}
+
+const GUTTER_LABELS: Record<RowGutterMode, string> = {
+  arrow: "gutterArrow",
+  native: "gutterNative",
+  bare: "gutterBare",
+};
 
 const en = {
   swRead: "Read (shadow the host read)",
@@ -82,9 +96,12 @@ const en = {
   loading: "Loading host settings…",
   unavailable: "Enable this row with the built-in switch to edit its settings.",
   rowSummary: "Read, apply_patch, edit, codegraph and diagnostics switches.",
-  swNativeGutter: "Native line-number gutter (A/B)",
-  swNativeGutterHint:
-    "Render served rows as `12: HASH│content` (host read style) instead of the default `12→HASH│content`. Native needs the smaller strictly-separated 2-token codebook (21,330 vs 157,943) and invalidates old anchors — open a new session after switching.",
+  gutterGroup: "Row rendering (line-number gutter)",
+  gutterGroupHint:
+    "How served rows are prefixed. arrow: `12→HASH│content`; native: `12: HASH│content`; bare: no line numbers — rows are bare `HASH│content` with full-base62 anchors (a fresh anchor generation).",
+  gutterArrow: "Arrow (12→)",
+  gutterNative: "Native (12: )",
+  gutterBare: "Bare (no line numbers)",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -112,9 +129,12 @@ const zh: Record<keyof typeof en, string> = {
   loading: "正在加载宿主设置…",
   unavailable: "请先用内置开关启用此行后再编辑设置。",
   rowSummary: "读取、apply_patch、区间编辑、codegraph 与 diagnostics 开关。",
-  swNativeGutter: "原生行号（A/B 实测）",
-  swNativeGutterHint:
-    "服务行渲染为 `12: HASH│content`（宿主 read 风格），替代默认的 `12→HASH│content`。原生需更小的“严格分离”2-token 码本（21,330 vs 157,943），且会让旧锚点失效——切换后请开新会话。",
+  gutterGroup: "行号渲染模式",
+  gutterGroupHint:
+    "服务行的前缀样式。arrow：`12→HASH│content`；native：`12: HASH│content`；bare：不显示行号——行为裸 `HASH│content`，锚点用完整 base62（全新锚点 generation）。",
+  gutterArrow: "箭头（12→）",
+  gutterNative: "原生（12: ）",
+  gutterBare: "无行号（bare）",
 };
 
 const CSS = `
@@ -137,6 +157,10 @@ const CSS = `
 .hashline-primary:disabled { opacity:.4; cursor:default; }
 .hashline-reset { border:0; background:none; font:inherit; font-size:12px; color:var(--dsw-alias-label-secondary,#555); cursor:pointer; }
 .hashline-note { margin:0; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-tertiary,#888); }
+.hashline-seg { display:inline-flex; border:.5px solid var(--dsw-alias-border-l2,#ddd); border-radius:6px; overflow:hidden; }
+.hashline-seg button { border:0; background:none; font:inherit; font-size:12px; padding:4px 10px; cursor:pointer; color:var(--dsw-alias-label-secondary,#555); }
+.hashline-seg button + button { border-left:.5px solid var(--dsw-alias-border-l2,#ddd); }
+.hashline-seg button.is-on { background:var(--dsw-alias-label-primary,#222); color:#fff; }
 `;
 
 /** Read the switch values out of the saved row config, applying defaults for absent keys. */
@@ -184,6 +208,7 @@ function RowForm(props: SettingsProps): ReactElement {
   const [draft, setDraft] = useState<Record<string, boolean>>(() =>
     readValues(form?.state.value ?? {}),
   );
+  const [gutter, setGutter] = useState<RowGutterMode>(() => readGutter(form?.state.value ?? {}));
   const [baseline, setBaseline] = useState<Record<string, unknown>>(() => form?.state.value ?? {});
   const [revision, setRevision] = useState<number | undefined>(form?.state.revision);
   const [dirty, setDirty] = useState(false);
@@ -193,6 +218,7 @@ function RowForm(props: SettingsProps): ReactElement {
   useEffect(() => {
     if (dirty) return;
     setDraft(readValues(form?.state.value ?? {}));
+    setGutter(readGutter(form?.state.value ?? {}));
     setBaseline(form?.state.value ?? {});
     setRevision(form?.state.revision);
   }, [form?.state.revision, form?.state.status, dirty]);
@@ -210,6 +236,7 @@ function RowForm(props: SettingsProps): ReactElement {
   };
   const reset = (): void => {
     setDraft(readValues(baseline));
+    setGutter(readGutter(baseline));
     setDirty(false);
     setMessage("");
   };
@@ -221,6 +248,9 @@ function RowForm(props: SettingsProps): ReactElement {
       if (draft[spec.key] !== base[spec.key]) {
         operations.push({ op: "set", path: [spec.key], value: draft[spec.key] });
       }
+    }
+    if (gutter !== readGutter(baseline)) {
+      operations.push({ op: "set", path: ["rowGutter"], value: gutter });
     }
     setBusy(true);
     setMessage("");
@@ -259,6 +289,28 @@ function RowForm(props: SettingsProps): ReactElement {
                 onChange={(checked) => toggle(spec.key, checked)}
               />
             </div>
+          ))}
+        </div>
+      </section>
+      <section className="hashline-card">
+        <h4 className="hashline-title">{t("gutterGroup")}</h4>
+        <p className="hashline-hint">{t("gutterGroupHint")}</p>
+        <div className="hashline-seg" role="group" aria-label={t("gutterGroup")}>
+          {ROW_GUTTERS.map((mode) => (
+            <button
+              type="button"
+              key={mode}
+              className={gutter === mode ? "is-on" : ""}
+              disabled={busy}
+              aria-pressed={gutter === mode}
+              onClick={() => {
+                setGutter(mode);
+                setDirty(true);
+                setMessage("");
+              }}
+            >
+              {t(GUTTER_LABELS[mode])}
+            </button>
           ))}
         </div>
       </section>
