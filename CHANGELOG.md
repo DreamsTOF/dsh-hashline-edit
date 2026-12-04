@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-04
+
+### Bug Fixes
+
+* **prompts:** make anchors the default edit path; demote old_string/new_string to a last-resort fallback for a short, single-line, unique fragment, and document that long/multi-line/ambiguous old_string is fragile and fails E_UNIQUE_MATCH.
+
 ## [0.6.0] - 2026-12-04
 
 ### Features
