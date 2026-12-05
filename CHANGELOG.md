@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-05
+
+### Bug Fixes
+
+* **prompts:** simplify the shipped edit prompt and its guidelines so the served anchor is the only stated path for every change: a one-line change passes the complete updated line, a range names both inclusive bounds, deletions use `text: ""`, insertions use `before`/`after` on one anchor, whole-item replacement uses `expand: "item"`, and the `mode`/`old_string` last-resort detail no longer crowds the primary description.
 ## [0.6.1] - 2026-12-04
 
 ### Bug Fixes
