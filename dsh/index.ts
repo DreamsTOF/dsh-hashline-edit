@@ -354,7 +354,6 @@ export function installAgentTools(
                       : undefined,
                 }
               : {}),
-            scope: agent,
           }),
         );
       }

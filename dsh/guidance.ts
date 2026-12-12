@@ -162,25 +162,6 @@ function sectionEnabled(name: string, toggles: GuidanceToggles | undefined): boo
   return true;
 }
 
-/** Whether the agent's registry layer can see a tool; undefined when unreachable. */
-function toolVisible(agentCtx: Context, name: string): boolean | undefined {
-  const candidate = (agentCtx as { tools?: { get?: (tool: string) => unknown } }).tools;
-  if (candidate === undefined || typeof candidate.get !== "function") return undefined;
-  try {
-    return candidate.get(name) !== undefined;
-  } catch {
-    // WHY: a proxy context without a readable registry keeps the compiled default.
-    return undefined;
-  }
-}
-
-/** One section's served text. The `tool:write` brief goes dark when `write` is hidden. */
-function sectionText(section: GuidanceSection, agentCtx: Context): string {
-  return section.name === "tool:write" && toolVisible(agentCtx, "write") === false
-    ? ""
-    : section.renderDefault();
-}
-
 /**
  * Register the enabled guidance sections with STATIC bundled text.
  *
@@ -208,7 +189,7 @@ export function registerGuidanceSections(
         registry.section({
           name: section.name,
           order: orderFor(section),
-          text: sectionText(section, agentCtx),
+          text: section.renderDefault(),
         }),
       );
     } catch (error) {

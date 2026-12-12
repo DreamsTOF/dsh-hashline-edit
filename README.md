@@ -11,9 +11,9 @@ The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-e
 | Requirement | Version |
 | --- | --- |
 | OS | Windows — this branch targets Windows only (see [`dsh/UPSTREAM.md`](dsh/UPSTREAM.md)) |
-| Node.js | ≥ 24.0.0 |
+| Node.js | ^24.22.3 or ≥ 26.13.1 |
 | pnpm | 12.x |
-| DeepSeek Harness | plugin-capable build; developed and tested against **DSH 0.2.2-rc.3**; host packages are declared as peer dependencies with range `>=0.2.2-rc.1 <0.2.3-0` |
+| DeepSeek Harness | plugin-capable build; developed and tested against **DSH 0.3.0-alpha.1**; host packages are declared as peer dependencies with range `>=0.3.0-alpha.1 <0.4.0-0` |
 | codegraph CLI | ≥ 1.6.4 — optional; needed only for the eight `codegraph_*` graph tools ([Codegraph tools](#codegraph-tools)) |
 | Rust / TypeScript toolchain | optional; needed only for the `diagnostics` tool — `cargo` on `PATH`, and TypeScript from the project's `node_modules/typescript` or a `tsc` on `PATH` |
 | ripgrep (`rg`) | optional; needed only for the `rg` tool — the first `rg` on `PATH`, or pin one with `rgPath` ([rg](#rg)); without it the call returns install guidance instead of searching |

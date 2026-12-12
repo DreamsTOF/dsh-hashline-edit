@@ -9,12 +9,12 @@
  * `apply_patch` hides only the native `apply_patch` (again by the same-name
  * probe). A native tool with no registered replacement stays visible.
  *
- * DSH 0.2.2-rc.1 owns tool declarations in the tool registry, not in the
+ * DSH owns tool declarations in the tool registry, not in the
  * `system-prompt/assemble` waterfall: the waterfall receives sections, contexts
  * and variables only. The authoritative schema filter is therefore the
  * per-agent registry restriction (`tools.restrict({ deny })`), which removes a
  * global tool from both the native schema list and the PTC `tools:sdk` section
- * because both are rendered from `tools.definitions(scope, toolSet)`.
+ * because both are rendered from `ctx.tools.getAll(scope)`.
  *
  * Three seams still back that up, because a restriction only governs the
  * registry view and a stale session or a hand-rolled section could carry a
@@ -65,8 +65,6 @@ export interface NativeHideConfig {
   readonly denialText?: ((name: string) => string | undefined) | undefined;
   /** Guidance sections to empty because this plugin provides no such tool. */
   readonly guidanceToClear?: readonly string[];
-  /** The Agent scope key used for the agent-view probe; absent keeps the global probe. */
-  readonly scope?: unknown;
 }
 
 /** Read a boolean source with a fallback (mirrors a `.volatile()` config field). */
@@ -339,27 +337,11 @@ function warn(rootCtx: { logger?: LoggerLike }, message: string): void {
   }
 }
 
-/** Whether the agent view (or the global view) currently exposes a name to deny. */
-function toolExists(rootCtx: unknown, agentCtx: unknown, name: string, scope: unknown): boolean {
-  const visible = (context: unknown): boolean => {
-    try {
-      const tools = toolsOfContext(context) as
-        | { get?(toolName: string, scope?: unknown): unknown }
-        | undefined;
-      if (typeof tools?.get !== "function") return false;
-      return (scope === undefined ? tools.get(name) : tools.get(name, scope)) !== undefined;
-    } catch {
-      return false;
-    }
-  };
-  return visible(agentCtx) || visible(rootCtx);
-}
-
 /**
  * Install the hide layer for one agent. Only call this after at least one
  * mutation tool registered successfully.
  *
- * @param rootCtx - the plugin/root scope, used for the global-name probe and warnings.
+ * @param rootCtx - the plugin/root scope, used for warnings.
  * @param agentCtx - the agent scope whose tool view is restricted.
  * @param config - the resolved hide configuration.
  * @returns the exact disposer; disposing lifts the restriction and every listener.
@@ -374,40 +356,23 @@ export function registerNativeToolHiding(
   const tools = toolsOfContext(agent);
   const configured = hiddenNames(config);
   const hidden = new Set(configured);
-  // WHY: 0.2.2's restrict() refuses unknown names, so name only what the
-  // WHY: registry actually advertises; the assembly transform and guard use the
-  // WHY: full configured set and stay correct on a legacy/minimal fake.
-  const restrictable = new Set(
-    configured.filter((name) => toolExists(rootCtx, agentCtx, name, config.scope)),
-  );
+  // WHY: 0.3.0's `restrict({ deny })` accepts names no source provides yet, so
+  // WHY: deny the full configured set plus this plugin's own tool names: a native
+  // WHY: tool of the same name (a preset `apply_patch`, the native `edit`) is
+  // WHY: masked by that restriction while the plugin's own scoped registration is
+  // WHY: exempt, so the model still sees exactly the plugin's tool.
+  const denyNames = [...new Set([...configured, ...config.toolNames])];
   const disposers: Array<() => void> = [];
 
-  if (restrictable.size > 0 || config.toolNames.length > 0) {
-    // WHY: include this plugin's own tool names in the deny probe: a native
-    // WHY: tool of the same name (a preset `apply_patch`, the native `edit`) is
-    // WHY: masked by that restriction while the plugin's own scoped registration
-    // WHY: is exempt, so the model still sees exactly the plugin's tool. When the
-    // WHY: running profile mounts no such native tool, the probe is rejected as an
-    // WHY: unknown name and the retry denies only the tools that exist.
-    let restrictError: unknown;
-    const attemptRestrict = (names: readonly string[]): (() => void) | undefined => {
-      if (names.length === 0) return undefined;
-      try {
-        const dispose = tools?.restrict?.({ deny: [...names] });
-        return dispose === undefined ? undefined : dispose;
-      } catch (error) {
-        restrictError = error;
-        return undefined;
-      }
-    };
-    const dispose =
-      attemptRestrict([...restrictable, ...config.toolNames]) ?? attemptRestrict([...restrictable]);
-    if (dispose !== undefined) disposers.push(dispose);
-    else if (restrictable.size > 0) {
+  if (denyNames.length > 0) {
+    try {
+      const dispose = tools?.restrict?.({ deny: denyNames });
+      if (dispose !== undefined) disposers.push(dispose);
+    } catch (error) {
       warn(
         rootCtx,
-        `could not restrict native tools (${restrictable.size}): ${
-          restrictError instanceof Error ? restrictError.message : String(restrictError)
+        `could not restrict native tools (${denyNames.length}): ${
+          error instanceof Error ? error.message : String(error)
         }`,
       );
     }

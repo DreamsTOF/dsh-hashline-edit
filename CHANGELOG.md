@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
+### Features
+
+* **dsh:** migrate the host adapter to DSH 0.3.0-alpha.1 as a hard cut, no 0.2.x compatibility: host packages move to `0.3.0-alpha.1` (`@deepseek-ai/cordis` `4.2.0-alpha.4`), `engines.dsh` to `>=0.3.0-alpha.1 <0.3.1-0`, `engines.node` to `^24.22.3 || >=26.13.1`, and the client half compiles against React 19.
+* **dsh:** the native-tool hide layer denies the full configured set through `ctx.tools.restrict({ deny })`. 0.3.0 accepts names no source provides, so the former `ctx.tools.get()` existence probe is gone and the built-in `grep` is masked under both native and PTC roots.
+* **dsh:** the `tool:write` guidance drops its `ctx.tools.get()` visibility probe, which under a PTC root would have blanked the brief now that `ctx.tools.get()` returns only the root registry's entries (`run_code`).
+
 ## [0.6.2] - 2026-12-05
 
 ### Bug Fixes

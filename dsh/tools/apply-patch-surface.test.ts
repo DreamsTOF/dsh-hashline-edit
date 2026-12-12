@@ -431,7 +431,7 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(names).toContain("write");
     expect(names).not.toContain("str_replace_editor"); // native sibling hidden with `edit`
     expect(harness.restrictCalls).toEqual([
-      { deny: ["str_replace_editor", "apply_patch", "edit"] },
+      { deny: ["str_replace_editor", "grep", "apply_patch", "edit"] },
     ]);
     expect(harness.warnings).toEqual([]);
   });
@@ -447,7 +447,7 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(names).toContain("str_replace_editor"); // and so does its native sibling
     expect(names).toContain("write");
     // Only the native apply_patch is masked, through the same-name deny probe.
-    expect(harness.restrictCalls).toEqual([{ deny: ["apply_patch"] }]);
+    expect(harness.restrictCalls).toEqual([{ deny: ["grep", "apply_patch"] }]);
     expect(harness.guards).toHaveLength(1);
     expect(harness.guards[0]?.({ name: "edit" })).toBeUndefined();
     expect(harness.guards[0]?.({ name: "str_replace_editor" })).toBeUndefined();
@@ -467,7 +467,7 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(names).toContain("write");
     expect(names).not.toContain("str_replace_editor");
     expect(harness.restrictCalls).toEqual([
-      { deny: ["str_replace_editor", "apply_patch", "edit"] },
+      { deny: ["str_replace_editor", "apply_patch", "grep", "edit"] },
     ]);
     expect(harness.guards[0]?.({ name: "edit" })).toBeUndefined();
     expect(harness.guards[0]?.({ name: "str_replace_editor" })).toContain("`edit`");
@@ -562,7 +562,7 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(names).not.toContain("apply_patch"); // native apply_patch is denied when this plugin's apply_patch failed to register
     expect(names).not.toContain("str_replace_editor");
     expect(harness.restrictCalls).toEqual([
-      { deny: ["str_replace_editor", "apply_patch", "edit"] },
+      { deny: ["str_replace_editor", "apply_patch", "grep", "edit"] },
     ]);
     expect(harness.guards).toHaveLength(1);
     expect(
@@ -598,7 +598,7 @@ describe("native file-tool hiding is scoped to each replacement tool", () => {
     expect(names).toContain("apply_patch");
     expect(names).toContain("edit"); // native edit stays visible with apply_patch only
     expect(names).toContain("str_replace_editor");
-    expect(harness.restrictCalls).toEqual([{ deny: ["apply_patch"] }]);
+    expect(harness.restrictCalls).toEqual([{ deny: ["grep", "apply_patch"] }]);
   });
 
   it("keeps the write hook installed when read is off but apply_patch is on", () => {
@@ -680,7 +680,6 @@ describe("hide helpers", () => {
     const dispose = registerNativeToolHiding({ logger: { warn: () => {} } }, ctx, {
       toolNames: ["edit"],
       hiddenToolNames: ["edit", "grep"],
-      scope: {},
     });
     expect(deny[0]).toContain("grep");
     expect(guards[0]?.({ name: "edit" })).toBeUndefined();
@@ -765,7 +764,7 @@ describe("hide helpers", () => {
     expect(result.sections[0]?.text).toBe("");
   });
 
-  it("sanitises the configured extras and keeps a failing registry probe soft", () => {
+  it("sanitises the configured extras and denies them unconditionally", () => {
     const deny: Array<readonly string[]> = [];
     const ctx = {
       tools: {
@@ -785,7 +784,7 @@ describe("hide helpers", () => {
       hideNativeWriteTools: false,
       hiddenToolNames: [5 as unknown as string, "  ", "grep", "grep", ""],
     });
-    expect(deny).toEqual([]);
+    expect(deny).toEqual([["grep"]]);
     dispose();
   });
 
