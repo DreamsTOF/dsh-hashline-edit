@@ -4,12 +4,11 @@
  * On every `agent/created`, install the hashline tools on the AGENT's
  * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
- * when the agent is disposed. The native `edit`/`str_replace_editor` are hidden
- * only while this plugin's own `edit` registers, and the native `apply_patch`
- * only while this plugin's own `apply_patch` registers — in an edit-only profile
- * the native `apply_patch` is hidden too — so the plugin's own tools own precise
- * and batch text changes; the host's built-in `write` stays visible and
- * is integrated by the write hook.
+ * when the agent is disposed. The native `apply_patch`, `edit` and
+ * `str_replace_editor` are hidden unconditionally while this plugin is installed;
+ * the `applyPatch`/`edit` switches only decide which replacement definitions this
+ * plugin registers, never the native hide state. The host's built-in `write` stays
+ * visible and is integrated by the write hook.
  *
  * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
  * `ctx.fs` bridge is optional and resolved with `ctx.get`, so a minimal
@@ -256,35 +255,28 @@ export function installAgentTools(
         const dispose = registerToolQuietly(rootCtx, agent, rg, "rg");
         if (dispose !== undefined) disposers.push(dispose);
       }
-      if (registered.length > 0 || switches.rg) {
-        // WHY: the hide layer is installed only after a replacement registered — hiding the
-        // WHY: native editors without one would leave the profile with no precise-edit entry
-        // WHY: point — and also while `rg` is on, because the native `grep` it replaces is a
-        // WHY: DIFFERENT name: no scoped registration can shadow it, so the hide lane owns its
-        // WHY: removal and the brief it used to carry. It denies only the native names this
-        // WHY: plugin replaces: registering `edit` hides the native `edit`/`str_replace_editor`,
-        // WHY: and the same-name probe hides the native `apply_patch` only when the plugin
-        // WHY: registers its own; the host's built-in `write` stays visible.
-        disposers.push(
-          registerNativeToolHiding(rootCtx, agent.ctx, {
-            toolNames: registered,
-            // WHY: the `rg` lane replaces the native search tool under a different name, which
-            // WHY: no same-name probe can mask.
-            hiddenToolNames: switches.rg ? ["grep"] : [],
-            // WHY: the native `grep` brief describes a tool this profile no longer has; the
-            // WHY: replacement carries its own `tool:rg` brief.
-            guidanceToClear: switches.rg ? ["tool:grep"] : [],
-            ...(switches.rg
-              ? {
-                  denialText: (name: string) =>
-                    name === "grep"
-                      ? "`grep` is disabled in this profile: file-content search goes through the `rg` tool. Call `rg` — not a shell `grep` or `rg` command."
-                      : undefined,
-                }
-              : {}),
-          }),
-        );
-      }
+      // WHY: the native editors are hidden unconditionally: the switches only choose
+      // WHY: this bundle's own registrations. The rg lane additionally replaces the
+      // WHY: native grep, which no same-name registration can shadow.
+      disposers.push(
+        registerNativeToolHiding(rootCtx, agent.ctx, {
+          toolNames: registered,
+          // WHY: the `rg` lane replaces the native search tool under a different name, which
+          // WHY: no same-name probe can mask.
+          hiddenToolNames: switches.rg ? ["grep"] : [],
+          // WHY: the native `grep` brief describes a tool this profile no longer has; the
+          // WHY: replacement carries its own `tool:rg` brief.
+          guidanceToClear: switches.rg ? ["tool:grep"] : [],
+          ...(switches.rg
+            ? {
+                denialText: (name: string) =>
+                  name === "grep"
+                    ? "`grep` is disabled in this profile: file-content search goes through the `rg` tool. Call `rg` — not a shell `grep` or `rg` command."
+                    : undefined,
+              }
+            : {}),
+        }),
+      );
       disposers.push(registerGuidanceSections(rootCtx, agent.ctx, switches));
       // WHY: `write` stays visible, so its hook follows the anchor consumers, not
       // WHY: `read`: without it a served `HASH│` echo can be written back, and no

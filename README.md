@@ -2,7 +2,7 @@
 
 Hash-anchored file editing for [DeepSeek Harness](https://github.com/deepseek-ai) (dsh) on Windows.
 
-`dsh-hashline-edit` is a dsh bundle that shadows the host's built-in `read` with hash-anchored output and offers two write tools over the same served rows: `apply_patch` for Codex patch documents and `edit` for anchored range edits. The host's built-in `write` stays visible and is integrated by the write hook; each replacement hides only its own native counterpart — registering `apply_patch` hides the native `apply_patch`, and registering `edit` hides the native `edit`/`str_replace_editor`. There is no pi host support, because this package targets DeepSeek Harness only. Every line a served read shows carries a stable 3- or 4-character base62 anchor (`A–Z`, `a–z`, `0–9`; the width is a build-time setting, see [Anchor width](#anchor-width)) derived from the file's canonical path and the line's content. `apply_patch` hunks either name served anchors or match file content; every `edit` item names served anchors. The model never re-types existing code. Anchors for unchanged lines stay stable across edits, and every successful mutation returns fresh anchors for the changed lines, so chained calls need no re-read.
+ `dsh-hashline-edit` is a dsh bundle that shadows the host's built-in `read` with hash-anchored output and offers two write tools over the same served rows: `apply_patch` for Codex patch documents and `edit` for anchored range edits. The native `apply_patch`, `edit` and `str_replace_editor` are hidden unconditionally while this bundle is installed; the `applyPatch`/`edit` switches only decide which replacement definitions this bundle registers, never the native hide state. The host's built-in `write` stays visible and is integrated by the write hook.
 
 The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-edit) v2.16.0 hashline engine (MIT), carried as an internal engine; the pi host integration has been removed. The `dsh/` tree is this repository's DeepSeek Harness host layer: tool registration, filesystem bridge, UTF-8-only admission, prompt guidance, shell integration, write integration and telemetry. See [`dsh/README.md`](dsh/README.md) for the host-layer map.
 
@@ -106,7 +106,7 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 | `rg` | `true` | Register the `rg` tool over the system `rg` and hide the host's built-in `grep` tool and its brief; the read switch's grep view serves its matches through the tool's own value — each match gains its `hash` anchor and the rendered page is `HASH│content`, on a direct call and inside `run_code` alike. |
 | `writeAutoRead` | `false` | Append the written file's anchored page to the built-in `write` result. Off: the write returns the native one-line success and injects nothing. The served hash-echo refusal guard runs either way. |
 
-The two mutation switches form three supported profiles. With both mutation switches off, neither write tool is registered and the native-hide layer is not installed; the native editors and the host's built-in `write` stay visible. Each snippet below is the `config` block of the `dsh-hashline-edit` row:
+The two mutation switches decide which write tools this bundle registers: neither, `apply_patch`, `edit`, or both. In every profile the native editors stay hidden and the host's built-in `write` stays visible. Each snippet below is the `config` block of the `dsh-hashline-edit` row:
 
 ```yaml
 # apply_patch only (the shipped default)

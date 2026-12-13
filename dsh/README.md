@@ -46,13 +46,12 @@ services, it belongs here.
 - `apply(rootCtx, config?)` — subscribes to `agent/created`; each agent is
   installed at most once and every registration lives in that agent's own
   effect. The built-in `read` is shadowed when `read` is on; `apply_patch` and
-  `edit` register independently from their switches. Each native editor is
-  hidden only when its replacement registers — `edit` hides the native
-  `edit`/`str_replace_editor` (and, in an edit-only profile, the native
-  `apply_patch`), `apply_patch` hides only the native `apply_patch`
-  (see [Native tool hiding](#native-tool-hiding)); while `rg` is on, the native `grep`
-  and its `tool:grep` brief are hidden through the same lane, and the replacement owns the
-  `tool:rg` brief. The host's built-in `write` stays
+  `edit` register independently from their switches. The native `apply_patch`,
+  `edit` and `str_replace_editor` are hidden unconditionally while this bundle is
+  installed; the switches only choose which replacement definitions this bundle
+  registers (see [Native tool hiding](#native-tool-hiding)). While `rg` is on, the
+  native `grep` and its `tool:grep` brief are hidden through the same lane, and the
+  replacement owns the `tool:rg` brief. The host's built-in `write` stays
   visible and is integrated by `write-hook.ts`. Every registration unwinds on disposal.
 
 The lane module contract is fixed by `contracts.ts`:
@@ -74,8 +73,8 @@ takes effect without a rebuild.
 - `applyPatch` registers `apply_patch`; `edit` registers `edit`.
 - `rg` registers the system-`rg` search tool and hides the native `grep` and its brief; `rgPath` pins the executable it spawns.
 - The write hook runs when `read`, `applyPatch` or `edit` is on; `rg` and `writeAutoRead` alone do not install it.
-- With both mutation switches off, no write tool is registered and the
-  native-hide layer is not installed. The native editors and the host's built-in `write` stay visible.
+- With both mutation switches off, no write tool is registered; the native
+  editors are still hidden and the host's built-in `write` stays visible.
 
 `rgPath` is the one string key and it is not a switch: empty uses the first runnable `rg` on `PATH`, and a value pins one outside `PATH`. The five switches plus that key are the whole configuration surface: the retired `codegraph`, `codegraphPath` and `diagnostics` keys are gone from the schema, so a profile override that still names them is refused ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 
@@ -84,19 +83,16 @@ both mutation tools, or edit only.
 
 ## Native tool hiding
 
-The hide layer is installed only after at least one mutation tool registers. It
-hides the native `edit`/`str_replace_editor` only when this plugin's own `edit`
-registers, the native `apply_patch` only when its own `apply_patch` registers,
-and — in an edit-only profile — the native `apply_patch` as well; the host's
-built-in `write` is never hidden.
+The hide layer is installed for every agent while this bundle is active, whatever
+the mutation switches say. It always denies the native `apply_patch`, `edit` and
+`str_replace_editor`, plus the native `grep` while `rg` is on; the `applyPatch`
+and `edit` switches only change which replacement tools this bundle registers.
+The host's built-in `write` is never hidden.
 
-The plugin's own registered names are removed from the hide set. A scoped
-registration shadows a native tool of the same name and is exempt from the
-restriction; the assembly transform and the execution guard use only the names
-this plugin does not provide. A native `edit` is hidden only alongside the
-plugin's own `edit` brief, so no `tool:edit` guidance section is ever cleared.
-Registration collision skips the hide layer rather than leaving the agent with
-no precise-edit entry point.
+This bundle's own registered names are removed from the filtered set: the
+scope-local registration survives a same-name deny on the inherited native
+definition, so the visible tool is exactly the replacement that was registered.
+The assembly transform and the execution guard use only the hidden native names.
 
 Three seams back the restriction: `tools.restrict({ deny })` removes the hidden
 schemas, `system-prompt/assemble` drops the hidden tools' guidance/PTC member

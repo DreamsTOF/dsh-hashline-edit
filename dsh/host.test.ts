@@ -408,7 +408,7 @@ describe("dsh-hashline-edit host plugin", () => {
     const guard = guards[0];
     if (guard === undefined) throw new Error("the hide layer must install an execution guard");
     expect(guard({ name: "grep" })).toContain("`rg`");
-    expect(guard({ name: "edit" })).toBeUndefined();
+    expect(guard({ name: "edit" })).toContain("disabled");
 
     // The native brief describes a tool this profile no longer has; the assembly drops it.
     const handler = assemblies[0];

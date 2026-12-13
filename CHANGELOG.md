@@ -1,7 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [0.8.1] - 2026-12-13
 
+### Bug Fixes
+
+* **dsh:** hide the native `apply_patch`, `edit` and `str_replace_editor` unconditionally while this bundle is installed. The `applyPatch`/`edit` switches now only decide which replacement tools this bundle registers, never the native hide state; the built-in `write` stays visible.
 ## [0.8.0] - 2026-12-13
 
 ### ⚠ BREAKING CHANGES
