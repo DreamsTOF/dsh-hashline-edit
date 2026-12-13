@@ -6,6 +6,8 @@ Date: 2026-11-24
 
 Accepted
 
+> **Superseded by:** [ADR-0036](0036-bare-only-served-rows-and-remove-graph-diagnostics.md) — the `diagnostics` surface, its switch and the `tool:diagnostics` prompt section are all removed
+
 ## Context
 
 A model asked to "fix the build errors" has one route today: run the build in a shell, read a wall of

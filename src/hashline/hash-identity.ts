@@ -5,12 +5,6 @@ import { SERVED_MAX_LINES } from "../constants.js";
 import type { HashSnapshotIO, HashSnapshotUpsertOptions } from "../snapshot-store";
 import { xxh32, contentChecksum, initHasher } from "./hasher.js";
 import { HASH_LEN, ALPHA, ALPHA_RE, HASH_CLASS } from "./alphabet.js";
-import {
-  ANCHOR_CODEBOOK_ARROW_B64,
-  ANCHOR_CODEBOOK_NATIVE_B64,
-  ANCHOR_CODEBOOK_WIDTH,
-} from "./anchor-codebook.js";
-import { getRowGutter, type RowGutter } from "./row-mode.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
 export { initHasher, HASH_LEN, ALPHA_RE, HASH_CLASS };
@@ -64,65 +58,15 @@ export const ANCHOR_LEN = HASH_LEN;
 export const HASH_SEP = "│";
 export const HASH_SPACE = ALPHA.length ** HASH_LEN;
 const BITSET_WORDS = Math.ceil(HASH_SPACE / 32);
-// WHY: served anchors must read as stable two-token units. For width 3 the allowed spellings come
-// WHY: from anchor-codebook.ts (arrow: 157,943 two-token; native: 21,330 strictly-separated two-token);
-// WHY: every other spelling is reserved and never allocated. Any other width keeps the historical rule:
-// WHY: the all-digit subcube is reserved (a pure-number anchor is confusable with a line number).
-// WHY: Reserved index -> set bit in RESERVED_BITS, so the probe skips it and exhaustion stays exact.
-const DIGIT_CHARS = ALPHA.split("").filter((c) => c >= "0" && c <= "9");
-// SAFETY: fixed digit set from the trusted alphabet at the configured width, no user input, linear character class, no ReDoS.
-export const DIGIT_ANCHOR_RE = new RegExp(`^[${DIGIT_CHARS.join("")}]{${HASH_LEN}}$`);
+// WHY: the anchor space is the raw base62 space with nothing withheld: served rows carry no
+// WHY: line number, so no spelling can be confused with one. The usable space, the line cap and
+// WHY: the exhaustion payload all read that single figure below.
 
-function popcount32(value: number): number {
-  let v = value >>> 0;
-  v = v - ((v >>> 1) & 0x55555555);
-  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
-
-function buildReservedBits(): Uint32Array {
-  const bits = new Uint32Array(BITSET_WORDS);
-  // WHY: bare mode renders no line-number gutter, so neither the all-digit subcube reservation
-  // WHY: nor the width-3 two-token codebook applies — every base62 spelling is usable.
-  if (getRowGutter() === "bare") return bits;
-  if (HASH_LEN === ANCHOR_CODEBOOK_WIDTH) {
-    // WHY: the codebook artifact is an ALLOWED bitmap; reserve its complement.
-    const allowed = Buffer.from(
-      getRowGutter() === "native" ? ANCHOR_CODEBOOK_NATIVE_B64 : ANCHOR_CODEBOOK_ARROW_B64,
-      "base64",
-    );
-    for (let idx = 0; idx < HASH_SPACE; idx++) {
-      const isAllowed = ((allowed[idx >>> 3]! >>> (idx & 7)) & 1) !== 0;
-      if (!isAllowed) bits[idx >>> 5] |= 1 << (idx & 31);
-    }
-    return bits;
-  }
-  const digitIdx = DIGIT_CHARS.map((c) => ALPHA.indexOf(c));
-  const radix = digitIdx.length;
-  const base = ALPHA.length;
-  const digitSpellings = radix ** HASH_LEN;
-  for (let n = 0; n < digitSpellings; n++) {
-    let idx = 0;
-    let mult = 1;
-    let m = n;
-    for (let j = 0; j < HASH_LEN; j++) {
-      idx += digitIdx[m % radix]! * mult;
-      m = Math.floor(m / radix);
-      mult *= base;
-    }
-    bits[idx >>> 5] |= 1 << (idx & 31);
-  }
-  return bits;
-}
-
-// WHY: the active codebook follows the runtime gutter mode, so these are live `let` bindings that
-// WHY: `configureAnchorSpace()` refreshes when the plugin's `rowGutter` switch changes (Volatile config).
-let RESERVED_BITS: Uint32Array = buildReservedBits();
-export let USABLE_HASH_SPACE = HASH_SPACE - RESERVED_BITS.reduce((t, w) => t + popcount32(w), 0);
-export let MAX_HASH_LINES = USABLE_HASH_SPACE;
+export const USABLE_HASH_SPACE = HASH_SPACE;
+export const MAX_HASH_LINES = USABLE_HASH_SPACE;
 // WHY: single owner of the space-exhaustion payload — the producer throws it
 // WHY: and the capacity tests assert it, so the binding cannot drift.
-export let HASH_SPACE_EXHAUSTED_PAYLOAD: {
+export const HASH_SPACE_EXHAUSTED_PAYLOAD: {
   readonly limitKind: "hash-space";
   readonly limit: number;
 } = {
@@ -130,11 +74,9 @@ export let HASH_SPACE_EXHAUSTED_PAYLOAD: {
   limit: USABLE_HASH_SPACE,
 };
 
-// WHY: the stride stays coprime with both the raw space and the usable space
-// WHY: (see the stride pin) — the probe cycles the raw bitset where reserved
-// WHY: indices are just set bits, so exhaustion detection stays exact.
-// WHY: (constraint) the stride must stay coprime with `HASH_SPACE` (currently
-// WHY: true because 3,907 is prime and does not divide 62^4 = 2^4 × 31^4).
+// WHY: the stride stays coprime with `HASH_SPACE` (see the stride pin), so the probe visits
+// WHY: every index before repeating and exhaustion detection stays exact.
+// WHY: (constraint) currently true because 3,907 is prime and does not divide 62^4 = 2^4 × 31^4).
 export const HASH_PROBE_STRIDE = ALPHA.length ** 2 + ALPHA.length + 1;
 
 /**
@@ -146,47 +88,33 @@ export const HASH_PROBE_STRIDE = ALPHA.length ** 2 + ALPHA.length + 1;
 export const CANON_VERSION = 3;
 
 /**
- * ANCHOR_GENERATION 1 (issue #20, ADR-0031): the file-scoped anchor-derivation generation.
- * It covers exactly: (1) the width (`HASH_LEN`, `ALPHA`, `HASH_SPACE`/`USABLE_HASH_SPACE`);
- * (2) the (path, content) seeding (`fileBaseIndex` seeds xxh32 with the canonical absolute path,
- * `contentBaseIndex` is the explicit content-only fallback); (3) the all-digit reservation
- * (`DIGIT_CHARS`/`RESERVED_HASH_SPELLINGS`/`RESERVED_BITS` pre-marked in allocation); (4) the probe
- * stride (`HASH_PROBE_STRIDE`, coprime with both spaces). Bump it whenever any of those change.
+ * The file-scoped anchor-derivation generation. It covers exactly: (1) the width (`HASH_LEN`,
+ * `ALPHA`, `HASH_SPACE`/`USABLE_HASH_SPACE`); (2) the (path, content) seeding (`fileBaseIndex`
+ * seeds xxh32 with the canonical absolute path, `contentBaseIndex` is the explicit content-only
+ * fallback); (3) the probe stride (`HASH_PROBE_STRIDE`, coprime with the space). Bump it whenever
+ * any of those change.
  *
  * WHY: single owner of the anchor-generation literal — anchor-bearing artifacts (the undo/snapshot
  * generation gate and the open-time sweep) read this axis only, never `CANON_VERSION`; the snapshot
  * cache key carries both (`${CANON_VERSION}:${ANCHOR_GENERATION}:${checksum}`), so a canon-only change
  * misses the cache without invalidating anchor state while a generation change invalidates both.
- */
-/**
- * The file-scoped anchor-derivation generation. It covers the width (`HASH_LEN`, `ALPHA`,
- * `HASH_SPACE`/`USABLE_HASH_SPACE`), the (path, content) seeding, the all-digit reservation and the
- * probe stride. Bump it whenever any of those change.
  *
- * WHY it is a function of the width: the width is a build-time switch (ADR-0020: default 4, optional
- * 3), so a width change MUST flip the generation or a store written at one width could be read at
- * another. Width 4 stays generation 1 — the original persisted generation — so existing stores keep
- * their anchors; width 3 gets generation 2, and any future width gets `100 + width`.
+ * WHY it is a function of the width: the width is a build-time switch (ADR-0020: default 4,
+ * optional 3), so a width change MUST flip the generation or a store written at one width could be
+ * read at another.
+ *
+ * WHY 6 (width 4) / 5 (width 3) / `200 + width`: these are the generations the bare-only anchor
+ * space already ran under while the row gutter was still a live switch, so retiring the gutter
+ * invalidates no stored anchor — every anchor a bare session ever served keeps resolving. A fresh
+ * value would force a spurious hard re-read of every served row for no change in the space.
  */
-export function anchorGenerationFor(width: number, gutter: RowGutter = getRowGutter()): number {
-  // WHY: bare mode reserves nothing (full base62), so its anchor assignment differs from arrow and
-  // WHY: native at the same width — each needs its own generation so their stores never mix.
-  if (gutter === "bare") return width === 4 ? 6 : width === 3 ? 5 : 200 + width;
-  if (width === 4) return 1;
-  if (width === 3) return gutter === "native" ? 4 : 3;
-  return 100 + width;
+export function anchorGenerationFor(width: number): number {
+  if (width === 4) return 6;
+  if (width === 3) return 5;
+  return 200 + width;
 }
 
-export let ANCHOR_GENERATION = anchorGenerationFor(HASH_LEN);
-
-/** Recompute the active codebook, capacity, exhaustion payload and generation for the current gutter mode. */
-export function configureAnchorSpace(): void {
-  RESERVED_BITS = buildReservedBits();
-  USABLE_HASH_SPACE = HASH_SPACE - RESERVED_BITS.reduce((t, w) => t + popcount32(w), 0);
-  MAX_HASH_LINES = USABLE_HASH_SPACE;
-  HASH_SPACE_EXHAUSTED_PAYLOAD = { limitKind: "hash-space", limit: USABLE_HASH_SPACE };
-  ANCHOR_GENERATION = anchorGenerationFor(HASH_LEN);
-}
+export const ANCHOR_GENERATION = anchorGenerationFor(HASH_LEN);
 
 /**
  * WHY: an explicit code-point list, never a Unicode property escape — \p{White_Space} and \p{Cf}
@@ -260,8 +188,8 @@ function nearestNew(candidates: number[], target: number): number {
 // WHY: through `contentBaseIndex` (content-only) or `fileBaseIndex` (file-scoped).
 // WHY: The file-scoped path uses the full 32 bits while the content-only path
 // WHY: keeps `>>> 14`: the 18-bit confinement makes same-spelling-different-file collisions
-// WHY: likely (`n²/2^18`), and the pre-set `RESERVED_BITS` mask makes `assignHash`
-// WHY: refuse a reserved fast-path index, so the reservation is safe in the full space.
+// WHY: likely (`n²/2^18`), which only the file seed can separate. Nothing is withheld from
+// WHY: either path — every base index is served as-is.
 export function canonicalAnchorPath(path: string): string {
   if (!isAbsolute(path)) {
     throw new DomainError("E_INTERNAL_INVARIANT", {
@@ -373,9 +301,6 @@ export class HashIdentity {
     pathSeed?: number,
   ): (line: string) => string {
     const used = new Uint32Array(BITSET_WORDS);
-    // WHY: the digit subcube is pre-marked so neither the fast path nor the
-    // WHY: probe in `assignHash` can ever return a reserved index.
-    used.set(RESERVED_BITS);
     const hint = { value: 0 };
     const canonCache = new Map<string, string>();
     if (blockedHashes) {
@@ -402,7 +327,6 @@ export class HashIdentity {
     const lines = splitLines(content);
     const hashes = Array.from<string>({ length: lines.length });
     const used = new Uint32Array(BITSET_WORDS);
-    used.set(RESERVED_BITS);
     const hint = { value: 0 };
     const canonCache = new Map<string, string>();
     if (blockedHashes) {
@@ -541,9 +465,6 @@ export class HashIdentity {
     const newHashes: string[] = [];
     newHashes.length = newLines.length;
     const used = new Uint32Array(BITSET_WORDS);
-    // WHY: pre-marked before old/blocked hashes — survivor reuse is spelling
-    // WHY: reuse (faithful copy), not allocation, so only fresh assignment is gated.
-    used.set(RESERVED_BITS);
     const hint = { value: 0 };
     const removed = removedHashes ?? new Set<string>();
     const oldHashIndex = this.buildOldHashIndex(oldHashes, used);

@@ -6,6 +6,8 @@ Date: 2026-10-30
 
 Accepted
 
+> **Amended by:** [ADR-0036](0036-bare-only-served-rows-and-remove-graph-diagnostics.md) — the width-4 all-digit reservation in decision item 1 is removed; anchors always use the full `62^N` space
+
 ## Context
 
 Line presentation anchors must be compact to conserve context window, deterministic and unique within each file to prevent ambiguity, and stable across external formatting tools (Prettier, Black, rustfmt, eslint). Empirical measurements on this repo's own source ([`docs/.archive_adrs/0003-two-signal-line-identity.md`](../.archive_adrs/0003-two-signal-line-identity.md), [`docs/.archive_adrs/0005-whitespace-insensitive-anchors.md`](../.archive_adrs/0005-whitespace-insensitive-anchors.md)) showed that 93%–98% of lines modified by formatters involve whitespace changes only (indentation, line breaks, trailing spaces). If line anchors hash raw bytes or simple trailing trims, every format-on-save pass rotates anchors, forcing models into repetitive re-reads.

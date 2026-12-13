@@ -725,19 +725,14 @@ function resolvedRange(resolved: RHEdit): ResolvedRange {
   };
 }
 
-export function fmtRegion(
-  startLine: number,
-  hashes: readonly string[],
-  lines: readonly string[],
-): string {
+export function fmtRegion(hashes: readonly string[], lines: readonly string[]): string {
   if (hashes.length !== lines.length) {
     throw new Error(
       `fmtRegion: hashes.length (${hashes.length}) must match lines.length (${lines.length}).`,
     );
   }
-  return lines
-    .map((line, index) => formatServedRow(startLine + index, hashes[index], line))
-    .join("\n");
+  // WHY: rows are bare `HASH│content`; the caller owns any region framing.
+  return lines.map((line, index) => formatServedRow(hashes[index], line)).join("\n");
 }
 
 export function changedRange(

@@ -6,6 +6,8 @@ Date: 2026-11-26
 
 Accepted — extends [ADR-0020](0020-configurable-anchor-width-3-4.md) (the width is a build-time setting) and [ADR-0002](0002-tokenizer-stable-4-character-anchors-canon-v3.md) (anchor derivation); supersedes ADR-0020's width-3 capacity and generation figures.
 
+> **Superseded by:** [ADR-0036](0036-bare-only-served-rows-and-remove-graph-diagnostics.md) — the line-number gutter and both anchor reservations are removed; served rows are bare and the full base62 space is allocatable
+
 ## Context
 
 Served rows must carry a human-legible line position while the anchor stays tokenizer-stable enough for the model to reproduce it exactly. Two forces shape the text the model sees.

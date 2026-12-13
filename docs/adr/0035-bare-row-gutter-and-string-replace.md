@@ -6,6 +6,8 @@ Date: 2026-12-02
 
 Accepted — extends [ADR-0034](0034-line-number-gutter-and-two-token-codebook.md) (the line-number gutter and the width-3 two-token codebook) and [ADR-0020](0020-configurable-anchor-width-3-4.md) (build-time width). Introduces the `bare` row mode and the native `str_replace`-style edit item.
 
+> **Amended by:** [ADR-0036](0036-bare-only-served-rows-and-remove-graph-diagnostics.md) — the `rowGutter` switch, the `PI_BETTER_EDIT_ROW_GUTTER` variable and the arrow/native modes are removed — bare is the only row shape — while the string-replacement edit item stands
+
 ## Context
 
 ADR-0034 gave every served row a display-only line-number gutter and reserved, at width 3, the 157,943 base62 spellings whose DeepSeek-V4.1 tokenization is exactly two tokens; at width 4 it reserved the all-digit sub-cube (a pure-number anchor is confusable with a line number). Both reservations exist only to keep an anchor legible next to a line number.

@@ -14,8 +14,6 @@ The semantic core is the [pi-better-edit](https://github.com/Rianico/pi-better-e
 | Node.js | ^24.22.3 or ≥ 26.13.1 |
 | pnpm | 12.x |
 | DeepSeek Harness | plugin-capable build; developed and tested against **DSH 0.3.0-alpha.1**; host packages are declared as peer dependencies with range `>=0.3.0-alpha.1 <0.4.0-0` |
-| codegraph CLI | ≥ 1.6.4 — optional; needed only for the eight `codegraph_*` graph tools ([Codegraph tools](#codegraph-tools)) |
-| Rust / TypeScript toolchain | optional; needed only for the `diagnostics` tool — `cargo` on `PATH`, and TypeScript from the project's `node_modules/typescript` or a `tsc` on `PATH` |
 | ripgrep (`rg`) | optional; needed only for the `rg` tool — the first `rg` on `PATH`, or pin one with `rgPath` ([rg](#rg)); without it the call returns install guidance instead of searching |
 
 ### Anchor width (3 or 4)
@@ -27,22 +25,20 @@ The anchor width is baked into the build. Set `PI_BETTER_EDIT_ANCHOR_WIDTH` when
 
 | Value | Anchor width | Usable space | Anchor generation |
 | --- | --- | --- | --- |
-| unset (default) | 3 chars | 157,943 (2-token codebook) | 3 |
-| `4` | 4 chars | 14,766,336 | 1 |
+| unset (default) | 3 chars | 238,328 (`62^3`) | 5 |
+| `4` | 4 chars | 14,776,336 (`62^4`) | 6 |
 
-The value is inlined into the bundle at build time (`esbuild define`), so the installed plugin never reads an environment variable at runtime — a 3-char build stays 3-char. The persisted store is keyed by the anchor generation, so changing the build width is a hard cache miss (served rows are simply re-read), never a cross-width hit. Width 4 keeps generation 1, so existing stores keep working unchanged.
+The value is inlined into the bundle at build time (`esbuild define`), so the installed plugin never reads an environment variable at runtime — a 3-char build stays 3-char. The persisted store is keyed by the anchor generation (`6` at width 4, `5` at width 3, `200 + width` for any other width), so changing the build width is a hard cache miss (served rows are simply re-read), never a cross-width hit. Neither generation moved when the row gutter was retired: both are the values the bare anchor space already ran under, so every bare anchor a stored session served still resolves ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 
 Prompt prose is width-neutral: shipped prompt files use the `{{HASH_LEN}}` placeholder, resolved from the baked width, so a 3-char and a 4-char build each expose their own width through every prompt and guidance surface.
 
-Measured on the DeepSeek-V4.1 tokenizer, every width-3 anchor is exactly two tokens (the codebook admits only the 157,943 two-token spellings) and a width-4 anchor averages ~3.0 tokens per served line (see [ADR-0034](docs/adr/0034-line-number-gutter-and-two-token-codebook.md)). The default is 3; build with `PI_BETTER_EDIT_ANCHOR_WIDTH=4` to ship the 4-char artifact, whose generation-1 store keeps existing rows valid.
+Anchors are drawn from the full base62 space at both widths: no spelling subset and no all-digit sub-cube is reserved, so `USABLE_HASH_SPACE = HASH_SPACE = 62^N` — all 238,328 three-character spellings and all 14,776,336 four-character spellings are allocatable ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)). The default is 3; build with `PI_BETTER_EDIT_ANCHOR_WIDTH=4` to ship the 4-char artifact.
 
-### Line-number gutter, the 2-token codebook, and the bare mode
+### Served rows are bare
 
-Every served row is prefixed by a **display-only line-number gutter** — `12→` by default (line number, then U+2192), or `12: ` in the opt-in **native** gutter. The gutter is presentation only: the anchor is the build-width characters immediately left of `│`, and the gutter never participates in addressing. `PI_BETTER_EDIT_ROW_GUTTER` selects `arrow` (default) or `native`; native exists only for A/B measurement, because `12: ` merges with the anchor's first token for about 23% of anchors (only ~77% keep the two-token boundary, versus 100% with `12→`).
+Every served row is `HASH│content`. The anchor is the build-width base62 characters immediately left of `│` (U+2502) and the row carries nothing before it — no line number, no prefix. A folded page renders `HASH│opening line` for a single-line item and `HASH1..HASH2│opening line` for a multi-line one, and its gap rows are `HASH1..HASH2│… (N lines) …`. A `verbatim` page is the file's plain text with no prefix at all.
 
-**Bare gutter (`rowGutter: "bare"`).** The `nativeGutter` boolean is now a three-value `rowGutter` switch — `arrow` (default), `native`, or `bare`. `bare` renders no line number at all: every served row is bare `HASH│content`. Because no line number can be confused with an anchor, `bare` drops both the width-3 two-token codebook and the width-4 all-digit reservation, so anchors are drawn from the full `62^N` base62 space (`USABLE_HASH_SPACE = 62^N`). Each mode carries its own anchor generation (width 4: arrow `1`, bare `6`; width 3: arrow `3`, native `4`, bare `5`), so switching re-reads served rows. `PI_BETTER_EDIT_ROW_GUTTER` accepts `arrow` / `native` / `bare`, and `resolveRowGutter` rejects anything else.
-
-At width 3 the served anchors are drawn only from the **157,943 base62 three-character spellings that tokenize to exactly two tokens** on DeepSeek-V4.1 (a subset of the 238,328 total `62^3` spellings), so every anchor reads as a stable two-token unit. Width 4 keeps the historical rule (the all-digit sub-cube stays reserved; `62^4 − 10^4 = 14,766,336` usable). The width-3 generation is `3` (width 4 stays `1`), so a width-3 build is a one-time hard cache miss — existing width-3 anchors and stores are re-read once.
+There is no row-gutter setting: no `rowGutter` key, no `PI_BETTER_EDIT_ROW_GUTTER` variable, no arrow/native/bare modes. A row recorded by an older release still parses — a leading `12→` or `12: ` prefix is tolerated on the way in (`ROW_GUTTER_PREFIX` / `stripLineGutter` in `src/hashline/gutter.ts`) — but nothing renders one ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 
 ## Install
 
@@ -72,19 +68,19 @@ The bundle ships `lib/index.js` plus `lib/types/**`; `prompts/` must sit next to
 
 ## The anchored model
 
-A served read looks like this (`12→` is the display-only line-number gutter; `│` is U+2502, the separator):
+A served read looks like this (`│` is U+2502, the separator; the anchor is the whole prefix, so there is no line number):
 
 ```text
-1→ve7│function calculateTotal(items: CartItem[]): number {
-2→szJ│  let total = 0;
-3→kQm│  for (const item of items) {
-4→m2z│    total += item.price;
-5→d2x│  }
-6→p9r│  return total;
-7→a1b│}
+ve7│function calculateTotal(items: CartItem[]): number {
+szJ│  let total = 0;
+kQm│  for (const item of items) {
+m2z│    total += item.price;
+d2x│  }
+p9r│  return total;
+a1b│}
 ```
 
-Copy only the build-width characters immediately left of `│` — the segment between the display-only line-number gutter and `│` (3 by default; 4 in a 4-char build); the gutter is never part of an anchor. `edit` passes them as `anchor_from`, plus `anchor_to` only when the range spans more than one line; `apply_patch` writes them as `@@<anchor>` for one row or `@@<from>-<to>` for a span. Both forms target an inclusive served range; a successful call returns a diff whose modified and context rows carry fresh anchors:
+Copy only the build-width characters immediately left of `│` (3 by default; 4 in a 4-char build) — that token is the row's entire prefix, so there is no line number to strip. `edit` passes them as `anchor_from`, plus `anchor_to` only when the range spans more than one line; `apply_patch` writes them as `@@<anchor>` for one row or `@@<from>-<to>` for a span. Both forms target an inclusive served range; a successful call returns a diff whose modified and context rows carry fresh anchors:
 
 ```text
 - szJ│  let total = 0;
@@ -100,15 +96,13 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 
 ### Live switches and profiles
 
-`read`, `applyPatch`, `edit`, `rg`, `codegraph`, `diagnostics` and `writeAutoRead` are seven live per-agent switches. The host reloads the bundle row and remounts every live agent, so flipping one takes effect without a rebuild. `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `rg` registers an `rg` tool that runs the system `rg` and hides the host's built-in `grep` (and its brief) ([rg](#rg)); `codegraph` registers the optional codegraph graph tools ([Codegraph tools](#codegraph-tools)); `diagnostics` registers the anchored `diagnostics` tool ([diagnostics](#diagnostics)); `writeAutoRead` appends the written file's anchored page to the built-in `write` result so the next `edit` needs no `read` — off by default, so a write returns the native one-line success.
+`read`, `applyPatch`, `edit`, `rg` and `writeAutoRead` are five live switches over six configuration keys. Every one of them is volatile: saving it writes the running reference and emits one instance-local `loader/volatile-update`, and the plugin re-mounts every live agent with the new switches — no rebuild, no reload, no restart. Every tool registers on its own agent's scope and nowhere else; the root scope registers no tool and mirrors no schema, and guidance is the only thing rebuilt there. That is deliberate: DSH 0.3 does not re-run `apply` for a volatile-only change, so a root-layer tool definition would survive the save and be inherited by the agents — the symptom was a panel switch that saved and still left the tool visible ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)). `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `rg` registers an `rg` tool that runs the system `rg` and hides the host's built-in `grep` (and its brief) ([rg](#rg)); `writeAutoRead` appends the written file's anchored page to the built-in `write` result so the next `edit` needs no `read` — off by default, so a write returns the native one-line success.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
 | `read` | `true` | Register the hash-anchored `read` tool and its shell/grep views. |
 | `applyPatch` | `true` | Register the `apply_patch` tool. |
 | `edit` | `false` | Register the anchored range `edit` tool. |
-| `codegraph` | `false` (`cordis.patch.yml` ships `true`) | Register the eight `codegraph_*` graph tools and the `tool:codegraph` prompt section. |
-| `diagnostics` | `false` (`cordis.patch.yml` ships `true`) | Register the `diagnostics` tool and the `tool:diagnostics` prompt section. |
 | `rg` | `true` | Register the `rg` tool over the system `rg` and hide the host's built-in `grep` tool and its brief; the read switch's grep view serves its matches through the tool's own value — each match gains its `hash` anchor and the rendered page is `HASH│content`, on a direct call and inside `run_code` alike. |
 | `writeAutoRead` | `false` | Append the written file's anchored page to the built-in `write` result. Off: the write returns the native one-line success and injects nothing. The served hash-echo refusal guard runs either way. |
 
@@ -125,11 +119,10 @@ config: { read: true, applyPatch: true, edit: true }
 config: { read: true, applyPatch: false, edit: true }
 ```
 
-`codegraph` and `diagnostics` are the two optional surfaces: neither changes which write tools register, both default to `false` in the schema while `cordis.patch.yml` ships them `true`, and both need something outside the package — an index for `codegraph` ([Codegraph tools](#codegraph-tools)), a project toolchain for `diagnostics` ([diagnostics](#diagnostics)). `rg` needs only ripgrep on the machine and defaults to `true`; `codegraphPath` and `rgPath` are config keys, not switches: `""` (the default) uses the first runnable executable on `PATH`, and any other value pins one outside `PATH`.
+`rgPath` is the one string config key, and it is not a switch: `""` (the default) uses the first runnable `rg` on `PATH`, and any other value pins one outside `PATH`. The Plugins-page card exposes the five switches above and nothing else — `rgPath` is edited in the row's config block, not on the card — and the switches plus that key are the whole configuration surface. The retired `codegraph`, `codegraphPath` and `diagnostics` keys are gone from the schema, so a profile override that still names them is refused rather than silently ignored ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 
 | Config key | Default | Effect |
 | --- | --- | --- |
-| `codegraphPath` | `""` | Config key (not a switch): pin an executable outside `PATH`; empty uses the first runnable `codegraph` on `PATH`. |
 | `rgPath` | `""` | Config key (not a switch): pin an `rg` outside `PATH`; empty uses the first runnable `rg` on `PATH`. |
 
 ### `read`
@@ -148,9 +141,9 @@ read({
 })
 ```
 
-- **Served mode** returns one row per line — a display-only line-number gutter (`12→` by default, `12: ` in the native gutter), then `HASH│content` — and records every shown row as a lease for this session. A windowed read also includes a `[Lines A-B of N total]` page header. Every row shown is usable by one subsequent `apply_patch` or `edit`, even when the windows are far apart.
+- **Served mode** returns one row per line — `HASH│content`, with no line number — and records every shown row as a lease for this session. A windowed read also includes a `[Lines A-B of N total]` page header. Every row shown is usable by one subsequent `apply_patch` or `edit`, even when the windows are far apart.
 - **Verbatim mode** returns the same page as plain text with no anchors and serves nothing; an `apply_patch` identity hunk or an `edit` item cannot target those lines.
-- **Folded mode** is the whole-file structural skeleton (`mode: "folded"`): one row per syntax item in file order, the item's opening line verbatim, and the item's first and last anchors — `12→HASH│opening line` for a single-line item, `12..30→HASH1..HASH2│opening line` for a multi-line one (the `12→` / `12..30→` prefix is a display-only line-number gutter). An item is the language's decorated scope (wrapper plus leading doc comment), so a whole-item replacement owns the docs too. Lines no retained item covers collapse into ONE gap row per contiguous run, `12..30→HASH1..HASH2│… (N lines) …`: the edges are served, the interior is not. `foldDepth` (1–3, default 1) sets the fold depth; it is refused unless `mode: "folded"`, and `offset`/`limit`/`windows` are refused with folded (`E_BAD_PAYLOAD`). The page header is `[Folded view, N items, M lines elided: file (X lines total)]`. Folded is fail-open: no grammar, a cold grammar, a parse failure or an empty file fall back to the ordinary served page with one note row naming the reason — never a guessed anchor ([ADR-0029](docs/adr/0029-folded-read-mode-and-range-rows.md)).
+- **Folded mode** is the whole-file structural skeleton (`mode: "folded"`): one row per syntax item in file order, the item's opening line verbatim, and the item's first and last anchors — `HASH│opening line` for a single-line item, `HASH1..HASH2│opening line` for a multi-line one. An item is the language's decorated scope (wrapper plus leading doc comment), so a whole-item replacement owns the docs too. Lines no retained item covers collapse into ONE gap row per contiguous run, `HASH1..HASH2│… (N lines) …`: the edges are served, the interior is not. `foldDepth` (1–3, default 1) sets the fold depth; it is refused unless `mode: "folded"`, and `offset`/`limit`/`windows` are refused with folded (`E_BAD_PAYLOAD`). The page header is `[Folded view, N items, M lines elided: file (X lines total)]`. Folded is fail-open: no grammar, a cold grammar, a parse failure or an empty file fall back to the ordinary served page with one note row naming the reason — never a guessed anchor ([ADR-0029](docs/adr/0029-folded-read-mode-and-range-rows.md)).
 - A small requested window — up to 61 lines after folding — may widen to its enclosing function, method, class, section or paragraph; a `[widened …]` note names the block that was served. Expansion applies in both modes. Languages: TypeScript/TSX, Python, Go, Rust, Java and Vue through pinned tree-sitter wasm grammars (all seven ship inside the package under `grammars/` and are verified against a committed SHA-256; the lazy download only covers a manifest entry with no shipped asset), plus Bash through the existing `unbash` parser (no wasm). Vue widens a top-level `template`/`script`/`style` block without parsing embedded JS/TS. SQL is not supported: real migrations largely fail to parse and `.tql` is a Java template, not SQL (see [`docs/spec/sql-vue-feasibility-gate.md`](docs/spec/sql-vue-feasibility-gate.md)).
 - `offset`/`limit` and `windows` are page requests, not anchors: only anchored output grants a mutation lease, and `folded` is whole-file, so it accepts none of the three.
 
@@ -239,42 +232,7 @@ rg({ pattern: "run_code", include: "*.ts", ignoreCase: true })
 - **Anchored rows through the read switch.** The canonical value keeps the native grep's `{ matches: [{ path, lineNumber, line }] }` shape, so the unchanged grep view re-reads every matched line from disk, serves it as `HASH│content` and leases it; the served anchors are then written onto that value — each match gains its `hash` — and the tool's renderer turns them into the shared search page. That value channel is also the only one a nested `run_code` caller receives, so the anchors work there too. Over 250 matches or over the inline token budget the view passes the result through and the rendered text reports `Found N of M matches` instead.
 - **Expected failures are text results, not tool errors.** No `rg` on `PATH`, a pattern ripgrep rejects, an unreadable target, the deadline and a capture overflow all return a normal successful result carrying guidance; only an empty `pattern` or a malformed `include` is a hard argument error.
 
-### codegraph tools
-
-Eight read-only tools over a repository indexed by the external `codegraph` CLI, one process per call. Three return source, five return locations only:
-
-| Tool | CLI call | Returns |
-| --- | --- | --- |
-| `codegraph_explore` | `codegraph explore <query> [--max-files N] -p <project>` | source, as `HASH│content` rows |
-| `codegraph_node` | `codegraph node [symbol] [-f file] [--offset N] [--limit N] [--symbols-only] -p <project>` | source, as `HASH│content` rows |
-| `codegraph_context` | `codegraph context <task> [-n N] [--no-code] -p <project>` | source, as `HASH│content` rows |
-| `codegraph_search` | `codegraph query <search> [-k kind] [-l N] -p <project>` | locations only |
-| `codegraph_callers` | `codegraph callers <symbol> [-f file] [-l N] -p <project>` | locations only |
-| `codegraph_callees` | `codegraph callees <symbol> [-f file] [-l N] -p <project>` | locations only |
-| `codegraph_impact` | `codegraph impact <symbol> [-f file] [-d depth] -p <project>` | locations only |
-| `codegraph_implementations` | `codegraph implementations <symbol> [-f file] [-d depth] -p <project>` | locations only |
-
-- **Anchored source.** `explore`, `node` and `context` output is re-read from disk through the same governed decode `read` uses and served through the same seam, so the printed source arrives as `HASH│content` rows `apply_patch` and `edit` accept directly. A block that does not verify byte-for-byte against disk is returned exactly as codegraph printed it — never with a guessed anchor.
-- **Project resolution.** An explicit `projectPath` tool argument wins; otherwise the nearest `.codegraph` at or above the session working directory. An ancestor index is accepted only when that ancestor is a repository root (has `.git`), so a `.codegraph` in a home directory cannot capture unrelated directories; a nested repository without its own index is reported as unindexed instead of being answered by a parent index.
-- **Expected failures are text results, not tool errors.** A missing CLI (guidance naming `codegraphPath` and the install step), no index (indexing is the user's decision — ask before `codegraph init`), the 120 s timeout, a non-zero exit (the CLI's stderr is reported) and empty output (a hint to `codegraph sync`) all return a normal successful result carrying that guidance.
-- **Requires codegraph ≥ 1.6.4** and an index built by it: `context` and `implementations` ship in 1.6.4, and a stale index is refreshed with `codegraph sync`.
-
-The surface is a subprocess, not an imported library and not an MCP server: the CLI prints exactly the rendering the codegraph MCP server returns, so the host carries no second module graph, worker pool or daemon — and serving that text through this plugin's read seam is what makes it editable. The tools register only while `codegraph: true`; see [Live switches and profiles](#live-switches-and-profiles).
-
-### diagnostics
-
-Runs the project's own toolchain and serves what it reports as anchors — one call is compile, diagnose and locate in a single round trip.
-
-| Parameter | Type | Effect |
-| --- | --- | --- |
-| `tool` | required; `"cargo-check"` \| `"cargo-clippy"` \| `"tsc"` | Which toolchain to run. Any other value is a hard argument error. |
-| `cwd` | `string` | Project directory; defaults to the session working directory. |
-| `contextLines` | `1`–`10`, default `2` | Lines of context served above and below each reported line. |
-| `maxDiagnostics` | `1`–`100`, default `20` | Diagnostics served; a larger request is clamped. |
-
-- **Anchored rows, not a compiler dump.** Each reported line plus ±`contextLines` is served through the read seam, byte-identical to a read page, so the rows are `HASH│content` anchors `edit` and `apply_patch` accept with no separate `read`. The page header is `N diagnostics (X errors, Y warnings) from <tool> in <cwd>`, and each diagnostic opens with its own line, e.g. `error[E0308] mismatched types — crates/x/src/queue.rs:4:9`, before its rows ([ADR-0032](docs/adr/0032-anchored-diagnostics-tool.md)).
-- **Expected failures are text results, not tool errors.** A missing toolchain, a missing `tsconfig.json`/`jsconfig.json` for `tsc`, the 120 s budget, a non-zero exit and output that does not parse (the raw tail is shown) all return a normal successful result carrying that guidance. Only a `tool` outside the enum is a hard argument error.
-- **No shell.** `cargo` comes from `PATH`; `tsc` prefers `node_modules/typescript/bin/tsc`, walking up from `cwd`, then a `tsc` on `PATH`. The tool is registered only while `diagnostics: true`, and its brief is `prompts/diagnostics-guidelines.md`.
+### Shell and grep views
 
 The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash` and `grep` tools. When the command is a whitelisted read-only file view, the captured stdout is replaced with the aligned file's `HASH│content` rows, and those rows are served (leased) exactly like a read — a following `apply_patch` or `edit` can use them with no re-read. A `grep`-shaped result whose matches are proven against disk is served the same way (see the table below). The `rg` tool is the `grep`-shaped result that reaches this listener unless the `grep` switch is off: its value declares the anchor on every match, so the served anchors are projected there rather than onto its content, which is what makes a nested `run_code` call served as well.
 
@@ -283,9 +241,9 @@ The plugin installs a `tools/post-execute` listener for the host's `pwsh`, `bash
 | `Get-Content <file>`, `type <file>`, `cat <file>` | the file's lines |
 | `Get-Content <file> \| Select-Object -First\|-Last\|-Skip <N>` | the bounded slice |
 | `Get-Content <file> \| Select-Object -Skip N -First M` (either order) | disk lines N+1 through N+M |
-| `Select-String <pattern> <file>` | the matched lines, with their line numbers |
-| `rg <pattern> <file>` (explicit single file; matching-only switches such as `-i`, `-F`, `-w`, `-S`, `-n`) | the matched lines, with their line numbers |
-| `grep -n <pattern> <file>` | the matched lines, with their line numbers |
+| `Select-String <pattern> <file>` | the matched lines, in file order |
+| `rg <pattern> <file>` (explicit single file; matching-only switches such as `-i`, `-F`, `-w`, `-S`, `-n`) | the matched lines, in file order |
+| `grep -n <pattern> <file>` | the matched lines, in file order |
 | `grep <pattern> <file>` | the matched lines, aligned by content (refused when a duplicate makes the position ambiguous) |
 | `head [-n N|-N] <file>`, `tail [-n N|-N] <file>` | the bounded head or tail slice |
 | `rg` (this plugin's system-`rg` tool) | each match's anchor on the canonical value, rendered as the grouped `HASH│content` page |

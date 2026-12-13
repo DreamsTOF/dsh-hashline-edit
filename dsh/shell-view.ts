@@ -27,7 +27,6 @@ import { BASH_SEARCH_MAX_FILES } from "../src/constants.js";
 import { reportDiagnostic } from "../src/diagnostics.js";
 import { formatPageHeader } from "../src/file-content/served-header.js";
 import { HASH_SEP } from "../src/hashline/hash-identity.js";
-import { lineGutter } from "../src/hashline/gutter.js";
 import type { ToolDependencies } from "./contracts.js";
 import { decodeFileLines, serveFileLines } from "./tools/read.js";
 
@@ -723,7 +722,7 @@ export async function plan(
     for (const line of lineNumbers) {
       const row = byLine.get(line);
       if (row === undefined) return undefined;
-      rows.push(`${lineGutter(line)}${row.hash}${HASH_SEP}${row.text}`);
+      rows.push(`${row.hash}${HASH_SEP}${row.text}`);
     }
     const startLine = lineNumbers[0];
     const endLine = lineNumbers[lineNumbers.length - 1];
@@ -829,9 +828,7 @@ export function grepRowsPage(rows: readonly GrepViewRow[]): string {
   const blocks = [...groups].map(([path, group]) => {
     const count = group.length;
     const noun = count === 1 ? "match" : "matches";
-    const lines = group
-      .map((row) => `${lineGutter(row.lineNumber)}${row.hash}${HASH_SEP}${row.text}`)
-      .join("\n");
+    const lines = group.map((row) => `${row.hash}${HASH_SEP}${row.text}`).join("\n");
     return `[${path} (${count} ${noun})]\n${lines}`;
   });
   return `${bashBanner("search")}\n${blocks.join("\n")}`;

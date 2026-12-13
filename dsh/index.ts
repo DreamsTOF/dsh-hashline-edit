@@ -33,13 +33,8 @@ import { registerShellHook } from "./shell-hook.js";
 import { buildApplyPatchTool } from "./tools/apply-patch.js";
 import { buildReadTool, createDefaultReadSpanProvider } from "./tools/read.js";
 import { buildEditTool } from "./tools/edit.js";
-import { resolveCodegraphInvocation } from "./codegraph/cli.js";
 import { resolveRgInvocation } from "./rg/cli.js";
-import { buildCodegraphTools } from "./codegraph/tools.js";
-import { buildDiagnosticsTools } from "./diagnostics/tools.js";
 import { buildRgTool } from "./rg/tools.js";
-import { applyConfigRowGutter, type RowGutter } from "../src/hashline/row-mode.js";
-import { configureAnchorSpace } from "../src/hashline/hash-identity.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
 
@@ -61,13 +56,9 @@ export const Config = Schema.object({
   read: Schema.boolean().default(true).volatile(),
   applyPatch: Schema.boolean().default(true).volatile(),
   edit: Schema.boolean().default(false).volatile(),
-  codegraph: Schema.boolean().default(false).volatile(),
-  codegraphPath: Schema.string().default("").volatile(),
-  diagnostics: Schema.boolean().default(false).volatile(),
   rg: Schema.boolean().default(true).volatile(),
   rgPath: Schema.string().default("").volatile(),
   writeAutoRead: Schema.boolean().default(false).volatile(),
-  rowGutter: Schema.string().default("arrow").volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -93,26 +84,6 @@ export interface PluginConfig {
    */
   edit?: boolean;
   /**
-   * Expose the codegraph graph tools (`codegraph_explore`, `codegraph_node`,
-   * `codegraph_context`, `codegraph_search`, `codegraph_callers`, `codegraph_callees`,
-   * `codegraph_impact`, `codegraph_implementations`). Defaults to false; they need the
-   * external `codegraph` CLI (1.6.4+) and a repository indexed by it. The three source
-   * tools serve their blocks as `HASH│content` rows, so their files are editable by anchor.
-   */
-  codegraph?: boolean;
-  /**
-   * Executable used for codegraph calls. Empty uses the first `codegraph` on `PATH`;
-   * set it when the CLI lives outside `PATH` or a specific install must be pinned.
-   */
-  codegraphPath?: string;
-  /**
-   * Expose the `diagnostics` tool: run `cargo check`, `cargo clippy` or `tsc` over a project
-   * and return its errors and warnings as `HASH│content` rows served around each reported
-   * line, so the following `edit`/`apply_patch` needs no separate `read`. Defaults to false;
-   * it needs that toolchain on the machine, and a missing one is reported as call text.
-   */
-  diagnostics?: boolean;
-  /**
    * Expose the `rg` tool: file-content search executed by the system `rg`, so the user's own
    * ripgrep, its version and its config are what runs. Defaults to true; while it is on the
    * native `grep` tool and its `tool:grep` brief are hidden in favour of this surface, and
@@ -133,14 +104,6 @@ export interface PluginConfig {
    * refusal guard runs either way.
    */
   writeAutoRead?: boolean;
-
-  /**
-   * Row rendering mode. `arrow` (default) prefixes each served row with `12→`; `native` uses
-   * `12: `; `bare` shows no line numbers at all — rows are bare `HASH│content` and anchors are
-   * drawn from the full base62 space (no codebook, no digit reservation). Changing the mode is a
-   * fresh anchor generation, so served rows are simply re-read.
-   */
-  rowGutter?: "arrow" | "native" | "bare";
 }
 
 /** The feature switches after the shipped defaults are applied. */
@@ -148,13 +111,9 @@ export interface ResolvedSwitches {
   readonly read: boolean;
   readonly applyPatch: boolean;
   readonly edit: boolean;
-  readonly codegraph: boolean;
-  readonly codegraphPath: string;
-  readonly diagnostics: boolean;
   readonly rg: boolean;
   readonly rgPath: string;
   readonly writeAutoRead: boolean;
-  readonly rowGutter: RowGutter;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -193,26 +152,16 @@ function stringValue(value: unknown, fallback: string): string {
   return fallback;
 }
 
-/** Resolve the configured row-gutter mode string to a valid RowGutter (invalid → arrow). */
-function rowGutterValue(value: unknown): RowGutter {
-  const raw = stringValue(value, "arrow");
-  return raw === "native" || raw === "bare" ? raw : "arrow";
-}
-
-/** Resolve the plugin's switches with the shipped defaults: read, apply_patch and rg on; edit, codegraph, diagnostics and the write auto-read off. */
+/** Resolve the plugin's switches with the shipped defaults: read, apply_patch and rg on; edit and the write auto-read off. */
 export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   const fields = config as Record<string, unknown>;
   return {
     read: switchValue(fields.read, true),
     applyPatch: switchValue(fields.applyPatch, true),
     edit: switchValue(fields.edit, false),
-    codegraph: switchValue(fields.codegraph, false),
-    codegraphPath: stringValue(fields.codegraphPath, ""),
-    diagnostics: switchValue(fields.diagnostics, false),
     rg: switchValue(fields.rg, true),
     rgPath: stringValue(fields.rgPath, ""),
     writeAutoRead: switchValue(fields.writeAutoRead, false),
-    rowGutter: rowGutterValue(fields.rowGutter),
   };
 }
 
@@ -249,8 +198,6 @@ export function installAgentTools(
   config: PluginConfig = {},
 ): () => void {
   const switches = resolveSwitches(config);
-  applyConfigRowGutter(switches.rowGutter);
-  configureAnchorSpace();
   return agent.ctx.effect(() => {
     const agentTools = toolsOfAgent(agent);
     if (agentTools === undefined) {
@@ -299,29 +246,10 @@ export function installAgentTools(
           disposers.push(edit.dispose);
         }
       }
-      if (switches.codegraph) {
-        // WHY: a missing CLI must not remove the schemas — the call itself explains what
-        // WHY: to install, and an absent tool would silently send the model back to grep.
-        const codegraph = {
-          resolution: resolveCodegraphInvocation({ explicitPath: switches.codegraphPath }),
-        };
-        for (const definition of buildCodegraphTools(deps, codegraph)) {
-          const dispose = registerToolQuietly(rootCtx, agent, definition, "codegraph");
-          if (dispose !== undefined) disposers.push(dispose);
-        }
-      }
-      if (switches.diagnostics) {
-        // WHY: the same lane as codegraph — a missing toolchain is call text, so the schema
-        // WHY: registers unconditionally and the model gets guidance instead of a silent gap.
-        for (const definition of buildDiagnosticsTools(deps)) {
-          const dispose = registerToolQuietly(rootCtx, agent, definition, "diagnostics");
-          if (dispose !== undefined) disposers.push(dispose);
-        }
-      }
       if (switches.rg) {
-        // WHY: the same lane as codegraph and diagnostics — a machine without `rg` must not lose
-        // WHY: the schema (the call itself returns install guidance), and the ripgrep location is
-        // WHY: resolved per call so a PATH or `rgPath` change is seen without a re-registration.
+        // WHY: a machine without `rg` must not lose the schema (the call itself returns install
+        // WHY: guidance), and the ripgrep location is resolved per call so a PATH or `rgPath`
+        // WHY: change is seen without a re-registration.
         const rg = buildRgTool({
           resolveRg: () => resolveRgInvocation({ explicitPath: switches.rgPath }),
         });
@@ -486,22 +414,16 @@ function liveAgentsFrom(rootCtx: Context): Agent[] {
   }
 }
 
+/** Whether the root scope exposes the guidance registry `apply` mirrors into. */
+function hasSystemPrompt(ctx: Context): boolean {
+  return (
+    typeof (ctx as { systemPrompt?: { section?: unknown } }).systemPrompt?.section === "function"
+  );
+}
+
+/** Mount the plugin and reconcile live agents on every (re)apply. */
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
-  const switches = resolveSwitches(config);
-  applyConfigRowGutter(switches.rowGutter);
-  configureAnchorSpace();
-  // WHY: the prompt UI reads preset/global sections, so the same guidance is also
-  // WHY: registered at root scope; the agent-scoped sections still own the live prompt.
-  if (
-    typeof (rootCtx as { systemPrompt?: { section?: unknown } }).systemPrompt?.section ===
-    "function"
-  ) {
-    rootCtx.effect(
-      () => registerGuidanceSections(rootCtx, rootCtx, switches),
-      "dsh-hashline-edit: root guidance",
-    );
-  }
   // WHY: one sink per plugin install; `undefined` keeps every tool path allocation-free.
   const metrics = createToolMetrics(
     metricSinkFromEnv(process.env, (error) => {
@@ -512,79 +434,6 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       );
     }),
   );
-  // WHY: root registration mirrors tool-pwsh so tool schemas reach the prompt UI
-  // WHY: before an agent-scoped shadow exists; per-agent install stays the live switch layer.
-  if (typeof (rootCtx as { tools?: { register?: unknown } }).tools?.register === "function") {
-    const rootIo = createLocalFileIO();
-    const rootDeps: ToolDependencies = {
-      io: rootIo,
-      sandbox: new FsSandboxController(rootCtx),
-      coreIo: createCoreReadIo(rootIo),
-      ...(metrics === undefined ? {} : { metrics }),
-    };
-    rootCtx.effect(() => {
-      const disposers: Array<() => void> = [];
-      try {
-        // WHY: 0.3.0 rejects a duplicate name inside one scope with ToolCompositionError,
-        // WHY: and the native tool-fs plugin registers read/apply_patch/edit there, so a
-        // WHY: root registration aborts tool-fs and drops its write/edit/read_image too.
-        // WHY: installAgentTools() registers those names on each agent's own scope
-        // WHY: instead, the supported 0.3.0 shadowing path.
-        if (switches.codegraph) {
-          const codegraph = {
-            resolution: resolveCodegraphInvocation({ explicitPath: switches.codegraphPath }),
-          };
-          for (const definition of buildCodegraphTools(rootDeps, codegraph)) {
-            try {
-              disposers.push(rootCtx.tools.register(definition));
-            } catch (error) {
-              rootCtx.logger.warn(
-                `dsh-hashline-edit: root codegraph tool registration failed for ${definition.name}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-            }
-          }
-        }
-        if (switches.diagnostics) {
-          for (const definition of buildDiagnosticsTools(rootDeps)) {
-            try {
-              disposers.push(rootCtx.tools.register(definition));
-            } catch (error) {
-              rootCtx.logger.warn(
-                `dsh-hashline-edit: root diagnostics tool registration failed for ${definition.name}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-            }
-          }
-        }
-        if (switches.rg) {
-          try {
-            disposers.push(
-              rootCtx.tools.register(
-                buildRgTool({
-                  resolveRg: () => resolveRgInvocation({ explicitPath: switches.rgPath }),
-                }),
-              ),
-            );
-          } catch (error) {
-            rootCtx.logger.warn(
-              `dsh-hashline-edit: root rg tool registration failed: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-          }
-        }
-      } catch (error) {
-        disposeReverse(disposers);
-        rootCtx.logger.warn(
-          `dsh-hashline-edit: root tool registration failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-      return () => disposeReverse(disposers);
-    }, "dsh-hashline-edit: root tools");
-  }
   let state = pluginStates.get(rootCtx);
   if (state === undefined) {
     state = { agents: new Set<Agent>(), installs: new Map<Agent, () => void>() };
@@ -611,48 +460,80 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
       );
     }
   };
-  // WHY: prune agents the host no longer lists (a disposed session), then mount
-  // WHY: every remaining live agent with the current switches. On the very first
-  // WHY: load this is empty; on a config reload it re-mounts the existing sessions.
-  const live = liveAgentsFrom(rootCtx);
-  if (live.length > 0) {
-    const alive = new Set(live);
-    const gone: Agent[] = [];
-    for (const known of current.agents) if (!alive.has(known)) gone.push(known);
-    for (const agent of gone) current.agents.delete(agent);
-    for (const agent of live) current.agents.add(agent);
-  }
-  for (const agent of current.agents) reconcile(agent);
-  rootCtx.on("agent/created", ({ agent }) => {
-    current.agents.add(agent);
-    reconcile(agent);
-  });
-  rootCtx.on("agent/disposed", ({ agent }) => {
-    current.agents.delete(agent);
-    const dispose = current.installs.get(agent);
-    if (dispose !== undefined) {
-      current.installs.delete(agent);
-      try {
-        dispose();
-      } catch {
-        // WHY: disposal is best-effort; the agent scope is already unwinding.
-      }
+  // WHY: one effect owns everything this fiber brings: the root guidance mirror, the two
+  // WHY: agent listeners, the volatile reconciler and every per-agent install. Every tool
+  // WHY: registers on its agent's own scope and nowhere else, so a switch cannot leave a
+  // WHY: stale root-layer definition behind for the agents to inherit.
+  rootCtx.effect(() => {
+    const disposers: Array<() => void> = [];
+    // WHY: the prompt UI reads global sections, so the guidance is mirrored at root scope;
+    // WHY: the agent-scoped sections still own the live prompt.
+    let refreshGuidance = (): void => {};
+    if (hasSystemPrompt(rootCtx)) {
+      const installGuidance = (): (() => void) =>
+        registerGuidanceSections(rootCtx, rootCtx, resolveSwitches(config));
+      let guidance = installGuidance();
+      refreshGuidance = () => {
+        guidance();
+        guidance = installGuidance();
+      };
+      disposers.push(() => guidance());
     }
-  });
-  // WHY: the switches are volatile, so saving them updates the running
-  // WHY: fiber's references in place instead of reloading it. React to that
-  // WHY: by re-mounting every live agent with the new snapshot — real-time.
-  const onEvent = rootCtx.on as unknown as (event: string, handler: () => void) => unknown;
-  if (typeof onEvent === "function") {
-    onEvent.call(rootCtx, "loader/volatile-update", () => {
-      for (const agent of current.agents) reconcile(agent);
-    });
-  }
-  // WHY: when the plugin row is disabled the fiber unloads; lift every per-agent
-  // WHY: registration so no tool outlives the switch. The known-agent set is kept
-  // WHY: so a re-enable remounts the same sessions even without the agent service.
-  if (typeof rootCtx.effect === "function") {
-    rootCtx.effect(() => () => {
+    // WHY: prune agents the host no longer lists (a disposed session), then mount every
+    // WHY: remaining live agent with the current switches. On the very first load this is
+    // WHY: empty; on a config reload it re-mounts the existing sessions.
+    const live = liveAgentsFrom(rootCtx);
+    if (live.length > 0) {
+      const alive = new Set(live);
+      const gone: Agent[] = [];
+      for (const known of current.agents) if (!alive.has(known)) gone.push(known);
+      for (const agent of gone) current.agents.delete(agent);
+      for (const agent of live) current.agents.add(agent);
+    }
+    for (const agent of current.agents) reconcile(agent);
+    disposers.push(
+      rootCtx.on("agent/created", ({ agent }) => {
+        current.agents.add(agent);
+        reconcile(agent);
+      }),
+    );
+    disposers.push(
+      rootCtx.on("agent/disposed", ({ agent }) => {
+        current.agents.delete(agent);
+        const dispose = current.installs.get(agent);
+        if (dispose !== undefined) {
+          current.installs.delete(agent);
+          try {
+            dispose();
+          } catch {
+            // WHY: disposal is best-effort; the agent scope is already unwinding.
+          }
+        }
+      }),
+    );
+    // WHY: the switches are volatile, so saving them updates the running fiber's references
+    // WHY: in place instead of reloading it. React by re-mounting the root guidance mirror and
+    // WHY: every live agent, so every switch takes effect immediately.
+    const onEvent = rootCtx.on as unknown as (event: string, handler: () => void) => () => void;
+    if (typeof onEvent === "function") {
+      disposers.push(
+        onEvent.call(rootCtx, "loader/volatile-update", () => {
+          refreshGuidance();
+          for (const agent of current.agents) reconcile(agent);
+        }),
+      );
+    }
+    // WHY: when the plugin row is disabled the fiber unloads; lift every per-agent
+    // WHY: registration so no tool outlives the switch. The known-agent set is kept so a
+    // WHY: re-enable remounts the same sessions even without the agent service.
+    return () => {
+      for (const dispose of disposers.reverse()) {
+        try {
+          dispose();
+        } catch {
+          // WHY: one failing disposer must not orphan the rest.
+        }
+      }
       for (const dispose of current.installs.values()) {
         try {
           dispose();
@@ -661,6 +542,6 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
         }
       }
       current.installs.clear();
-    });
-  }
+    };
+  }, "dsh-hashline-edit: install");
 }

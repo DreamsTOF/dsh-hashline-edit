@@ -1,9 +1,8 @@
 /**
  * Hashline guidance sections for the dsh host layer.
  *
- * Prompt sections are owned here — `tool:read`, `tool:rg`, `tool:codegraph`, `tool:diagnostics`,
- * `tool:write`, `tool:apply_patch` and `tool:edit` — because the hashline tools
- * must bring their own brief. The compiled default text IS the
+ * Prompt sections are owned here — `tool:read`, `tool:rg`, `tool:write`, `tool:apply_patch` and
+ * `tool:edit` — because the hashline tools must bring their own brief. The compiled default text IS the
  * pi-side guidance (`prompts/*.md`) loaded through `src/prompts.ts`, so the dsh
  * and pi hosts cannot drift about the tool contract.
  *
@@ -41,7 +40,7 @@ function guidanceText(intro: string, lines: readonly string[]): string {
   return intro.trim() === "" ? bullets : `${intro}\n\n${bullets}`;
 }
 
-/** The seven sections, in default-order sequence. */
+/** The five sections, in default-order sequence. */
 export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
   {
     name: "tool:read",
@@ -55,16 +54,6 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
     defaultOrder: 1500,
     orderName: "TOOL_GREP",
     renderDefault: () => guidanceText("", loadGuide("../prompts/rg-guidelines.md")),
-  },
-  {
-    name: "tool:codegraph",
-    defaultOrder: 1200,
-    renderDefault: () => guidanceText("", loadGuide("../prompts/codegraph-guidelines.md")),
-  },
-  {
-    name: "tool:diagnostics",
-    defaultOrder: 1250,
-    renderDefault: () => guidanceText("", loadGuide("../prompts/diagnostics-guidelines.md")),
   },
   {
     name: "tool:write",
@@ -143,10 +132,6 @@ export interface GuidanceToggles {
   readonly edit: boolean;
   /** Whether the system-`rg` search tool registered; absent keeps its section dark. */
   readonly rg?: boolean;
-  /** Whether the codegraph tool set registered; absent keeps its section dark. */
-  readonly codegraph?: boolean;
-  /** Whether the diagnostics tool registered; absent keeps its section dark. */
-  readonly diagnostics?: boolean;
 }
 
 /** Whether one section belongs to an enabled tool. */
@@ -157,8 +142,6 @@ function sectionEnabled(name: string, toggles: GuidanceToggles | undefined): boo
   if (name === "tool:write") return toggles.applyPatch || toggles.edit;
   if (name === "tool:apply_patch") return toggles.applyPatch;
   if (name === "tool:edit") return toggles.edit;
-  if (name === "tool:codegraph") return toggles.codegraph === true;
-  if (name === "tool:diagnostics") return toggles.diagnostics === true;
   return true;
 }
 

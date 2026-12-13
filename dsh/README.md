@@ -23,12 +23,10 @@ services, it belongs here.
 | `contracts.ts` | Shared lane contract: `ToolContext`, `FileIO`, `FileStat`, `SandboxArgs`, `SandboxDecision`, `SandboxController`, `ToolDependencies` (`io`, `sandbox`, optional `coreIo` and `metrics`), `ToolDefinitionFactory`. |
 | `fs.ts` | Local `node:fs/promises` implementation of `FileIO` with boundary validation (absolute path, null byte, access-mode bitmask), the two M5 `CoreReadIo` bridges (`createCoreReadIo(io)` over the local seam and `createCtxFsCoreReadIo(fs)` over a mounted `ctx.fs`), and the observation channel (`createCtxFsObservations`): `fs/observed` publication plus `fs/write-intent` dispatch, both fail-open. |
 | `sandbox.ts` | `FsSandboxController`: the `sandbox_permissions`/`justification` escalation fields, per-call policy resolution, approval choreography and denial-marker mapping. |
-| `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the enabled tools (`read`, whichever of `apply_patch`/`edit` are on, the `rg` tool when `rg` is on, the codegraph tools when `codegraph` is on, and the `diagnostics` tool when `diagnostics` is on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. |
+| `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the enabled tools (`read`, whichever of `apply_patch`/`edit` are on, and the `rg` tool when `rg` is on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. No tool is ever registered at root scope — the root mirrors the guidance sections only — so a switch change cannot leave a stale tool definition for an agent to inherit. One `loader/volatile-update` listener reconciles every live agent: dispose, then re-install with the new switches. |
 | `tools/` | `read` / `apply_patch` / `edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses, the per-agent read-expansion provider and the folded-view admission and page rendering (`read-folded.ts`); `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `edit.ts` admits the upstream `{ file, edits[] }` payload (including the `indent` and `expand` modifiers) and projects its diffs. |
-| `codegraph/` | Optional graph-query surface, off unless the `codegraph` switch is on: `cli.ts` resolves and spawns the external `codegraph` executable (1.6.4+) once per call, `project.ts` bounds project resolution to the repository, `view.ts` re-reads printed source and serves it through the read seam, `tools.ts` builds the eight `codegraph_*` definitions. |
-| `diagnostics/` | The anchored diagnostics surface, off unless the `diagnostics` switch is on: `cli.ts` resolves and runs the toolchain (no shell, 120 s budget), `parse.ts` turns cargo/tsc output into structured diagnostics, `messages.ts` renders the expected-failure guidance, `view.ts` serves each reported line ± context through the read seam, `tools.ts` builds the `diagnostics` definition. |
 | `rg/` | The system-`rg` search surface, off unless the `rg` switch is on: `cli.ts` locates and spawns the `rg` executable (no shell, 30 s budget, 8 MB capture ceiling), `command.ts` owns argument admission and the `--json` transport, `view.ts` renders the model-facing text and the search-card metadata, `tools.ts` builds the `rg` definition on the native grep's value shape so the shell hook's grep view still serves the rows. |
-| `guidance.ts` | The seven static prompt sections (`tool:read`, `tool:rg`, `tool:codegraph`, `tool:diagnostics`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1500 / 1200 / 1250 / 1300 / 1350 / 1360. Text is read from `prompts/*.md` at load time; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
+| `guidance.ts` | The five static prompt sections (`tool:read`, `tool:rg`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1500 / 1300 / 1350 / 1360, each bound to the harness slot it shadows (`TOOL_READ`, `TOOL_GREP`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`). Text is read from `prompts/*.md` at load time; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
 | `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row auto-read over the strict-UTF-8 read seam, and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
 | `shell-view.ts` | The pwsh/bash shell-view planner: parse a whitelisted read-only file command, align its stdout to disk lines, then serve the aligned lines through the read tool's seam. |
 | `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a `grep` result with the served match rows; every failure or ambiguity passes the raw output through. |
@@ -66,24 +64,20 @@ against a fake agent context.
 
 ## Switches and mutation profiles
 
-`Config` exports six volatile booleans: `read` (default `true`), `applyPatch`
-(default `true`), `edit` (default `false`), `rg` (default `true`), `codegraph`
-(default `false`) and `diagnostics` (default `false`), plus the string keys
-`codegraphPath` and `rgPath` (both default `""`).
+`Config` exports six volatile keys: the booleans `read` (default `true`),
+`applyPatch` (default `true`), `edit` (default `false`), `rg` (default `true`) and
+`writeAutoRead` (default `false`), plus the string `rgPath` (default `""`).
 The host reloads the bundle row and remounts every live agent, so a switch change
 takes effect without a rebuild.
 
 - `read` registers the hash-anchored read and its shell/grep views.
 - `applyPatch` registers `apply_patch`; `edit` registers `edit`.
-- `codegraph` registers the eight codegraph graph tools and the `tool:codegraph` brief; `codegraphPath` pins the executable they spawn.
-- `diagnostics` registers the `diagnostics` tool and the `tool:diagnostics` brief.
-
 - `rg` registers the system-`rg` search tool and hides the native `grep` and its brief; `rgPath` pins the executable it spawns.
-- The write hook runs when `read`, `applyPatch` or `edit` is on; neither `codegraph` nor `diagnostics` alone installs it.
+- The write hook runs when `read`, `applyPatch` or `edit` is on; `rg` and `writeAutoRead` alone do not install it.
 - With both mutation switches off, no write tool is registered and the
   native-hide layer is not installed. The native editors and the host's built-in `write` stay visible.
 
-`codegraph` and `diagnostics` are the two optional surfaces and never change the mutation profile. `codegraphPath` and `rgPath` are string keys, not switches: empty uses the first runnable executable on `PATH`, and a value pins one outside `PATH`. Both optional surfaces need something outside the package — an index for `codegraph`, a project toolchain for `diagnostics` — so they stay opt-in even though the shipped patch enables them; `rg` needs only ripgrep and defaults on.
+`rgPath` is the one string key and it is not a switch: empty uses the first runnable `rg` on `PATH`, and a value pins one outside `PATH`. The five switches plus that key are the whole configuration surface: the retired `codegraph`, `codegraphPath` and `diagnostics` keys are gone from the schema, so a profile override that still names them is refused ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 
 The two mutation switches form the three supported profiles: apply_patch only,
 both mutation tools, or edit only.
@@ -178,14 +172,13 @@ round-trip UTF-8 is still refused by the core's mutation admission (`E_LOSSY_TEX
 
 ## Guidance
 
-`dsh/guidance.ts` registers up to seven static prompt sections per agent, in this
+`dsh/guidance.ts` registers five static prompt sections per agent, in this default order:
 default order:
 
 | Section | Default order | Registered when |
 | --- | --- | --- |
 | `tool:read` | 1100 | `read` is on |
-| `tool:codegraph` | 1200 | `codegraph` is on |
-| `tool:diagnostics` | 1250 | `diagnostics` is on |
+| `tool:rg` | 1500 | `rg` is on |
 | `tool:write` | 1300 | `applyPatch` or `edit` is on |
 | `tool:apply_patch` | 1350 | `applyPatch` is on |
 | `tool:edit` | 1360 | `edit` is on |
@@ -195,10 +188,8 @@ registers. Injection is static: a section's text is resolved once at registratio
 so the single control point is editing `prompts/*.md` and reloading the plugin —
 there is no separate override file. A
 registry that exposes `getSectionOrder` keeps each section in the harness slot it
-shadows (`TOOL_READ`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`); otherwise
+shadows (`TOOL_READ`, `TOOL_GREP`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`); otherwise
 the compiled default order applies.
-
-`tool:codegraph` is the surface's own brief — `prompts/codegraph-guidelines.md` — and carries no `orderName` slot, so its compiled default order 1200 applies. The same holds for `tool:diagnostics` (`prompts/diagnostics-guidelines.md`, order 1250).
 
 The `tool:apply_patch` and `tool:edit` briefs are symmetric: both address their
 own tool only, neither names or prefers the other, and both use the

@@ -11,8 +11,6 @@ import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { describe, expect, it } from "vitest";
 import { apply, inject, installAgentTools, name, resolveSwitches } from "./index.js";
-import { CODEGRAPH_TOOL_NAMES } from "./codegraph/tools.js";
-import { DIAGNOSTICS_TOOL_NAME } from "./diagnostics/tools.js";
 
 interface RegisteredSection {
   readonly name: string;
@@ -157,34 +155,6 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(fake.toolNames()).toEqual([]);
   });
 
-  it("adds the codegraph tools when the codegraph switch is on", () => {
-    const root = createFakeRoot();
-    apply(root.context, { codegraph: true });
-
-    const fake = createFakeAgent("agent-codegraph");
-    root.fire(fake.agent);
-
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", ...CODEGRAPH_TOOL_NAMES, "rg"]);
-    expect(fake.sectionNames()).toContain("tool:codegraph");
-
-    fake.dispose();
-    expect(fake.toolNames()).toEqual([]);
-  });
-
-  it("adds the diagnostics tool when the diagnostics switch is on", () => {
-    const root = createFakeRoot();
-    apply(root.context, { diagnostics: true });
-
-    const fake = createFakeAgent("agent-diagnostics");
-    root.fire(fake.agent);
-
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", DIAGNOSTICS_TOOL_NAME, "rg"]);
-    expect(fake.sectionNames()).toContain("tool:diagnostics");
-
-    fake.dispose();
-    expect(fake.toolNames()).toEqual([]);
-  });
-
   it("drops the rg tool when the rg switch is off", () => {
     const root = createFakeRoot();
     apply(root.context, { rg: false });
@@ -255,7 +225,7 @@ describe("dsh-hashline-edit host plugin", () => {
     fake.dispose();
   });
 
-  it("registers the root-scope surface so the prompt UI sees every enabled tool", () => {
+  it("registers no tool at root scope, so a switch cannot leave a stale inherited tool", () => {
     const tools: string[] = [];
     const sections: string[] = [];
     const root = {
@@ -280,11 +250,16 @@ describe("dsh-hashline-edit host plugin", () => {
       },
     } as unknown as Context;
 
-    apply(root, { edit: true });
+    apply(root, { read: true, applyPatch: true, edit: true, rg: true });
 
-    expect(tools).toEqual(["rg"]); // fs names stay agent-scoped: a root duplicate aborts tool-fs
+    // WHY: every tool registers on an agent's own scope. A root registration would survive a
+    // WHY: volatile switch change (the loader never re-runs apply for volatile fields), and the
+    // WHY: agents would inherit the stale definition after that switch turns the tool off.
+    expect(tools).toEqual([]);
+    expect(sections).toContain("tool:read");
     expect(sections).toContain("tool:edit");
     expect(sections).toContain("tool:apply_patch");
+    expect(sections).toContain("tool:rg");
   });
 
   it("reads a volatile switch reference", () => {
@@ -303,8 +278,9 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(fake.toolNames()).toEqual(["read", "apply_patch", "edit", "rg"]);
   });
 
-  it("re-mounts a live agent when the volatile switches update", () => {
+  it("re-mounts every live agent and the root guidance on a volatile update", () => {
     const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+    const rootSections = new Set<string>();
     const root = {
       on: (event: string, handler: (...args: unknown[]) => unknown) => {
         const list = handlers.get(event) ?? [];
@@ -318,13 +294,34 @@ describe("dsh-hashline-edit host plugin", () => {
       },
       get: () => undefined,
       logger: { warn: () => {} },
+      systemPrompt: {
+        section(section: { name: string }) {
+          rootSections.add(section.name);
+          return () => rootSections.delete(section.name);
+        },
+      },
     } as unknown as Context;
-    apply(root);
+    // WHY: the live switch values are volatile references the loader writes in place; the
+    // WHY: plugin must read them again on loader/volatile-update instead of keeping its mount.
+    let readValue = true;
+    let editValue = false;
+    apply(root, {
+      read: { get: () => readValue } as unknown as boolean,
+      edit: { get: () => editValue } as unknown as boolean,
+    });
     const fake = createFakeAgent();
     for (const handler of handlers.get("agent/created") ?? []) handler({ agent: fake.agent });
     expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
+    expect(rootSections.has("tool:read")).toBe(true);
+    expect(rootSections.has("tool:edit")).toBe(false);
+
+    readValue = false;
+    editValue = true;
     for (const handler of handlers.get("loader/volatile-update") ?? []) handler();
-    expect(fake.toolNames()).toEqual(["read", "apply_patch", "rg"]);
+
+    expect(fake.toolNames()).toEqual(["apply_patch", "edit", "rg"]);
+    expect(rootSections.has("tool:read")).toBe(false);
+    expect(rootSections.has("tool:edit")).toBe(true);
   });
 
   it("mounts the host-listed agents and unmounts a disposed one", () => {

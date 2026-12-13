@@ -61,8 +61,8 @@ malformed `include` — a caller bug the model can avoid — is a hard argument 
 - **Remove the native grep and also drop its brief silently** — rejected: without a replacement brief the
   model loses the "one call serves anchors" guidance that makes the tool worth having; `tool:rg` carries it.
 - **Run ripgrep through `ctx.subprocess`** — rejected: that service is not injected (`inject` lists only
-  `agents`, `tools` and `systemPrompt`), which is why the codegraph and diagnostics surfaces already spawn
-  their CLIs directly.
+  `agents`, `tools` and `systemPrompt`), which is why the codegraph and diagnostics surfaces — since removed
+  by [ADR-0036](0036-bare-only-served-rows-and-remove-graph-diagnostics.md) — spawned their CLIs directly.
 - **Ship or refresh a vendored ripgrep** — rejected: the point is the user's own `rg`, its version and its
   `RIPGREP_CONFIG_PATH`; vendoring would recreate the problem this decision solves.
 

@@ -143,6 +143,10 @@ function createFakeRoot(): FakeRoot {
     get(_name: string): unknown {
       return undefined;
     },
+    effect(execute: () => () => void): () => void {
+      const dispose = execute();
+      return () => dispose();
+    },
     logger: {
       warn(message: string): void {
         warnings.push(message);

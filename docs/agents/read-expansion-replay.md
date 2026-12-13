@@ -37,7 +37,7 @@ Each corpus is parsed from pi's session records: assistant `toolCall` entries ar
   another successful read of the same canonical path within the next three tool calls. The window is
   the three tool calls immediately after the source read; other tools count toward it.
   The numerator counts any successful later `read` of the same path, so a served read followed by a verbatim read still counts as a re-read; only denominator reads are served-mode.
-  - **Waste** — served lines parsed from the anchored `HASH│content` rows (each prefixed by a display-only line-number gutter) of each read result. A
+  - **Waste** — served lines parsed from the anchored `HASH│content` rows of each read result. A
   served line is touched when a later edit's anchor range (including `text_ref`) or a later
   `around_anchor` read resolves to it in the same file. `waste share = (served lines − touched
   lines) / served lines`. A line served by two reads counts in both records; a later touch marks

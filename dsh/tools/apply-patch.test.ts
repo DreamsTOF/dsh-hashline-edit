@@ -97,6 +97,10 @@ function registeredToolNames(cwd: string): string[] {
       if (event === "agent/created") agentCreated.push(handler);
       return () => {};
     },
+    effect(execute: () => () => void): () => void {
+      const dispose = execute();
+      return () => dispose();
+    },
     logger: { warn(): void {} },
   };
   // WHY the cast: the fake implements only the surface `apply` touches; the

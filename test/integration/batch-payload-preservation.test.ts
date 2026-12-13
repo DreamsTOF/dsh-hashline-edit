@@ -131,7 +131,7 @@ describe("batch abort preserves the failing item payload (spec 6.2)", () => {
         hash: driftedHashes[i]!,
       }));
       const batchRangeBlock = batchRangeRows
-        .map((r) => `${r.position + 1}→${r.hash}│${driftedLines[r.position]}`)
+        .map((r) => `${r.hash}│${driftedLines[r.position]}`)
         .join("\n");
       expect(envelope.servedBlock).toBe(batchRangeBlock);
       expect(envelope.servedRows).toEqual(batchRangeRows);

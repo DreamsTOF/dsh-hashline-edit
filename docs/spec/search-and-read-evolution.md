@@ -135,7 +135,7 @@ export const ReadParamsSchema = Type.Object({
   files: Type.Array(FileTargetSchema, { minItems: 1, maxItems: 10, description: "List of files to read." }),
   mode: Type.Optional(Type.Union([Type.Literal("served"), Type.Literal("verbatim")], {
     default: "served",
-    description: 'Global fallback render mode: "served" (default) returns HASH│content rows (each with a display-only line-number gutter); "verbatim" returns plain text.',
+    description: 'Global fallback render mode: "served" (default) returns bare HASH│content rows; "verbatim" returns plain text.',
   })),
 });
 ```
@@ -177,7 +177,7 @@ export const ReadParamsSchema = Type.Object({
   budget adds `; stopped at 50.0KB`, set only when `TruncationResult.truncatedBy === "bytes"`.
 - **Window Sub-headers**: `[Lines 1-15 of 120 total]` (same `; stopped at` suffix). A single-window
   page carries no section header — its page header already named the range.
-- **Served Rows**: `12→HASH│content` — a display-only line-number gutter, then `HASH│content` (arrow by default; `12: HASH│content` in the native gutter). The gutter is display-only and never part of the anchor.
+- **Served Rows**: `HASH│content` — the anchor, then the line's own content, with no line number and no prefix. The `12→` / `12: ` gutter this spec once showed is retired ([ADR-0036](../adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)): a row recorded by that release still parses, but nothing renders one.
 - **Verbatim Page Header**: `[README.md (verbatim, 45 lines total)]` — `verbatim` is the only mode
   marker; `no anchors` never appears in a header (rows render as plain text, no leases granted).
 - **Empty File**: `[src/app.ts (0 lines total)]` then `[File is empty. Use edit to insert content.]`.

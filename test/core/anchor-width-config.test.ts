@@ -34,14 +34,14 @@ describe("anchor width configuration (ADR-0020)", () => {
   });
 
   it("keys the anchor generation to the width so a switch is a hard cache miss", () => {
-    expect(anchorGenerationFor(4)).toBe(1);
-    expect(anchorGenerationFor(3)).toBe(3);
-    expect(anchorGenerationFor(5)).toBe(105);
+    expect(anchorGenerationFor(4)).toBe(6);
+    expect(anchorGenerationFor(3)).toBe(5);
+    expect(anchorGenerationFor(5)).toBe(205);
   });
 
   it("keeps the effective width, space and shape self-consistent", () => {
     expect(HASH_SPACE).toBe(62 ** HASH_LEN);
-    expect(USABLE_HASH_SPACE).toBe(HASH_SPACE - 10 ** HASH_LEN);
+    expect(USABLE_HASH_SPACE).toBe(HASH_SPACE);
     expect(ANCHOR_GENERATION).toBe(anchorGenerationFor(HASH_LEN));
     const sample = "a".repeat(HASH_LEN);
     expect(HASH_RE.test(sample)).toBe(true);
@@ -49,7 +49,7 @@ describe("anchor width configuration (ADR-0020)", () => {
     // A clean test process sets no build define or env override, so the effective width is 4.
     if (process.env[ANCHOR_WIDTH_ENV_VAR] === undefined) {
       expect(HASH_LEN).toBe(4);
-      expect(ANCHOR_GENERATION).toBe(1);
+      expect(ANCHOR_GENERATION).toBe(6);
     }
   });
 });

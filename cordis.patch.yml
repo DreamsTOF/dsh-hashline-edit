@@ -5,30 +5,28 @@
 # `apply_patch` tool, `edit` exposes the anchored range `edit` tool. `edit` hides
 # the native `edit`/`str_replace_editor` (and, in an edit-only profile, the native
 # `apply_patch`); `apply_patch` hides only the native `apply_patch`; the built-in
-# `write` stays visible;
-# both may be on at once. Each toggles live: the host reloads this row and the
-# plugin re-mounts every live agent. Defaults: read on, apply_patch on, edit off, rg on.
+# `write` stays visible; both may be on at once.
+#
+# Every switch is volatile and reconciles live: the loader writes the new value
+# into the running reference and emits one instance-local `loader/volatile-update`,
+# and the plugin re-mounts every live agent with the new switches — no reload and no
+# restart. Every tool registers on each agent's own scope, never at root, so a
+# switch can never leave a stale tool behind for the agents to inherit.
+# Defaults: read on, apply_patch on, edit off, rg on, writeAutoRead off.
 # `rg` registers an `rg` tool over the system `rg` and disables the built-in `grep` (and its
 # brief); the tool's matches keep the built-in value shape, so the read switch's grep view still
-# serves them as `HASH│content` rows — written onto each match's `hash`, so a nested `run_code` call is
-# served too. `rgPath` pins an `rg` executable outside PATH.
+# serves them as bare `HASH│content` rows — written onto each match's `hash`, so a nested `run_code`
+# call is served too. `rgPath` pins an `rg` executable outside PATH.
+#
+# Served rows carry no line number: every row is bare `HASH│content` (a folded
+# range row is `HASH1..HASH2│opening`), and anchors always use the full base62 space.
 - insert:
-    # `codegraph` adds the eight graph tools (explore/node/context/search/callers/callees/
-    # impact/implementations); the three source tools serve `HASH│content` rows. It needs the
-    # external `codegraph` CLI (>=1.6.4) and a repository indexed by it; `codegraphPath` pins
-    # an executable outside PATH.
     - id: dsh-hashline-edit
       name: dsh-hashline-edit
       config:
         read: true
         applyPatch: true
         edit: false
-        codegraph: true
-        codegraphPath: ""
-        # `diagnostics` adds the `diagnostics` tool: cargo check/clippy or tsc output served
-        # as `HASH│content` rows. It needs that toolchain on the machine, and reports a
-        # missing one (or a missing tsconfig) as call text.
-        diagnostics: true
         # `rg` replaces the built-in grep with a tool over the system `rg`, exposing ripgrep's
         # matching switches and hiding the built-in grep and its brief; the read switch's grep
         # view serves its matches as anchors, on each match's `hash` for a nested `run_code` call too.

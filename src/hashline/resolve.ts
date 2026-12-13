@@ -412,14 +412,17 @@ function assertItem(edit: Record<string, unknown>): void {
 
 // SAFETY: HASH_CLASS is derived from the trusted alphabet at the configured width, linear row prefix — bounded, no user input, no ReDoS.
 const ANCHOR_ROW_RE = new RegExp(`^([+-]?)(?:${ROW_GUTTER_PREFIX})?(${HASH_CLASS})│`);
+// WHY: the tolerance fallback's spelling search — one compiled pattern, never one per line.
+const BARE_ANCHOR_RE = new RegExp(HASH_CLASS);
 function firstHashFromBlock(block: string): string | undefined {
   for (const line of block.split("\n")) {
     const m = line.match(ANCHOR_ROW_RE);
     if (m) return m[2]!;
     // WHY: strip the display-only gutter and reject an all-digit run (a line number, never a served
-    // WHY: anchor) so a pasted `12: abcd│…` resolves to `abcd`, not the leading digits.
-    const bare = stripLineGutter(line).match(new RegExp(HASH_CLASS));
-    if (bare && !/^\d+$/.test(bare[0]!)) return bare[0]!;
+    // WHY: strip the historical display-only gutter and take the first spelling on the line.
+    // WHY: An all-digit spelling is a legitimate bare anchor, so nothing here filters on digits.
+    const bare = stripLineGutter(line).match(BARE_ANCHOR_RE);
+    if (bare) return bare[0]!;
   }
   return undefined;
 }

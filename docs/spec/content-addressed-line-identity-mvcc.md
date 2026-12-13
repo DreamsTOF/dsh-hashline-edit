@@ -331,7 +331,7 @@ For multi-edit batches (`edits: [e_0, e_1, \dots, e_N]`):
 
 ### 3.7 Decoupling `E_LARGE_FILE` (Fixing B8)
 
-`E_LARGE_FILE` ($> 14,766,336$ lines exceeding the allocatable 4-char anchor space — 62^4 minus the 10,000 reserved all-digit spellings) is an anchor-space encoding constraint, not a line-identity concurrency defect. It is removed from the header "Fixes:" and scoped out as a separate tracking issue.
+`E_LARGE_FILE` ($> USABLE_HASH_SPACE$ lines exceeding the allocatable anchor space at the build width — the full `62^4 = 14,776,336` at 4 characters, `62^3 = 238,328` at 3; no spelling is reserved, [ADR-0036](../adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)) is an anchor-space encoding constraint, not a line-identity concurrency defect. It is removed from the header "Fixes:" and scoped out as a separate tracking issue.
 
 ### 3.8 Verification Rigor (Fixing B9)
 

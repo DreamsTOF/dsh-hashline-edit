@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-13
+
+### ⚠ BREAKING CHANGES
+
+* **dsh:** served rows no longer carry a line-number gutter and the `rowGutter` setting is gone. Every served, folded, shell-view, grep and verbatim row is bare (`HASH│content`; a folded range is `HASH1..HASH2│opening`), and anchors always use the full base62 space — no codebook, no all-digit reservation. A row recorded by an older release still parses, but its `12→`/`12: ` prefix is never rendered again; the bare anchor generation (width 4 → 6, width 3 → 5) keeps anchors already stored in bare mode stable.
+* **dsh:** the `codegraph` and `diagnostics` tool surfaces are removed with their `codegraph`, `codegraphPath` and `diagnostics` config switches, prompt sections and prompt files. A profile override that still names those keys must drop them; the schema no longer accepts them.
+* **dsh:** `lineGutter`, `rangeGutter`, `RowGutter`, `applyConfigRowGutter` and `configureAnchorSpace` no longer exist, and `formatServedRow` takes `(hash, content)`.
+
+### Features
+
+* **dsh:** every tool registers only on each agent's own scope; the root-scope mirror is gone. A volatile-only change never re-runs `apply`, so a root registration survived the switch that turned its tool off and the agents inherited the stale definition — the Plugins page showed "saved" while the tool stayed visible. Every switch (`read`, `applyPatch`, `edit`, `rg`, `writeAutoRead`) now reconciles through `loader/volatile-update` for every live agent, and the root guidance mirror is rebuilt there too.
+* **dsh:** the Plugins-page card exposes `rg` and `writeAutoRead`, so the card can edit every switch the schema carries.
+
+### Bug Fixes
+
+* **dsh:** a tool turned off from the Plugins page now disappears from every live agent immediately, including `rg`, whose root mirror previously kept it inherited; the `read` switch keeps restoring the native `read`.
+
 ## [0.7.1] - 2026-12-13
 
 ### Bug Fixes

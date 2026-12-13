@@ -1,8 +1,6 @@
 import { readFileSync } from "node:fs";
 
 import { HASH_LEN } from "./hashline/alphabet.js";
-import { getRowGutter } from "./hashline/row-mode.js";
-
 /**
  * Resolve template variables in shipped prompt prose. Beyond caller-supplied replacements, the
  * anchor-width token is ALWAYS resolved from the live `HASH_LEN`: the width is a build-time setting
@@ -15,11 +13,7 @@ function applyReplacements(content: string, replacements?: Record<string, string
       out = out.split(`{{${key}}}`).join(value);
     }
   }
-  const withWidth = out.split("{{HASH_LEN}}").join(String(HASH_LEN));
-  const gutter = getRowGutter();
-  return withWidth
-    .split("{{GUTTER}}")
-    .join(gutter === "native" ? ": " : gutter === "bare" ? "" : "→");
+  return out.split("{{HASH_LEN}}").join(String(HASH_LEN));
 }
 
 export function loadP(relativePath: string, replacements?: Record<string, string>): string {

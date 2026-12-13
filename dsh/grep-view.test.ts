@@ -302,7 +302,7 @@ describe("dsh grep view", () => {
 
     // The budget is the host policy's own price for the rendered text: ceil(chars / 4) + 4.
     const limitChars = (GREP_VIEW_MAX_INLINE_TOKENS - 4) * 4;
-    const head = (path: string): string => `${SEARCH_BANNER}\n[${path} (1 match)]\n1→0000│`;
+    const head = (path: string): string => `${SEARCH_BANNER}\n[${path} (1 match)]\n0000│`;
     const atBudget = "a".repeat(limitChars - head("at-budget.txt").length);
     expect(estimateTextTokens(`${head("at-budget.txt")}${atBudget}`)).toBe(
       GREP_VIEW_MAX_INLINE_TOKENS,

@@ -3,13 +3,12 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CANON_VERSION,
-  DIGIT_ANCHOR_RE,
   HASH_LEN,
   canonicalAnchorPath,
   fileBaseIndex,
   fileHashesFor,
 } from "../../src/hashline/hash-identity.js";
-import { ALPHA } from "../../src/hashline/alphabet.js";
+import { ALPHA, HASH_RE } from "../../src/hashline/alphabet.js";
 import { canon, canonDigest } from "../../src/hashline/hash-identity.js";
 import { xxh32 } from "../../src/hashline/hasher.js";
 import { applyEdit } from "../../src/hashline/apply.js";
@@ -43,6 +42,10 @@ function indexToSpelling(idx: number): string {
   }
   return out;
 }
+
+// WHY: the all-digit band is ordinary anchor space now, so this shape names a LEGAL anchor —
+// WHY: whatever serves it must serve it, not displace it.
+const DIGIT_SHAPE = new RegExp(`^[0-9]{${HASH_LEN}}$`);
 
 /**
  * Find the platform's fixed colliding pair for the companion fixture.
@@ -349,34 +352,33 @@ describe("anchor file scope", () => {
     expect(CANON_VERSION).toBe(3);
   });
 
-  it("C8: reservation survives file-scoped seeding, including the fast path", () => {
-    // WHY: the full-space derivation can reach the digit subcube on the fast path
-    // WHY: itself — the duplicate-heavy sample proves allocation still refuses it.
+  it("C8: file-scoped seeding fills the whole space, including the all-digit band", () => {
+    // WHY: nothing is withheld from the anchor space any more, so the duplicate-heavy sample —
+    // WHY: which drives the probe deep into the band that used to be reserved — must still hand
+    // WHY: out one distinct, shape-valid anchor per line.
     const dup = Array.from({ length: 20_000 }, () => "dup line 9").join("\n");
     const hashes = fileHashesFor("/x/c8.ts", dup);
     expect(hashes).toHaveLength(20_000);
-    for (const h of hashes) expect(DIGIT_ANCHOR_RE.test(h)).toBe(false);
-    // WHY: fast-path pin — find a (content, path) pair whose file base index IS
-    // WHY: reserved, then verify allocation displaces it instead of serving it.
+    expect(new Set(hashes).size).toBe(20_000);
+    for (const h of hashes) expect(HASH_RE.test(h)).toBe(true);
+    // WHY: fast-path pin — find a (content, path) pair whose file base index IS an all-digit
+    // WHY: spelling, then verify the fast path serves exactly that spelling instead of moving it.
     const seed = xxh32(canonicalAnchorPath("/x/c8fast.ts"));
-    let reservedIdx = -1;
+    let digitIdx = -1;
     let probeContent = "";
     for (let i = 0; i < 50_000; i++) {
       const candidate = `fast-probe ${i}`;
       const idx = fileBaseIndex(canon(candidate), seed);
-      if (DIGIT_ANCHOR_RE.test(indexToSpelling(idx))) {
-        reservedIdx = idx;
+      if (DIGIT_SHAPE.test(indexToSpelling(idx))) {
+        digitIdx = idx;
         probeContent = candidate;
         break;
       }
     }
-    expect(reservedIdx).toBeGreaterThanOrEqual(0);
-    expect(indexToSpelling(fileBaseIndex(canon(probeContent), seed))).toBe(
-      indexToSpelling(reservedIdx),
-    );
+    // WHY: in-regime pin — a search that found nothing would make the assertion below vacuous.
+    expect(digitIdx).toBeGreaterThanOrEqual(0);
     const [served] = fileHashesFor("/x/c8fast.ts", `${probeContent}\n`);
-    expect(served).not.toBe(indexToSpelling(reservedIdx));
-    expect(DIGIT_ANCHOR_RE.test(served!)).toBe(false);
+    expect(served).toBe(indexToSpelling(digitIdx));
   });
 
   it("C5: applyEdit with neither precomputed hashes nor a file path throws", () => {

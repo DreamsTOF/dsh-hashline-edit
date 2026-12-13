@@ -30,9 +30,8 @@ function lowThreeCharsDiffer(a: string, b: string): boolean {
 describe("hash probe stride", () => {
   it("is coprime with the hash space so probing visits every index", () => {
     expect(gcd(HASH_PROBE_STRIDE, HASH_SPACE)).toBe(1);
-    // WHY: the probe cycles the raw bitset where reserved indices are just set
-    // WHY: bits — coprimality with the usable space too is what keeps that
-    // WHY: cycling (and exhaustion detection) exact after the reservation.
+    // WHY: the probe strides the bitset of in-use indices, so coprimality with the usable space
+    // WHY: is what keeps that cycling — and exhaustion detection — exact.
     expect(gcd(HASH_PROBE_STRIDE, USABLE_HASH_SPACE)).toBe(1);
   });
 

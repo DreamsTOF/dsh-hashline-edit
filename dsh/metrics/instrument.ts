@@ -14,7 +14,6 @@
  */
 import { domainCodeOf } from "../tools/errors.js";
 import { HASH_CLASS } from "../../src/hashline/alphabet.js";
-import { ROW_GUTTER_PREFIX } from "../../src/hashline/gutter.js";
 import type { MetricSink, ToolMetric } from "./events.js";
 
 /**
@@ -74,7 +73,7 @@ const WARNING_CODE = /\b(W_[A-Z0-9_]+)\b/u;
 const RESULT_CODE = /\b([EW]_[A-Z0-9_]+)\b/u;
 
 /** A hash-anchored served row (`HASH│content`). */
-const HASH_ROW = new RegExp(`^(?:${ROW_GUTTER_PREFIX})?${HASH_CLASS}│`, "u");
+const HASH_ROW = new RegExp(`^${HASH_CLASS}│`, "u");
 
 /** Exact UTF-16 text length of a JSON-serializable request payload. */
 function jsonChars(value: unknown): number {

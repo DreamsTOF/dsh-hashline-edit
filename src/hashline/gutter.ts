@@ -1,30 +1,27 @@
 /**
- * The display-only line-number gutter helpers, plus the shared prefix regex every parser reads back.
- * The active mode lives in ./row-mode.ts (a live setting); these are pure conveniences over it.
+ * Historical row-gutter tolerance — the only surviving part of the retired line-number gutter.
+ *
+ * WHY it outlives the gutter: served rows are bare `HASH│content` and no line number is ever
+ * rendered again, but a session, a transcript, or a store can still hold rows written while the
+ * `arrow` (`12→`) and `native` (`12: `) gutters were live. Parsers read those rows back through the
+ * helpers below so an old paste still resolves to its anchor instead of failing on a line number.
+ *
+ * Tolerance only: nothing here may ever build a row. The one row shape is `HASH│content`.
  */
-import { getRowGutter } from "./row-mode.js";
-
-/** The prefix one numbered row carries before its anchor/content: `12→` (arrow), `12: ` (native), or "" (bare: no line numbers). */
-export function lineGutter(lineNumber: number): string {
-  const mode = getRowGutter();
-  if (mode === "bare") return "";
-  return mode === "native" ? `${lineNumber}: ` : `${lineNumber}→`;
-}
-
-/** The prefix a folded range row carries: `12..30→` (arrow), `12..30: ` (native), or "" (bare: no line numbers). */
-export function rangeGutter(startLine: number, endLine: number): string {
-  const mode = getRowGutter();
-  if (mode === "bare") return "";
-  return mode === "native" ? `${startLine}..${endLine}: ` : `${startLine}..${endLine}→`;
-}
 
 /**
- * Regex source for one optional row gutter prefix (arrow or native, single line or folded range),
- * shared by every parser and test helper that reads a served row back. No escapes: `[0-9]`/`[.]`.
+ * Regex source for one optional historical row gutter prefix — a single line (`12→`, `12: `) or a
+ * folded range (`12..30→`, `12..30: `), shared by every parser and test helper that reads an old row
+ * back. Tolerance only, never rendered: no escapes (`[0-9]`/`[.]`), so callers can embed it as
+ * `(?:${ROW_GUTTER_PREFIX})?` without rewriting it.
  */
 export const ROW_GUTTER_PREFIX = "(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))";
 
-/** Strip one leading row gutter prefix (arrow or native) from a row-like line, if present. */
+// WHY: one compiled pattern derived from the constant — the stripper and every parser must agree
+// WHY: on the prefix shape, and a second hand-written copy is exactly how they drift apart.
+const ROW_GUTTER_RE = new RegExp(`^${ROW_GUTTER_PREFIX}`);
+
+/** Strip one leading historical row gutter prefix from a row-like line, if present. */
 export function stripLineGutter(text: string): string {
-  return text.replace(/^(?:[0-9]+(?:[.][.][0-9]+)?(?:→|: ))/, "");
+  return text.replace(ROW_GUTTER_RE, "");
 }

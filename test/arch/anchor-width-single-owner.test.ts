@@ -4,10 +4,12 @@ import { parse } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 import { ALPHA, HASH_CLASS, HASH_LEN, HASH_RE } from "../../src/hashline/alphabet.js";
 import {
+  ANCHOR_GENERATION,
   ANCHOR_LEN,
   HASH_SPACE,
   MAX_HASH_LINES,
   USABLE_HASH_SPACE,
+  anchorGenerationFor,
 } from "../../src/hashline/hash-identity.js";
 import { HASH_PROBE_STRIDE } from "../../src/hashline/hash-identity.js";
 
@@ -282,10 +284,9 @@ describe("anchor width single owner", () => {
     // WHY: `HASH_SPACE` is the lease capacity — a restated literal here would
     // WHY: cap serves at the wrong width the moment `HASH_LEN` flips.
     expect(HASH_SPACE).toBe(ALPHA.length ** HASH_LEN);
-    // WHY: `USABLE_HASH_SPACE` is the raw space minus the reserved all-digit
-    // WHY: subcube — restating either figure would let the cap drift from the
-    // WHY: alphabet the allocation mask actually enforces.
-    expect(USABLE_HASH_SPACE).toBe(HASH_SPACE - 10 ** HASH_LEN);
+    // WHY: the space is bare-only — nothing is withheld, so the usable space IS the raw space.
+    // WHY: A reservation reappearing here would silently shrink the space the leases advertise.
+    expect(USABLE_HASH_SPACE).toBe(HASH_SPACE);
     // WHY: `MAX_HASH_LINES` gates allocation against the same space — drift
     // WHY: between the two would refuse files one seam claims to support.
     expect(MAX_HASH_LINES).toBe(USABLE_HASH_SPACE);
@@ -311,6 +312,37 @@ describe("anchor width single owner", () => {
     // WHY: space — a restated `3907` would probe the wrong lattice at a new
     // WHY: width and silently degrade allocation to linear scan or collision.
     expect(HASH_PROBE_STRIDE).toBe(ALPHA.length ** 2 + ALPHA.length + 1);
+  });
+
+  it("keeps the anchor space bare-only: no reservation, no codebook, no row gutter", () => {
+    // WHY: the line-number gutter is retired, so nothing may withhold a spelling from the space.
+    expect(USABLE_HASH_SPACE).toBe(HASH_SPACE);
+    expect(MAX_HASH_LINES).toBe(USABLE_HASH_SPACE);
+    expect(ANCHOR_GENERATION).toBe(anchorGenerationFor(HASH_LEN));
+    // WHY: 6 and 5 are the generations the bare space already ran under, so retiring the gutter
+    // WHY: invalidates no stored anchor; inventing a fresh value would force a spurious re-read.
+    expect(anchorGenerationFor(4)).toBe(6);
+    expect(anchorGenerationFor(3)).toBe(5);
+    expect(anchorGenerationFor(5)).toBe(205);
+    // WHY: the retired modules must be GONE, not merely unreferenced — a file that still exists
+    // WHY: can be imported again by the next change.
+    expect(existsSync(join("src", "hashline", "row-mode.ts"))).toBe(false);
+    expect(existsSync(join("src", "hashline", "anchor-codebook.ts"))).toBe(false);
+    // WHY: and no surviving line of the anchor-shape surface may mention one. `stripLineGutter`
+    // WHY: is the only tolerated survivor, and the pattern is case-sensitive precisely so it
+    // WHY: spares it while still catching `lineGutter`/`rangeGutter`.
+    const RETIRED =
+      /lineGutter|rangeGutter|getRowGutter|configureAnchorSpace|RESERVED_BITS|ANCHOR_CODEBOOK|DIGIT_ANCHOR_RE/;
+    const hashline = prodTs(join("src", "hashline"));
+    // WHY: vacuous-walk guard — an empty or renamed directory would report zero offenders.
+    expect(hashline.length).toBeGreaterThan(5);
+    const offenders = hashline.flatMap((file) =>
+      readFileSync(file, "utf-8")
+        .split("\n")
+        .filter((line) => RETIRED.test(line))
+        .map((line) => `${file}: ${line.trim()}`),
+    );
+    expect(offenders).toEqual([]);
   });
 
   it("keeps src/hashline/alphabet.ts a zero-import leaf", () => {

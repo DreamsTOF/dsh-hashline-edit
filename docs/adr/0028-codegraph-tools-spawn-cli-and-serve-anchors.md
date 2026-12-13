@@ -6,6 +6,8 @@ Date: 2026-11-24
 
 Accepted
 
+> **Superseded by:** [ADR-0036](0036-bare-only-served-rows-and-remove-graph-diagnostics.md) — the `codegraph_*` surface, its `codegraph` switch, the `codegraphPath` key and the `tool:codegraph` prompt section are all removed
+
 ## Context
 
 A dsh agent asked to explore an indexed codebase had one route: the external `codegraph` MCP server.

@@ -13,16 +13,12 @@ The anchored-range write tool: one call targets one file and carries one ordered
 _Avoid_: replace, batch_edit, multi-file edit
 
 **live switches**:
-The six per-agent booleans that select the tool surface at runtime: `read` (default on), `applyPatch` (default on), `edit` (default off), `rg` (default on), `codegraph` (default off) and `diagnostics` (default off). A change remounts the agent's tool set without rebuilding the package.
+The five per-agent booleans that select the tool surface at runtime — `read` (default on), `applyPatch` (default on), `edit` (default off), `rg` (default on) and `writeAutoRead` (default off) — plus the one string key `rgPath`. All six are volatile: saving one rewrites the running reference and re-mounts every live agent's tool set without rebuilding the package. Every tool registers on its own agent's scope and nowhere else; the root scope registers no tool and mirrors no schema, so guidance is the only root-scope rebuild ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 _Avoid_: release flags, modes
 
 **mutation profile**:
 One of the three supported combinations of the two mutation switches: apply_patch only, both write tools, or edit only. With both mutation switches off, no write tool is registered and the native-hide layer is not installed; the host's `write` remains visible.
 _Avoid_: build variant, tool mode
-
-**codegraph tools** (anchored graph query):
-The optional read-only tool surface over an index built by the external `codegraph` CLI (1.6.4+): `codegraph_explore`, `codegraph_node` and `codegraph_context` return source that is re-read from disk through the read tool's governed decode and served as `HASH│content` rows, while `codegraph_search`, `codegraph_callers`, `codegraph_callees`, `codegraph_impact` and `codegraph_implementations` answer with locations only and serve nothing. A block that does not verify byte-for-byte against disk is returned as the CLI printed it, never with a guessed anchor. The surface registers only while the `codegraph` switch is on ([ADR-0028](docs/adr/0028-codegraph-tools-spawn-cli-and-serve-anchors.md)).
-_Avoid_: codegraph MCP server, symbol graph, dependency graph
 
 **folded view**:
 A whole-file read mode (`mode: "folded"`) that serves the file's structural skeleton instead of its text: one row per syntax item in file order, the item's opening line verbatim, and its first and last anchors — `HASH│opening line` for a single-line item, `HASH1..HASH2│opening line` for a multi-line one. An item is the language's decorated scope (wrapper plus leading doc comment), so replacing a whole item owns its docs too. Contiguous lines no retained item covers collapse into ONE gap row, `HASH1..HASH2│… (N lines) …`: the edges are served, the interior is not. `foldDepth` (1–3, default 1) sets the fold depth and is refused unless `mode: "folded"`; folded is whole-file, so `offset`/`limit`/`windows` are refused, and it is fail-open — no grammar, a cold grammar, a parse failure or an empty file fall back to the served page with one note row naming the reason ([ADR-0029](docs/adr/0029-folded-read-mode-and-range-rows.md)).
@@ -35,11 +31,6 @@ _Avoid_: reformat, payload reindent, format-on-write
 **expand to item** (`expand: "item"`):
 An `edit` item modifier that replaces the whole innermost enclosing syntax item — leading doc comment and attributes through the matching closing brace — instead of only the named rows. The item names only `anchor_from` (an `anchor_to` is refused) and must be the only item in the call; an unsupported file or grammar refuses with `[E_EXPAND_UNAVAILABLE]` and writes nothing ([ADR-0031](docs/adr/0031-edit-expand-to-item.md)).
 _Avoid_: whole-block edit, scope replace, block replace
-
-**diagnostics tool**:
-The optional `diagnostics` tool that runs a project toolchain — `cargo check`, `cargo clippy` or `tsc` — with no shell and a 120 s budget, then serves each reported line ± `contextLines` through the read seam, so the rows are `HASH│content` anchors `edit`/`apply_patch` accept with no separate `read`. Expected failures (missing toolchain, missing `tsconfig.json`/`jsconfig.json`, timeout, non-zero exit, unparseable output) are successful text results; only an out-of-enum `tool` is a hard argument error. Registered only while the `diagnostics` switch is on ([ADR-0032](docs/adr/0032-anchored-diagnostics-tool.md)).
-_Avoid_: linter, compile check, error report
-
 
 **rg tool** (system-`rg` search):
 The `rg` tool in `dsh/rg/`: file-content search executed by the `rg` on `PATH` (or the `rgPath` executable) as one spawned process with a plain argv vector, returning the host grep's `{ matches: [{ path, lineNumber, line }] }` shape so the read switch's grep view can serve every matched line as a `HASH│content` row with a lease and write that row's anchor onto its match as `hash`; the tool's renderer turns those served matches into the shared search page, and the value channel is also how a nested `run_code` caller receives the anchors. It is named `rg`, not `grep`: while the `rg` switch is on the native `grep` tool and its `tool:grep` brief are hidden through the native-hide lane, and this tool ships its own `tool:rg` brief in the native `TOOL_GREP` prompt slot. Matching switches: `ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`, `noIgnore`. Expected failures — no `rg`, a rejected pattern, an unreadable target, the 30 s deadline, a capture overflow — are successful text results ([ADR-0033](docs/adr/0033-system-rg-grep-tool.md)).
@@ -79,15 +70,19 @@ _Avoid_: batch write, multi-step save
 
 
 **anchor**:
-The base62 token immediately left of the `│` separator in a served row — the segment between the display-only line-number gutter and `│`. It is a presentation token, not the line identity; its width is fixed per build (3 or 4 characters), and the model copies only the token, never the gutter or the row. `apply_patch` writes one as `@@<anchor>`; `edit` passes one as `anchor_from`, or two as `anchor_from`/`anchor_to` for a multi-line range.
+The base62 token immediately left of the `│` separator in a served row. It is a presentation token, not the line identity; its width is fixed per build (3 or 4 characters), and the model copies only the token — the row carries nothing before it, so there is no line number to strip. `apply_patch` writes one as `@@<anchor>`; `edit` passes one as `anchor_from`, or two as `anchor_from`/`anchor_to` for a multi-line range.
 _Avoid_: hash (unqualified), line number, anchor id
 
-**served row**:
-A line of tool output in the form `12→HASH│content` (arrow gutter) or `12: HASH│content` (native gutter), where `12→` is a display-only line-number gutter and the anchor is the build-width characters immediately left of `│`. A served read, shell/grep view, post-patch diff or fresh-read rejection can carry served rows; only a served row's anchor is usable in the mutation tools.
+**anchor generation** (`ANCHOR_GENERATION`):
+The integer carried by every anchor set, cache key and store row so an anchor-shape change can never be read as a cross-shape hit: `6` at width 4, `5` at width 3, and `200 + width` for any other width (`anchorGenerationFor` in `src/hashline/hash-identity.ts`). It is a function of the build width alone — retiring the row gutter moved neither value, because both are the generations the bare anchor space already ran under, so no stored anchor was invalidated ([ADR-0020](docs/adr/0020-configurable-anchor-width-3-4.md), [ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
+_Avoid_: cache version, store version, generation bump
+
+**served row** (bare row):
+A line of tool output in the form `HASH│content`: the build-width base62 anchor immediately left of `│` (U+2502), then the line's own content, with nothing before the anchor. A folded page's rows are `HASH│opening line` for a whole item on one line and `HASH1..HASH2│opening line` for a multi-line one, and its gap rows are `HASH1..HASH2│… (N lines) …`; a `verbatim` page carries plain text and no rows at all. A served read, shell/grep view, post-patch diff or fresh-read rejection can carry served rows; only a served row's anchor is usable in the mutation tools ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 _Avoid_: read row, output line, hashed line
 
-**line-number gutter**:
-The display-only `<n>→` prefix (`12→`, arrow U+2192) every served row carries before its anchor and `│` content, or `<n>: ` in the opt-in native gutter; a folded range row uses `12..30→`. It is presentation only — never part of the anchor and never addressable. Configured by `PI_BETTER_EDIT_ROW_GUTTER` (`arrow` default, `native` for A/B), because the native space merges with the anchor's first token in about 23% of anchors ([ADR-0034](docs/adr/0034-line-number-gutter-and-two-token-codebook.md)).
+**line-number gutter** (retired):
+Historical only: the display-only `<n>→` prefix (`12→`) or `<n>: ` that served rows carried before their anchor until [ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md), with `12..30→` on a folded range row. Nothing renders one today — every served row is a `bare row`, there is no `rowGutter` setting and no `PI_BETTER_EDIT_ROW_GUTTER` variable. A row recorded by an older release is still accepted on the way in: `stripLineGutter` / `ROW_GUTTER_PREFIX` in `src/hashline/gutter.ts` peel one leading `12→`, `12: `, `12..30→` or `12..30: `, so an old paste resolves to its anchor instead of failing on a line number. Tolerance only: nothing may build a row ([ADR-0034](docs/adr/0034-line-number-gutter-and-two-token-codebook.md), superseded by [ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
 _Avoid_: line number prefix, position prefix
 
 **serve**:
@@ -233,7 +228,7 @@ A pair of boundary anchors (`anchor_from`, `anchor_to`) identifying the first an
 _Avoid_: hunk, region
 
 **separator**:
-The `│` character dividing a served row into `HASH│content` (after the display-only line-number gutter). The model copies only the build-width characters immediately left of it (3 or 4, the segment between the gutter and `│`) into `anchor_from`/`anchor_to` for `edit`, or into `@@<anchor>` for `apply_patch`, and never emits the separator — in `text`, in anchors, or anywhere in the call — except under a `literal declaration`, which asserts the bytes are content.
+The `│` character dividing a served row into `HASH│content`. The model copies only the build-width characters immediately left of it (3 or 4) into `anchor_from`/`anchor_to` for `edit`, or into `@@<anchor>` for `apply_patch`, and never emits the separator — in `text`, in anchors, or anywhere in the call — except under a `literal declaration`, which asserts the bytes are content.
 _Avoid_: pipe, delimiter
 
 **patch path**:
@@ -284,7 +279,7 @@ The whitespace-stripped form `line.replace(CANON_RE, "")` where `CANON_RE` is th
 _Avoid_: content (byte-level, not canon)
 
 **E_LARGE_FILE**:
-Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/apply_patch load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the allocatable-anchor ceiling at the build width (14,766,336 at 4 chars — `62^4` minus the 10,000 reserved all-digit spellings; 157,943 at 3 chars, the DeepSeek-V4.1 two-token codebook, [ADR-0034](docs/adr/0034-line-number-gutter-and-two-token-codebook.md)), carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md); at width 3 this ceiling sits below `SERVED_MAX_LINES`). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
+Refusal that the file exceeds the hashline size contract — more than 200,000 lines on the served read/apply_patch load path (`limitKind: "lines"`, served admission budget `SERVED_MAX_LINES`: the paged walk still retains one anchor per hashed line even for an unshown window — `walkLines` visits every line, `walkPage` assigns one anchor per visit — at ~6.1 MB of walked anchors plus the ~7.0 MB spelling-memo entry overhead over the same strings (`HASH_CACHE_MAX_ENTRIES`) plus the fixed ~1.76 MB allocator bitset, so 200,000 lines cost ~14.9 MB marginal worst case over the loaded text against the ~15 MB target (probe: `node --expose-gc scripts/measure-served-budget.mjs`); reporting the count when it is known; a `mode: "verbatim"` read is not capped), or hash-anchor space exhausted during allocation (`limitKind: "hash-space"`, the allocatable-anchor ceiling at the build width (14,776,336 at 4 chars — the full `62^4`; 238,328 at 3 chars — the full `62^3`; no spelling subset and no all-digit sub-cube is reserved, [ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)), carrying no line count; live width record [ADR-0002](docs/adr/0002-tokenizer-stable-4-character-anchors-canon-v3.md)). The streaming gate reports a lower bound ("more than N lines") — its count is trip-instant, not a total; the preloaded gate counts the materialized text and reports the exact line count. Nothing was written; use `write` or a non-line-based approach for very large files.
 _Avoid_: E_TOO_BIG (unclaimed code)
 
 **E_UNKNOWN**:

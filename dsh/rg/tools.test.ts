@@ -340,7 +340,7 @@ describe("anchored rg values", () => {
       ],
     };
     expect(renderOf(value)).toBe(
-      "[Bash search (anchors)]\n[a.ts (2 matches)]\n3→abc│alpha\n9→xyz│gamma\n[b.ts (1 match)]\n1→Q1z│beta",
+      "[Bash search (anchors)]\n[a.ts (2 matches)]\nabc│alpha\nxyz│gamma\n[b.ts (1 match)]\nQ1z│beta",
     );
     // The card keeps its own line-numbered view; the anchor never leaks into it.
     expect(metaOf(value)).toEqual({
@@ -372,6 +372,6 @@ describe("anchored rg values", () => {
     const anchored = {
       matches: [{ path: "a.ts", lineNumber: 1, line: "only", hash: "Q1z" }],
     };
-    expect(renderOf(anchored)).toBe("[Bash search (anchors)]\n[a.ts (1 match)]\n1→Q1z│only");
+    expect(renderOf(anchored)).toBe("[Bash search (anchors)]\n[a.ts (1 match)]\nQ1z│only");
   });
 });

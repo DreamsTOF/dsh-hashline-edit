@@ -30,7 +30,7 @@
  */
 import { HASH_LEN, HASH_RE } from "../hashline/alphabet.js";
 import { HASH_SEP } from "../hashline/hash-identity.js";
-import { lineGutter as gutterLine, stripLineGutter } from "../hashline/gutter.js";
+import { stripLineGutter } from "../hashline/gutter.js";
 import { canonDigest } from "../hashline/hash-identity.js";
 import { SERVED_ROWS_CAP } from "../constants.js";
 import {
@@ -85,22 +85,16 @@ export function denseServeRows(hashes: readonly string[]): ServedRow[] {
   return hashes.map((hash, position) => ({ position, hash }));
 }
 
-export function lineGutter(lineNumber: number): string {
-  return gutterLine(lineNumber);
-}
-
 /**
- * One served row: `12: abc│content`. WHY: line numbers are display-only, never part of the anchor —
- * the anchor stays the HASH immediately left of the separator.
+ * One served row: `HASH│content`. WHY: the anchor is exactly the HASH immediately left of the
+ * separator — rows carry no line number, so nothing can be confused with an anchor.
  */
-export function formatServedRow(lineNumber: number, hash: string, content: string): string {
-  return `${lineGutter(lineNumber)}${hash}${HASH_SEP}${content}`;
+export function formatServedRow(hash: string, content: string): string {
+  return `${hash}${HASH_SEP}${content}`;
 }
 
 export function fmtServedRows(rows: ServedRow[], fileLines: string[]): string {
-  return rows
-    .map((row) => formatServedRow(row.position + 1, row.hash, fileLines[row.position] ?? ""))
-    .join("\n");
+  return rows.map((row) => formatServedRow(row.hash, fileLines[row.position] ?? "")).join("\n");
 }
 
 // WHY: the one continuation a rejected edit offers (read-chrome): the `windows` offset, not a bare
@@ -463,7 +457,8 @@ function anchorShapeFromLine(line: string): { anchor: string; tail: string } | u
   if (text.length > 0 && (text[0] === "+" || text[0] === "-" || text[0] === " ")) {
     text = text.slice(1);
   }
-  // WHY: a served row may carry the display-only line-number gutter (`12: `); it is not part of the anchor.
+  // WHY: a recorded row may still carry a legacy display-only line-number gutter (`12: `); it is
+  // WHY: never rendered now, but it must not become part of the anchor when one is pasted back.
   text = stripLineGutter(text);
   if (text.length < HASH_LEN + 1) return undefined;
   if (text[HASH_LEN] !== HASH_SEP) return undefined;
