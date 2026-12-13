@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-13
+
+### Bug Fixes
+
+* **dsh:** register the shadow `read`/`apply_patch`/`edit` tools on each agent's own scope instead of the root registry. DSH 0.3.0 rejects a duplicate `read` in the root scope and aborts the native `tool-fs` plugin, which had dropped `write`/`edit`/`read_image` for every agent.
+
 ## [0.7.0] - 2026-12-12
 
 ### Features

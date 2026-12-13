@@ -525,21 +525,11 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
     rootCtx.effect(() => {
       const disposers: Array<() => void> = [];
       try {
-        if (switches.read) {
-          disposers.push(
-            rootCtx.tools.register(
-              buildReadTool(rootDeps, {
-                spanProvider: createDefaultReadSpanProvider(rootDeps.coreIo),
-              }),
-            ),
-          );
-        }
-        if (switches.applyPatch) {
-          disposers.push(rootCtx.tools.register(buildApplyPatchTool(rootDeps)));
-        }
-        if (switches.edit) {
-          disposers.push(rootCtx.tools.register(buildEditTool(rootDeps)));
-        }
+        // WHY: 0.3.0 rejects a duplicate name inside one scope with ToolCompositionError,
+        // WHY: and the native tool-fs plugin registers read/apply_patch/edit there, so a
+        // WHY: root registration aborts tool-fs and drops its write/edit/read_image too.
+        // WHY: installAgentTools() registers those names on each agent's own scope
+        // WHY: instead, the supported 0.3.0 shadowing path.
         if (switches.codegraph) {
           const codegraph = {
             resolution: resolveCodegraphInvocation({ explicitPath: switches.codegraphPath }),

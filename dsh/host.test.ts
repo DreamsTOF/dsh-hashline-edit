@@ -282,7 +282,7 @@ describe("dsh-hashline-edit host plugin", () => {
 
     apply(root, { edit: true });
 
-    expect(tools).toEqual(["read", "apply_patch", "edit", "rg"]);
+    expect(tools).toEqual(["rg"]); // fs names stay agent-scoped: a root duplicate aborts tool-fs
     expect(sections).toContain("tool:edit");
     expect(sections).toContain("tool:apply_patch");
   });
