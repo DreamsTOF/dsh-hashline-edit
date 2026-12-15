@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "jsPlugins": ["./scripts/oxlint-plugin-comment-gate.js"],
+  "ignorePatterns": ["vendor/**"],
   "rules": {
     "harness/no-comments": "error"
   },

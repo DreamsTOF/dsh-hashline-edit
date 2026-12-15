@@ -1,0 +1,13 @@
+{
+  "target": "win32-x64",
+  "version": "0.5.4",
+  "executable": "dsh-ops-worker.exe",
+  "sha256": "074c8635c8454796d7bb95ce3d8acc9a2beab652790cf2ffb26a57c6d3654159",
+  "bytes": 4335104,
+  "rustcVersion": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "packageVersion": "2.1.1",
+  "build": {
+    "command": "cargo +stable build --release --bins -j 1",
+    "jobs": 1
+  }
+}

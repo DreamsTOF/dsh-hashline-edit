@@ -42,7 +42,21 @@ There is no row-gutter setting: no `rowGutter` key, no `PI_BETTER_EDIT_ROW_GUTTE
 
 ## Install
 
-Build the plugin first: the dsh loader reads the package through `exports`/`main`, and `lib/` is gitignored.
+From npm (recommended):
+
+```sh
+dsh plugin add dsh-hashline-edit
+dsh plugin --profile web add dsh-hashline-edit
+```
+
+From GitHub (latest source, no npm latency):
+
+```sh
+dsh plugin add github:DreamsTOF/dsh-hashline-edit
+dsh plugin --profile web add github:DreamsTOF/dsh-hashline-edit
+```
+
+Or build from a local checkout first: the dsh loader reads the package through `exports`/`main`, and `lib/` is gitignored — npm/GitHub installs ship a prebuilt `lib/`.
 
 ```sh
 pnpm install
@@ -61,7 +75,7 @@ For a tarball, pack first and add the archive:
 
 ```sh
 pnpm pack
-dsh plugin add ./dsh-hashline-edit-0.2.1.tgz
+dsh plugin add ./dsh-hashline-edit-0.9.0.tgz
 ```
 
 The bundle ships `lib/index.js` plus `lib/types/**`; `prompts/` must sit next to `lib/` in the installed package (it is in `files`). Prompt prose is read from `prompts/*.md` when the plugin loads, so editing those files and loading the rebuilt plugin changes what the model reads — there is no separate override file.

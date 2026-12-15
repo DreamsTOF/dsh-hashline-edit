@@ -1,0 +1,7 @@
+{
+  "name": "dsh-ops-vendored",
+  "version": "0.5.4",
+  "private": true,
+  "type": "module",
+  "description": "Vendored dsh-ops sources plus the packaged native worker runtime (runtime/<target>/provenance.json)."
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.0] - 2026-12-15
+
+### Features
+
+* **dsh:** add a `tools` switch that mounts a vendored tool bundle (glob, glob_result, msys_bash) and a program-output denoise layer with failure-first shell excerpts, ported from dsh-compact-batching and dsh-infocus (MIT). The 95 MB vendored payload ships in the package and is loaded at runtime, keeping esbuild assets path-correct.
+
 ## [0.8.1] - 2026-12-13
 
 ### Bug Fixes

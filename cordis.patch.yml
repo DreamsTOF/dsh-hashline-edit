@@ -36,3 +36,4 @@
         # so the next `edit` needs no `read`; off by default (the write returns the native one-line
         # success) because the whole-file page is context the call did not ask for.
         writeAutoRead: false
+        tools: true

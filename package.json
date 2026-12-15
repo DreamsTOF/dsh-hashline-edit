@@ -1,7 +1,7 @@
 {
   "name": "dsh-hashline-edit",
-  "version": "0.8.1",
-  "description": "Hash-anchored read/apply_patch/edit tools for DeepSeek Harness (dsh). Every line gets a unique 3- or 4-char hash (A-Za-z0-9, configurable) that stays stable across edits; served rows are bare `HASH│content` with no line numbers; apply_patch and the anchored range edit tool are the file-mutation entry points, each committing its whole batch as one transaction.",
+  "version": "0.9.0",
+  "description": "All-in-one DeepSeek Harness (dsh) tool bundle: hash-anchored read/apply_patch/edit plus vendored glob/glob_result/msys_bash and program-output denoise with failure-first shell excerpts. Every line gets a stable 3- or 4-char hash; served rows are bare `HASH│content`.",
   "keywords": [
     "anchors",
     "apply-patch",
@@ -28,6 +28,7 @@
     "url": "git+https://github.com/Rianico/pi-better-edit.git"
   },
   "files": [
+    "vendor/compact-batching",
     "lib",
     "cordis.patch.yml",
     "prompts",
@@ -56,7 +57,7 @@
     "test:win": "vitest run --config vitest.config.windows.ts",
     "test:win:3": "node scripts/test-width.mjs 3 dsh",
     "test:win:coverage": "vitest run --config vitest.config.windows.ts --coverage --coverage.thresholds.lines=85 --coverage.thresholds.statements=85 --coverage.thresholds.functions=85 --coverage.thresholds.branches=80",
-    "lint": "oxlint . && knip --max-issues 0",
+    "lint": "oxlint . --ignore-pattern \"vendor/**\" && knip --max-issues 0",
     "lint:knip": "knip --max-issues 0",
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",

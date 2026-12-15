@@ -36,6 +36,7 @@ import { resolveRgInvocation } from "./rg/cli.js";
 import { buildRgTool } from "./rg/tools.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
+import { mountCompactTools } from "./compact-tools.js";
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = "dsh-hashline-edit";
@@ -58,6 +59,7 @@ export const Config = Schema.object({
   rg: Schema.boolean().default(true).volatile(),
   rgPath: Schema.string().default("").volatile(),
   writeAutoRead: Schema.boolean().default(false).volatile(),
+  tools: Schema.boolean().default(false).volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -103,6 +105,13 @@ export interface PluginConfig {
    * refusal guard runs either way.
    */
   writeAutoRead?: boolean;
+
+  /**
+   * Mount the vendored glob + msys_bash tools (and the shared program-output denoise)
+   * so this plugin owns the toolset. Windows x64 only, off by default so an existing
+   * profile keeps its own file tools until the bundle enables it.
+   */
+  tools?: boolean;
 }
 
 /** The feature switches after the shipped defaults are applied. */
@@ -113,6 +122,7 @@ export interface ResolvedSwitches {
   readonly rg: boolean;
   readonly rgPath: string;
   readonly writeAutoRead: boolean;
+  readonly tools: boolean;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -161,6 +171,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     rg: switchValue(fields.rg, true),
     rgPath: stringValue(fields.rgPath, ""),
     writeAutoRead: switchValue(fields.writeAutoRead, false),
+    tools: switchValue(fields.tools, false),
   };
 }
 
@@ -416,6 +427,17 @@ function hasSystemPrompt(ctx: Context): boolean {
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
+  if (resolveSwitches(config).tools) {
+    // WHY: mount the vendored glob + msys_bash tools so this plugin owns the toolset;
+    // WHY: a mount failure is a capability loss for each agent, never a load error.
+    void mountCompactTools(rootCtx).catch((error: unknown) => {
+      rootCtx.logger.warn(
+        `dsh-hashline-edit: compact tools mount failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
+  }
   // WHY: one sink per plugin install; `undefined` keeps every tool path allocation-free.
   const metrics = createToolMetrics(
     metricSinkFromEnv(process.env, (error) => {
