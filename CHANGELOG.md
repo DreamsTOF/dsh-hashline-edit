@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.3] - 2026-12-15
+
+### Bug Fixes
+
+* **dsh:** default the `tools` switch to on, so an existing profile override that predates the switch still mounts the vendored `glob`/`glob_result`/`msys_bash` instead of silently registering nothing. The mount is also gated on a real host root (`inject` plus a tools service), so test doubles and minimal compositions never attempt it.
+
 ## [0.9.2] - 2026-12-15
 
 ### Features

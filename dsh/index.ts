@@ -59,7 +59,7 @@ export const Config = Schema.object({
   rg: Schema.boolean().default(true).volatile(),
   rgPath: Schema.string().default("").volatile(),
   writeAutoRead: Schema.boolean().default(false).volatile(),
-  tools: Schema.boolean().default(false).volatile(),
+  tools: Schema.boolean().default(true).volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -171,7 +171,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     rg: switchValue(fields.rg, true),
     rgPath: stringValue(fields.rgPath, ""),
     writeAutoRead: switchValue(fields.writeAutoRead, false),
-    tools: switchValue(fields.tools, false),
+    tools: switchValue(fields.tools, true),
   };
 }
 
@@ -427,11 +427,17 @@ function hasSystemPrompt(ctx: Context): boolean {
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 /** Mount the plugin and reconcile live agents on every (re)apply. */
 export function apply(rootCtx: Context, config: PluginConfig = {}): void {
-  if (resolveSwitches(config).tools) {
+  // WHY: mount the vendored tools only in a real host root. A test double or a minimal
+  // WHY: composition has no inject/tools service, where the mount would only warn.
+  const mountTools =
+    resolveSwitches(config).tools &&
+    typeof (rootCtx as { inject?: unknown }).inject === "function" &&
+    (rootCtx as { get?: (name: string) => unknown }).get?.("tools") !== undefined;
+  if (mountTools) {
     // WHY: mount the vendored glob + msys_bash tools so this plugin owns the toolset;
     // WHY: a mount failure is a capability loss for each agent, never a load error.
     void mountCompactTools(rootCtx).catch((error: unknown) => {
-      rootCtx.logger.warn(
+      rootCtx.logger?.warn(
         `dsh-hashline-edit: compact tools mount failed: ${
           error instanceof Error ? error.message : String(error)
         }`,
