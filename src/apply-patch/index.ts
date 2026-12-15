@@ -10,6 +10,7 @@
  */
 export * from "./types.js";
 export * from "./grammar.js";
+export * from "./normalize.js";
 export * from "./resolve.js";
 export * from "./plan.js";
 export * from "./commit.js";

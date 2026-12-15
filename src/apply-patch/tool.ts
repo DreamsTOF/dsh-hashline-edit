@@ -15,6 +15,7 @@
  * @module dsh-hashline-edit/apply-patch/tool
  */
 import { parseApplyPatch, type ParsePatchOptions } from "./grammar.js";
+import { normalizePatch } from "./normalize.js";
 import { planApplyPatch, type PlanApplyPatchOptions } from "./plan.js";
 import { commitPlan, type CommitPlanOptions, type CommitPlanResult } from "./commit.js";
 import { renderFailure, renderSuccess } from "./render.js";
@@ -227,7 +228,7 @@ export function createApplyPatchTool(deps: ApplyPatchToolDeps = {}): ApplyPatchT
   const renderBad = deps.renderFailure ?? renderFailure;
 
   const planOnly: ApplyPatchTool["plan"] = async (input, ctx) => {
-    const parsed = parse(input);
+    const parsed = parse(normalizePatch(input));
     if (!parsed.ok) return { ok: false, problems: parsed.problems, served: [] };
     return plan(parsed.document, {
       cwd: ctx.cwd,

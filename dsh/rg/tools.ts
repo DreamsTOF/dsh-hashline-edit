@@ -56,6 +56,7 @@ import {
 } from "./cli.js";
 import { formatRgText, rgMeta, searchViewFromMeta } from "./view.js";
 import { grepRowsPage, type GrepViewRow } from "../shell-view.js";
+import { filterLookaheadMatches, planNegativeLookahead } from "./lookahead.js";
 
 /** The tool name this module registers: the executable it runs, deliberately not `grep`. */
 export const RG_TOOL_NAME = "rg";
@@ -279,6 +280,7 @@ export function buildRgTool(options: RgToolOptions = {}): ToolDefinition {
     },
     async execute(args, exec) {
       const input: RgInput = parseRgArgs(args);
+      const lookahead = planNegativeLookahead(input);
       const ctx = resolveToolContext(exec);
       const locate = options.resolveRg ?? ((): RgResolution => resolveRgInvocation());
       const resolution = locate();
@@ -286,7 +288,9 @@ export function buildRgTool(options: RgToolOptions = {}): ToolDefinition {
       const runner = options.run ?? runRg;
       let run: RgRunResult;
       try {
-        run = await runner(resolution.invocation, buildRgCommand(input), {
+        const searchInput: RgInput =
+          lookahead === undefined ? input : { ...input, pattern: lookahead.searchPattern };
+        run = await runner(resolution.invocation, buildRgCommand(searchInput), {
           cwd: ctx.cwd,
           signal: ctx.signal,
           timeoutMs,
@@ -299,7 +303,10 @@ export function buildRgTool(options: RgToolOptions = {}): ToolDefinition {
           note: "rg could not start: " + (error instanceof Error ? error.message : String(error)),
         };
       }
-      return outcomeFor(run, ctx.cwd, timeoutMs);
+      const outcome = outcomeFor(run, ctx.cwd, timeoutMs);
+      if (lookahead === undefined || outcome.note !== undefined) return outcome;
+      const matches = filterLookaheadMatches(outcome.matches, lookahead);
+      return matches.length === 0 ? { matches: [] } : { matches };
     },
     presentCall,
     presentResult: (_args, result: ToolResult) =>

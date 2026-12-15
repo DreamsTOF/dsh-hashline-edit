@@ -112,6 +112,7 @@ import {
   renderFoldedPage,
   type FoldedUnavailable,
 } from "./read-folded.js";
+import { readPageFor, type ReadPageMetadata } from "./read-page.js";
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `read`. */
 const READ_TOOL_NAME = "read";
 
@@ -134,11 +135,12 @@ type ReadPresentation = {
   readonly totalLines: number;
 };
 
-/** The `{ text, warning?, presentation? }` value the tool returns; `warning` is a separate second block. */
+/** The `{ text, warning?, presentation?, page? }` value the tool returns; `warning` is a separate second block. */
 interface ReadResult {
   text: string;
   warning?: string;
   presentation?: ReadPresentation;
+  page?: ReadPageMetadata;
 }
 
 /** Optional host wiring for the read tool, mirroring `regRead`'s provider option. */
@@ -732,10 +734,12 @@ async function readAndServe(
   if (prepared.kind !== "text") throw unsupportedFile(request.file, prepared);
 
   const notes = expansionNotes(expansion.expandedRead?.blocks ?? [], prepared.shownRange);
+  const { page, footer } = readPageFor({ prepared, windows: effectivePlan.windows });
   const text = [
     ...notes,
     ...(plan.warnings.length > 0 ? [plan.warnings.join("\n")] : []),
     prepared.preview,
+    ...(footer === undefined ? [] : [footer]),
   ].join("\n\n");
   // WHY: a verbatim read is a reference read — it must not write served state
   // WHY: (no lease, snapshot, mirror, epoch, drift clear, or span notification).
@@ -745,7 +749,7 @@ async function readAndServe(
     // WHY: withheld, because a reference read writes no served state.
     await deps.observations?.publish(prepared.absolutePath, exec, { signal: ctx.signal });
     const presentation = readPresentationFor(prepared, request);
-    return { text, ...(presentation === undefined ? {} : { presentation }) };
+    return { text, page, ...(presentation === undefined ? {} : { presentation }) };
   }
   const warning = await recordServed(
     prepared,
@@ -760,6 +764,7 @@ async function readAndServe(
   const presentation = readPresentationFor(prepared, request);
   return {
     text,
+    page,
     ...(warning !== undefined ? { warning } : {}),
     ...(presentation === undefined ? {} : { presentation }),
   };
@@ -796,7 +801,11 @@ async function foldedReadPage(input: FoldedReadInput): Promise<ReadResult> {
       exec,
       spanProvider,
     );
-    return { ...served, text: `${foldedUnavailableNote(reason)}\n\n${served.text}` };
+    return {
+      text: `${foldedUnavailableNote(reason)}\n\n${served.text}`,
+      ...(served.warning === undefined ? {} : { warning: served.warning }),
+      ...(served.presentation === undefined ? {} : { presentation: served.presentation }),
+    };
   };
 
   const provider = spanProvider;
@@ -1015,6 +1024,25 @@ export function buildReadTool(
           text: { type: "string", required: true },
           warning: { type: "string" },
           presentation: { type: "json" },
+          page: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              offset: { type: "number", required: true },
+              totalLines: { type: "number", required: true },
+              shownRange: {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  startLine: { type: "number", required: true },
+                  endLine: { type: "number", required: true },
+                },
+              },
+              nextOffset: { type: "number" },
+              truncatedBy: { type: "string", enum: ["bytes", "lines"] },
+              complete: { type: "boolean", required: true },
+            },
+          },
         },
         additionalProperties: false,
       },
