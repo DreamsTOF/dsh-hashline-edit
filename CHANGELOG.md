@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.4] - 2026-12-15
+
+### Bug Fixes
+
+* **dsh:** republish the `tools`-default fix. 0.9.3 was blocked by a previously staged version on the registry, so this release carries the same change: the `tools` switch defaults on, and the mount is gated on a real host root.
+
 ## [0.9.3] - 2026-12-15
 
 ### Bug Fixes
