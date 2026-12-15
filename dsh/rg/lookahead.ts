@@ -51,8 +51,10 @@ export interface LookaheadPlan {
  * Returns `undefined` — leave the call untouched — for any other pattern and when the caller
  * asked for literal (`fixedStrings`) or whole-word (`wordMatch`) matching: those change what
  * an occurrence means, so the prefix search and the filter would not agree with rg's own.
- * With `ignoreCase` both the prefix and every suffix compare case-insensitively, matching the
- * case-insensitive search ripgrep runs.
+ * Case folding follows ripgrep's own case mode: explicit `ignoreCase` wins; when it is omitted
+ * (`undefined`), ripgrep's smart-case searches case-insensitively unless the pattern carries an
+ * uppercase letter. Explicit `ignoreCase: false` stays case-sensitive. The prefix and every
+ * suffix compare under that same folded or sensitive mode.
  */
 export function planNegativeLookahead(
   input: Pick<RgInput, "pattern" | "ignoreCase" | "fixedStrings" | "wordMatch">,
@@ -60,7 +62,8 @@ export function planNegativeLookahead(
   if (input.fixedStrings === true || input.wordMatch === true) return undefined;
   const parsed = parseNegativeLookahead(input.pattern);
   if (parsed === undefined) return undefined;
-  const fold = input.ignoreCase === true;
+  const fold =
+    input.ignoreCase === true || (input.ignoreCase === undefined && !/[A-Z]/.test(input.pattern));
   const prefix = fold ? parsed.prefix.toLowerCase() : parsed.prefix;
   const suffixes = fold ? parsed.suffixes.map((suffix) => suffix.toLowerCase()) : parsed.suffixes;
   return {

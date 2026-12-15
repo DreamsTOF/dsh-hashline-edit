@@ -178,19 +178,41 @@ describe("negative-lookahead translation and filtering", () => {
     expect(plan?.accepts("abab")).toBe(false);
   });
 
-  it("folds the line comparison only when ignoreCase is true", () => {
-    const sensitive = planNegativeLookahead({ pattern: "foo(?!bar)" });
-    expect(sensitive?.accepts("fooBAR")).toBe(true);
-    expect(sensitive?.accepts("FOO")).toBe(false);
+  it("folds an all-lowercase pattern under ripgrep's smart-case when ignoreCase is omitted", () => {
+    const plan = planNegativeLookahead({ pattern: "foo(?!bar)" });
+    expect(plan?.accepts("foo")).toBe(true);
+    expect(plan?.accepts("FOO")).toBe(true);
+    expect(plan?.accepts("fooBAR")).toBe(false);
+    expect(plan?.accepts("FOOBAR")).toBe(false);
+    expect(plan?.accepts("xFOObar foo")).toBe(true);
+  });
 
-    const folded = planNegativeLookahead({ pattern: "foo(?!bar|baz)", ignoreCase: true });
-    expect(folded?.searchPattern).toBe("foo");
-    expect(folded?.accepts("FOO")).toBe(true);
-    expect(folded?.accepts("foo")).toBe(true);
-    expect(folded?.accepts("fooBAR")).toBe(false);
-    expect(folded?.accepts("FOOBAR")).toBe(false);
-    expect(folded?.accepts("fooBaz!")).toBe(false);
-    expect(folded?.accepts("xFOObar foo")).toBe(true);
+  it("stays case-sensitive under smart-case when the pattern carries an uppercase letter", () => {
+    const plan = planNegativeLookahead({ pattern: "foo(?!Bar)" });
+    expect(plan?.accepts("foo")).toBe(true);
+    expect(plan?.accepts("FOO")).toBe(false);
+    expect(plan?.accepts("fooBar")).toBe(false);
+    expect(plan?.accepts("fooBAR")).toBe(true);
+    expect(plan?.accepts("foobar")).toBe(true);
+  });
+
+  it("stays case-sensitive when ignoreCase is explicitly false", () => {
+    const plan = planNegativeLookahead({ pattern: "foo(?!bar)", ignoreCase: false });
+    expect(plan?.accepts("foo")).toBe(true);
+    expect(plan?.accepts("FOO")).toBe(false);
+    expect(plan?.accepts("fooBAR")).toBe(true);
+    expect(plan?.accepts("FOOBAR")).toBe(false);
+  });
+
+  it("folds both prefix and suffixes when ignoreCase is explicitly true", () => {
+    const plan = planNegativeLookahead({ pattern: "foo(?!Bar|Baz)", ignoreCase: true });
+    expect(plan?.searchPattern).toBe("foo");
+    expect(plan?.accepts("FOO")).toBe(true);
+    expect(plan?.accepts("foo")).toBe(true);
+    expect(plan?.accepts("fooBAR")).toBe(false);
+    expect(plan?.accepts("FOObar")).toBe(false);
+    expect(plan?.accepts("fooBaz!")).toBe(false);
+    expect(plan?.accepts("xFOObar foo")).toBe(true);
   });
 
   it("skips preprocessing for fixedStrings and wordMatch", () => {
@@ -246,6 +268,20 @@ describe("rg tool negative-lookahead integration", () => {
       matches: [
         { path: "a.ts", lineNumber: 2, line: "foo" },
         { path: "a.ts", lineNumber: 4, line: "FOO" },
+      ],
+    });
+  });
+
+  it("matches ripgrep smart-case in the tool filter when ignoreCase is omitted", async () => {
+    const dir = await tempDir();
+    const fake = harness(["FOO", "FOOBAR", "xFOObar foo", "foo"]);
+    const value = await fake.run({ pattern: "foo(?!bar)" }, dir);
+    expect(fake.calls[0]?.args).not.toContain("--ignore-case");
+    expect(value).toEqual({
+      matches: [
+        { path: "a.ts", lineNumber: 1, line: "FOO" },
+        { path: "a.ts", lineNumber: 3, line: "xFOObar foo" },
+        { path: "a.ts", lineNumber: 4, line: "foo" },
       ],
     });
   });
