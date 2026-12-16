@@ -1,13 +1,19 @@
 /**
  * The hashline bundle's browser half: one Plugins-page configuration card with
- * five live switches — read, apply_patch, edit, rg and the write auto-read.
- * The row also carries the saved values (see cordis.patch.yml). Saving from this
- * card writes the row config in place; the host-plane plugin reconciles every
- * live agent against the updated volatile references, so a flip takes effect
- * without restarting the session.
+ * five live switches — read, apply_patch, edit, rg and the write auto-read — plus the
+ * anchored / native output-format selector. The row also carries the saved values
+ * (see cordis.patch.yml). Saving from this card writes the row config in place; the
+ * host-plane plugin reconciles every live agent against the updated volatile
+ * references, so a flip takes effect without restarting the session.
  */
 import { useEffect, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
+import {
+  DEFAULT_OUTPUT_FORMAT,
+  OUTPUT_FORMATS,
+  outputFormatValue,
+  type OutputFormat,
+} from "../output-format.js";
 
 /** One settings path operation the host row form accepts. */
 interface SettingsPathOp {
@@ -56,6 +62,16 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: "writeAutoRead", label: "swWriteAutoRead", hint: "swWriteAutoReadHint", fallback: false },
 ];
 
+const FORMAT_LABELS: Record<OutputFormat, string> = {
+  anchored: "formatAnchored",
+  native: "formatNative",
+};
+
+/** Read the saved output format, defaulting to anchored for absent or invalid values. */
+function readFormat(value: Record<string, unknown>): OutputFormat {
+  return outputFormatValue(value["outputFormat"], DEFAULT_OUTPUT_FORMAT);
+}
+
 const en = {
   swRead: "Read (shadow the host read)",
   swReadHint: "Expose the hashline read tool with hash anchors and shadow the host's read.",
@@ -71,6 +87,11 @@ const en = {
   swWriteAutoRead: "Auto-read after write",
   swWriteAutoReadHint:
     "Append the written file's hash-anchored page to the built-in write result, so the next edit needs no read. Off by default: the write keeps its native one-line success.",
+  groupFormat: "Output format",
+  groupFormatHint:
+    "How every anchor-producing surface renders. `anchored`: rows carry `HASH│content` anchors and rg/shell views serve them; `native`: no anchors — read returns the native line-numbered page, and rg/shell/grep views pass through unanchored output.",
+  formatAnchored: "Anchored (`HASH│content`)",
+  formatNative: "Native (no anchors)",
   groupTools: "Hashline tools",
   groupToolsHint: "Toggle each tool live. Turning one off restores the host's own tool.",
   save: "Save",
@@ -80,7 +101,7 @@ const en = {
   rejected: "The host refused this save; reset and review your changes.",
   loading: "Loading host settings…",
   unavailable: "Enable this row with the built-in switch to edit its settings.",
-  rowSummary: "Read, apply_patch, edit, rg and write auto-read switches.",
+  rowSummary: "Read, apply_patch, edit, rg, write auto-read and output format settings.",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -98,6 +119,11 @@ const zh: Record<keyof typeof en, string> = {
   swWriteAutoRead: "写入后自动回读",
   swWriteAutoReadHint:
     "把写入文件的哈希页附在内置 write 结果后，下一次 edit 无需 read。默认关闭：write 保持原生单行成功结果。",
+  groupFormat: "输出格式",
+  groupFormatHint:
+    "所有产生锚点的输出的渲染方式。anchored：行带 `HASH│content` 锚点，rg/shell 视图提供锚点；native：不使用锚点——read 返回原生行号页，rg/shell/grep 视图透传无锚点输出。",
+  formatAnchored: "带锚点（`HASH│content`）",
+  formatNative: "原生格式（无锚点）",
   groupTools: "Hashline 工具",
   groupToolsHint: "实时切换每个工具；关闭后恢复宿主自带工具。",
   save: "保存",
@@ -107,7 +133,7 @@ const zh: Record<keyof typeof en, string> = {
   rejected: "宿主拒绝了此次保存；请重置后重新检查更改。",
   loading: "正在加载宿主设置…",
   unavailable: "请先用内置开关启用此行后再编辑设置。",
-  rowSummary: "读取、apply_patch、区间编辑、rg 与写入后自动回读开关。",
+  rowSummary: "读取、apply_patch、区间编辑、rg、写入后自动回读与输出格式设置。",
 };
 
 const CSS = `
@@ -130,6 +156,11 @@ const CSS = `
 .hashline-primary:disabled { opacity:.4; cursor:default; }
 .hashline-reset { border:0; background:none; font:inherit; font-size:12px; color:var(--dsw-alias-label-secondary,#555); cursor:pointer; }
 .hashline-note { margin:0; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-tertiary,#888); }
+.hashline-seg { display:inline-flex; border:.5px solid var(--dsw-alias-border-l2,#ddd); border-radius:6px; overflow:hidden; }
+.hashline-seg button { border:0; background:none; font:inherit; font-size:12px; padding:4px 10px; cursor:pointer; color:var(--dsw-alias-label-secondary,#555); }
+.hashline-seg button + button { border-left:.5px solid var(--dsw-alias-border-l2,#ddd); }
+.hashline-seg button.is-on { background:var(--dsw-alias-label-primary,#222); color:#fff; }
+.hashline-seg button:disabled { opacity:.5; cursor:default; }
 `;
 
 /** Read the switch values out of the saved row config, applying defaults for absent keys. */
@@ -177,6 +208,7 @@ function RowForm(props: SettingsProps): ReactElement {
   const [draft, setDraft] = useState<Record<string, boolean>>(() =>
     readValues(form?.state.value ?? {}),
   );
+  const [format, setFormat] = useState<OutputFormat>(() => readFormat(form?.state.value ?? {}));
   const [baseline, setBaseline] = useState<Record<string, unknown>>(() => form?.state.value ?? {});
   const [revision, setRevision] = useState<number | undefined>(form?.state.revision);
   const [dirty, setDirty] = useState(false);
@@ -186,6 +218,7 @@ function RowForm(props: SettingsProps): ReactElement {
   useEffect(() => {
     if (dirty) return;
     setDraft(readValues(form?.state.value ?? {}));
+    setFormat(readFormat(form?.state.value ?? {}));
     setBaseline(form?.state.value ?? {});
     setRevision(form?.state.revision);
   }, [form?.state.revision, form?.state.status, dirty]);
@@ -203,6 +236,7 @@ function RowForm(props: SettingsProps): ReactElement {
   };
   const reset = (): void => {
     setDraft(readValues(baseline));
+    setFormat(readFormat(baseline));
     setDirty(false);
     setMessage("");
   };
@@ -214,6 +248,9 @@ function RowForm(props: SettingsProps): ReactElement {
       if (draft[spec.key] !== base[spec.key]) {
         operations.push({ op: "set", path: [spec.key], value: draft[spec.key] });
       }
+    }
+    if (format !== readFormat(baseline)) {
+      operations.push({ op: "set", path: ["outputFormat"], value: format });
     }
     setBusy(true);
     setMessage("");
@@ -252,6 +289,28 @@ function RowForm(props: SettingsProps): ReactElement {
                 onChange={(checked) => toggle(spec.key, checked)}
               />
             </div>
+          ))}
+        </div>
+      </section>
+      <section className="hashline-card">
+        <h4 className="hashline-title">{t("groupFormat")}</h4>
+        <p className="hashline-hint">{t("groupFormatHint")}</p>
+        <div className="hashline-seg" role="group" aria-label={t("groupFormat")}>
+          {OUTPUT_FORMATS.map((mode) => (
+            <button
+              type="button"
+              key={mode}
+              className={format === mode ? "is-on" : ""}
+              disabled={busy}
+              aria-pressed={format === mode}
+              onClick={() => {
+                setFormat(mode);
+                setDirty(true);
+                setMessage("");
+              }}
+            >
+              {t(FORMAT_LABELS[mode])}
+            </button>
           ))}
         </div>
       </section>

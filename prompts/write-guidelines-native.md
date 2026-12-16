@@ -1,0 +1,3 @@
+- write: read the file before overwriting it; `write` replaces the whole file, so use it for a new file or a rewrite where every line changes.
+- write: a partial change is not a whole-file rewrite even when the whole file is already in context — use `edit` with `old_string`/`new_string`, or `apply_patch` with a fragment hunk, instead.
+- write: the result is the native one-line success — no anchors come back with it (the opt-in `writeAutoRead` switch appends a native-format read page). `read` the file when a follow-up edit needs the current text.

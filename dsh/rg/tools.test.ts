@@ -21,7 +21,7 @@ import {
   type RgRunOptions,
   type RgRunResult,
 } from "./cli.js";
-import { buildRgTool, RG_TOOL_NAME } from "./tools.js";
+import { buildRgTool, RG_TOOL_NAME, type RgToolOptions } from "./tools.js";
 
 const roots: string[] = [];
 
@@ -101,8 +101,8 @@ function harness(
 }
 
 /** Render one canonical value through the tool's own renderer. */
-function renderOf(value: unknown): string {
-  const tool = buildRgTool();
+function renderOf(value: unknown, options: RgToolOptions = {}): string {
+  const tool = buildRgTool(options);
   const blocks = tool.output.render({ pattern: "x" }, value as never) as Array<{
     type?: string;
     text?: unknown;
@@ -373,5 +373,50 @@ describe("anchored rg values", () => {
       matches: [{ path: "a.ts", lineNumber: 1, line: "only", hash: "Q1z" }],
     };
     expect(renderOf(anchored)).toBe("[Bash search (anchors)]\n[a.ts (1 match)]\nQ1z│only");
+  });
+});
+
+describe("native output format", () => {
+  it("uses a native description that promises no anchors and keeps the anchored one", () => {
+    const anchored = buildRgTool().description;
+    const native = buildRgTool({ outputFormat: "native" }).description;
+    expect(native).not.toBe(anchored);
+    expect(anchored).toContain("HASH│content");
+    expect(anchored).toContain("served and leased");
+    expect(native).toContain("grouped by file");
+    expect(native).toContain("serves no hash anchors");
+    expect(native).toContain("old_string");
+    expect(native).toContain("apply_patch");
+    expect(native).toContain("`read`");
+    expect(native).not.toContain("HASH│content");
+    expect(native).not.toContain("served and leased");
+  });
+
+  it("ignores served anchors and always renders the line-numbered text", () => {
+    const value = {
+      matches: [
+        { path: "a.ts", lineNumber: 3, line: "alpha", hash: "abc" },
+        { path: "a.ts", lineNumber: 9, line: "gamma", hash: "xyz" },
+        { path: "b.ts", lineNumber: 1, line: "beta", hash: "Q1z" },
+      ],
+    };
+    expect(renderOf(value, { outputFormat: "native" })).toBe(
+      "Found 3 matches\n\na.ts\nLine 3: alpha\nLine 9: gamma\n\nb.ts\nLine 1: beta",
+    );
+    expect(renderOf(value)).toBe(
+      "[Bash search (anchors)]\n[a.ts (2 matches)]\nabc│alpha\nxyz│gamma\n[b.ts (1 match)]\nQ1z│beta",
+    );
+    const partial = {
+      matches: [
+        { path: "a.ts", lineNumber: 3, line: "alpha", hash: "abc" },
+        { path: "a.ts", lineNumber: 9, line: "gamma" },
+      ],
+    };
+    expect(renderOf(partial, { outputFormat: "native" })).toBe(
+      "Found 2 matches\n\na.ts\nLine 3: alpha\nLine 9: gamma",
+    );
+    expect(renderOf({ matches: [], note: "rg stopped" }, { outputFormat: "native" })).toBe(
+      "rg stopped",
+    );
   });
 });

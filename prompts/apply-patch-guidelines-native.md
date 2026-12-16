@@ -1,0 +1,7 @@
+- apply_patch: one call = one transaction; batch related changes and split only when an earlier RESULT decides the next.
+- apply_patch: this native output format serves no anchors from `read`, `rg` or the shell/grep views, so use fragment hunks: `@@` starts the search at the file start, `@@ <one context line>` moves it after that line's unique match, and body lines are ` ` (context), `-` (remove) and `+` (add).
+- apply_patch: matching is byte-exact and must be unique — zero or multiple matches reject the whole call and write nothing — so include enough surrounding context to disambiguate.
+- apply_patch: lifecycle `*** Add File:`, `*** Delete File:` and `*** Move to:` join fragment hunks in the same transaction; `*** End of File` pins a hunk to the file tail.
+- apply_patch: identity hunks (`@@<a>` / `@@<a>-<b>`) and `*** Copy From:` / `*** Cut From:` are available only when this session already holds anchors, for example from a previous mutation result or a rejection that returned rows; a successful patch returns fresh anchors for the changed lines.
+- apply_patch: change only what the task changes; a new file or an every-line rewrite stays with `write`.
+- apply_patch: a rejection writes nothing; fix the problem its patch line number names rather than switching to `write` or re-reading the whole file.

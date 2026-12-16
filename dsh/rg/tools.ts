@@ -24,6 +24,8 @@
  * anchor onto its match as `hash` — the value channel, which is also the only one a nested
  * `run_code` dispatch receives — and this module's renderer turns those rows into the shared
  * search page. This module never serves: anchors stay owned by that one seam.
+ * In the `native` output format the tool serves no anchors: the hook passes the value through
+ * untouched and the renderer always returns the line-numbered text, ignoring any `hash`.
  *
  * @module dsh-hashline-edit/rg/tools
  */
@@ -37,6 +39,7 @@ import {
   type ValueSchemaSpec,
 } from "@deepseek-ai/dsh-tools";
 
+import { DEFAULT_OUTPUT_FORMAT, type OutputFormat } from "../output-format.js";
 import { resolveToolContext } from "../tools/context.js";
 import {
   buildRgCommand,
@@ -72,6 +75,14 @@ const DESCRIPTION = [
   "Search file contents with a ripgrep regular expression, executed by the `rg` on PATH (ripgrep's own config and ignore rules apply). Returns matching lines with line numbers, grouped by file.",
   "This tool is `rg`: use it — not a shell `grep` or `rg` command — for file-content search. Matching defaults to ripgrep's smart case; `ignoreCase`, `fixedStrings` and `wordMatch` change how the pattern matches, and `hidden`/`noIgnore` widen which files are searched.",
   "When the `read` switch is on, every matched line is served and leased: a direct call returns the shared `HASH│content` search page, and inside `run_code` each match carries its anchor in `hash`, so the following `edit` or `apply_patch` needs no separate `read`.",
+  "Expected states — no `rg` on PATH, a rejected pattern, an unreadable target, the 30 s budget — come back as text guidance, not as an error.",
+].join("\n\n");
+
+/** The model-facing tool description when the native output format serves no anchors. */
+const DESCRIPTION_NATIVE = [
+  "Search file contents with a ripgrep regular expression, executed by the `rg` on PATH (ripgrep's own config and ignore rules apply). Returns line-numbered text grouped by file: a `Found N matches` header, then each file path and its `Line N: content` rows.",
+  "This tool is `rg`: use it — not a shell `grep` or `rg` command — for file-content search. Matching defaults to ripgrep's smart case; `ignoreCase`, `fixedStrings` and `wordMatch` change how the pattern matches, and `hidden`/`noIgnore` widen which files are searched.",
+  "This output format serves no hash anchors and leases no rows, so matches cannot be targeted by `edit` anchors or `apply_patch` identity hunks: edit by text (`old_string`/`new_string` in `edit`, or a fragment hunk in `apply_patch`). Call `read` when you need surrounding context.",
   "Expected states — no `rg` on PATH, a rejected pattern, an unreadable target, the 30 s budget — come back as text guidance, not as an error.",
 ].join("\n\n");
 
@@ -162,6 +173,11 @@ export interface RgToolOptions {
     | undefined;
   /** Per-call wall clock budget; defaults to {@link RG_TIMEOUT_MS}. */
   readonly timeoutMs?: number | undefined;
+  /**
+   * The configured output format; `native` renders unanchored line-numbered text and serves
+   * no anchors. Absent keeps `anchored`.
+   */
+  readonly outputFormat?: OutputFormat | undefined;
 }
 
 /** Guidance for a machine with no runnable `rg`. */
@@ -221,12 +237,16 @@ function outcomeFor(run: RgRunResult, cwd: string, timeoutMs: number): RgOutput 
 }
 
 /**
- * The model-facing text of one `rg` result: guidance when the search did not run, the shared
- * anchored search page when every match carries its served anchor, and the line-numbered
- * fallback otherwise (an unserved search, or a value recorded before anchors existed).
+ * The model-facing text of one `rg` result: guidance when the search did not run; in the anchored
+ * format the shared anchored search page when every match carries its served anchor and the
+ * line-numbered fallback otherwise (an unserved search, or a value recorded before anchors
+ * existed); in the native format always the line-numbered text, ignoring any `hash`.
  */
-function rgText(value: RgOutput): string {
+function rgText(value: RgOutput, outputFormat: OutputFormat): string {
   if (value.note !== undefined) return value.note;
+  // WHY: the native format promises no anchors, so a stale `hash` on a value (a replayed or
+  // WHY: foreign payload) must never leak an anchored page; the line-numbered text is the page.
+  if (outputFormat === "native") return formatRgText(value.matches);
   const rows = anchoredRows(value.matches);
   return rows === undefined ? formatRgText(value.matches) : grepRowsPage(rows);
 }
@@ -266,16 +286,17 @@ function presentCall(args: { pattern: string; path?: string; include?: string })
  */
 export function buildRgTool(options: RgToolOptions = {}): ToolDefinition {
   const timeoutMs = options.timeoutMs ?? RG_TIMEOUT_MS;
+  const outputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
   return defineTool({
     name: RG_TOOL_NAME,
-    description: DESCRIPTION,
+    description: outputFormat === "native" ? DESCRIPTION_NATIVE : DESCRIPTION,
     parameters: PARAMETERS,
     // WHY: the spawn timer reports its own timeout as guidance, so the cooperative budget must
     // WHY: never preempt that message — it only backstops a run that never settles.
     timeoutMs: timeoutMs + CALL_TIMEOUT_MARGIN_MS,
     output: {
       schema: OUTCOME_SCHEMA,
-      render: (_args, value) => [{ type: "text", text: rgText(value) }],
+      render: (_args, value) => [{ type: "text", text: rgText(value, outputFormat) }],
       presentationMeta: (_args, value) => rgMeta(value.matches, value.note !== undefined),
     },
     async execute(args, exec) {

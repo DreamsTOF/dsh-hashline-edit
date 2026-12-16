@@ -12,7 +12,7 @@
 # and the plugin re-mounts every live agent with the new switches — no reload and no
 # restart. Every tool registers on each agent's own scope, never at root, so a
 # switch can never leave a stale tool behind for the agents to inherit.
-# Defaults: read on, apply_patch on, edit off, rg on, writeAutoRead off.
+# Defaults: read on, apply_patch on, edit off, rg on, writeAutoRead off, outputFormat anchored.
 # `rg` registers an `rg` tool over the system `rg` and disables the built-in `grep` (and its
 # brief); the tool's matches keep the built-in value shape, so the read switch's grep view still
 # serves them as bare `HASH│content` rows — written onto each match's `hash`, so a nested `run_code`
@@ -36,4 +36,9 @@
         # so the next `edit` needs no `read`; off by default (the write returns the native one-line
         # success) because the whole-file page is context the call did not ask for.
         writeAutoRead: false
+        # `outputFormat` picks how every anchor-producing surface renders: `anchored` (default)
+        # serves `HASH│content` rows and leases them; `native` serves no anchors — `read` returns
+        # the native line-numbered page, rg returns line-numbered text, the shell/grep views pass
+        # through unanchored output, and `writeAutoRead` appends the native page.
+        outputFormat: anchored
         tools: true

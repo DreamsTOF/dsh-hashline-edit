@@ -16,6 +16,7 @@
  */
 import type { Context } from "@deepseek-ai/cordis";
 
+import type { OutputFormat } from "./output-format.js";
 import { loadGuide } from "../src/prompts.js";
 
 /** One overridable tool section. */
@@ -26,8 +27,8 @@ export interface GuidanceSection {
   readonly defaultOrder: number;
   /** The `systemPrompt.getSectionOrder` slot this section shadows, when one exists. */
   readonly orderName?: "TOOL_READ" | "TOOL_WRITE" | "TOOL_EDIT" | "TOOL_APPLY_PATCH" | "TOOL_GREP";
-  /** The compiled default text. */
-  renderDefault(): string;
+  /** The compiled default text for the given output format (anchored when omitted). */
+  renderDefault(format?: OutputFormat): string;
 }
 
 /**
@@ -46,42 +47,82 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
     name: "tool:read",
     defaultOrder: 1100,
     orderName: "TOOL_READ",
-    renderDefault: () => guidanceText("", loadGuide("../prompts/read-guidelines.md")),
+    renderDefault: (format) =>
+      guidanceText(
+        "",
+        loadGuide(
+          format === "native"
+            ? "../prompts/read-guidelines-native.md"
+            : "../prompts/read-guidelines.md",
+        ),
+      ),
   },
   {
     name: "tool:rg",
     // WHY: this tool replaces the native grep, so its brief belongs in that tool's prompt slot.
     defaultOrder: 1500,
     orderName: "TOOL_GREP",
-    renderDefault: () => guidanceText("", loadGuide("../prompts/rg-guidelines.md")),
+    renderDefault: (format) =>
+      guidanceText(
+        "",
+        loadGuide(
+          format === "native"
+            ? "../prompts/rg-guidelines-native.md"
+            : "../prompts/rg-guidelines.md",
+        ),
+      ),
   },
   {
     name: "tool:write",
     defaultOrder: 1300,
     orderName: "TOOL_WRITE",
-    renderDefault: () => guidanceText("", loadGuide("../prompts/write-guidelines.md")),
+    renderDefault: (format) =>
+      guidanceText(
+        "",
+        loadGuide(
+          format === "native"
+            ? "../prompts/write-guidelines-native.md"
+            : "../prompts/write-guidelines.md",
+        ),
+      ),
   },
   {
     name: "tool:apply_patch",
     defaultOrder: 1350,
     orderName: "TOOL_APPLY_PATCH",
-    renderDefault: () => guidanceText("", loadGuide("../prompts/apply-patch-guidelines.md")),
+    renderDefault: (format) =>
+      guidanceText(
+        "",
+        loadGuide(
+          format === "native"
+            ? "../prompts/apply-patch-guidelines-native.md"
+            : "../prompts/apply-patch-guidelines.md",
+        ),
+      ),
   },
   {
     name: "tool:edit",
     defaultOrder: 1360,
     orderName: "TOOL_EDIT",
-    renderDefault: () => guidanceText("", loadGuide("../prompts/edit-guidelines.md")),
+    renderDefault: (format) =>
+      guidanceText(
+        "",
+        loadGuide(
+          format === "native"
+            ? "../prompts/edit-guidelines-native.md"
+            : "../prompts/edit-guidelines.md",
+        ),
+      ),
   },
 ];
 
 const SECTION_BY_NAME = new Map(GUIDANCE_SECTIONS.map((section) => [section.name, section]));
 
 /** Render the compiled default text for one section. */
-export function renderSectionDefault(name: string): string {
+export function renderSectionDefault(name: string, format?: OutputFormat): string {
   const section = SECTION_BY_NAME.get(name);
   if (section === undefined) throw new Error(`unknown guidance section: ${name}`);
-  return section.renderDefault();
+  return section.renderDefault(format);
 }
 
 /** The slice of the `systemPrompt` service this module uses. */
@@ -132,6 +173,8 @@ export interface GuidanceToggles {
   readonly edit: boolean;
   /** Whether the system-`rg` search tool registered; absent keeps its section dark. */
   readonly rg?: boolean;
+  /** The output format the tools serve; absent keeps the anchored guidance. */
+  readonly outputFormat?: OutputFormat;
 }
 
 /** Whether one section belongs to an enabled tool. */
@@ -165,6 +208,7 @@ export function registerGuidanceSections(
   }
   const orderFor = orderResolver(registry);
   const disposers: Array<() => void> = [];
+  const format = enabled?.outputFormat;
   for (const section of GUIDANCE_SECTIONS) {
     if (!sectionEnabled(section.name, enabled)) continue;
     try {
@@ -172,7 +216,7 @@ export function registerGuidanceSections(
         registry.section({
           name: section.name,
           order: orderFor(section),
-          text: section.renderDefault(),
+          text: section.renderDefault(format),
         }),
       );
     } catch (error) {

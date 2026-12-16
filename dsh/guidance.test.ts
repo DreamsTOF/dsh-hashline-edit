@@ -44,6 +44,63 @@ describe("compiled defaults", () => {
     }
   });
 
+  it("renders bullets only for every section in the native format too", () => {
+    for (const section of GUIDANCE_SECTIONS) {
+      const text = section.renderDefault("native");
+      expect(text.length).toBeGreaterThan(0);
+      expect(text.startsWith("- ")).toBe(true);
+      expect(text).not.toContain("\n\n");
+    }
+  });
+
+  it("defaults renderSectionDefault to the anchored guidance", () => {
+    for (const name of ["tool:read", "tool:rg", "tool:write", "tool:apply_patch", "tool:edit"]) {
+      expect(renderSectionDefault(name)).toBe(renderSectionDefault(name, "anchored"));
+    }
+  });
+
+  it("switches read guidance to the native page contract", () => {
+    const anchored = renderSectionDefault("tool:read");
+    const native = renderSectionDefault("tool:read", "native");
+    expect(native).not.toBe(anchored);
+    expect(anchored).toContain("HASH│content");
+    expect(native).not.toContain("HASH│content");
+    expect(native).toContain("no hash anchors");
+    expect(native).toContain("native line-numbered page");
+  });
+
+  it("switches rg guidance to unanchored line-numbered output", () => {
+    const anchored = renderSectionDefault("tool:rg");
+    const native = renderSectionDefault("tool:rg", "native");
+    expect(native).not.toBe(anchored);
+    expect(anchored).toContain("HASH│content");
+    expect(native).not.toContain("HASH│content");
+    expect(native).toContain("serves no hash anchors");
+    expect(native).toContain("line-numbered text");
+  });
+
+  it("switches write guidance to the native result contract", () => {
+    const anchored = renderSectionDefault("tool:write");
+    const native = renderSectionDefault("tool:write", "native");
+    expect(native).not.toBe(anchored);
+    expect(anchored).toContain("HASH│content");
+    expect(native).not.toContain("HASH│content");
+    expect(native).toContain("no anchors come back with it");
+    expect(native).toContain("native-format read page");
+  });
+
+  it("switches apply_patch and edit guidance to plain-text variants", () => {
+    for (const name of ["tool:apply_patch", "tool:edit"]) {
+      const anchored = renderSectionDefault(name);
+      const native = renderSectionDefault(name, "native");
+      expect(native).not.toBe(anchored);
+    }
+    expect(renderSectionDefault("tool:apply_patch", "native")).not.toContain("served beats text");
+    expect(renderSectionDefault("tool:apply_patch", "native")).toContain("fragment hunks");
+    expect(renderSectionDefault("tool:edit", "native")).toContain("old_string");
+    expect(renderSectionDefault("tool:apply_patch")).toContain("served beats text");
+  });
+
   it("steers the model toward served-anchor identity hunks in the guidelines", () => {
     const text = renderSectionDefault("tool:apply_patch");
     expect(text).toContain("- apply_patch: an identity hunk is");
@@ -69,6 +126,36 @@ describe("registerGuidanceSections (static bundled text)", () => {
     }
     expect(typeof dispose).toBe("function");
     dispose();
+  });
+
+  it("registers the native guidance text when outputFormat is native", () => {
+    const { registry, registered } = fakeRegistry();
+    registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
+      read: true,
+      applyPatch: true,
+      edit: true,
+      rg: true,
+      outputFormat: "native",
+    });
+    for (const name of ["tool:read", "tool:rg", "tool:write", "tool:apply_patch", "tool:edit"]) {
+      const row = registered.find((section) => section.name === name);
+      expect(row?.text).toBe(renderSectionDefault(name, "native"));
+      expect(row?.text).not.toBe(renderSectionDefault(name));
+    }
+  });
+
+  it("registers the anchored guidance text for the anchored format", () => {
+    const { registry, registered } = fakeRegistry();
+    registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
+      read: true,
+      applyPatch: true,
+      edit: true,
+      rg: true,
+      outputFormat: "anchored",
+    });
+    for (const section of registered) {
+      expect(section.text).toBe(renderSectionDefault(section.name, "anchored"));
+    }
   });
 
   it("honors the enabled toggles", () => {

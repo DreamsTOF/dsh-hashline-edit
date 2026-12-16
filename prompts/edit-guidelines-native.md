@@ -1,0 +1,7 @@
+- edit: use `{ old_string, new_string }` for each change: `old_string` must be an exact fragment that occurs exactly once in the file, and the replacement is character-for-character. Zero or multiple matches refuse with `E_UNIQUE_MATCH` and write nothing; keep the fragment short and unique.
+- edit: one call targets one `file` in one transaction — batch all N changes to that file as N items in the same call; items apply in order, each to the result of the previous, and different target files use parallel `edit` calls.
+- edit: `new_string: ""` deletes the matched text; there is no separate delete form for a string item.
+- edit: this native output format serves no anchors — `read`, `rg` and the shell/grep views do not produce them — so text replacement is the primary path. Anchored items stay available only when this session already holds anchors, for example from a previous mutation result or a rejection that returned rows.
+- edit: a rejected call writes nothing; a successful call returns a diff with fresh anchors for the changed lines, which can then be used by later anchored items in this session.
+- edit: the served hash-echo refusal still guards anchored `text`/`expand` items; the plain-text `old_string`/`new_string` path is checked by its own exact-once match, not by served rows, so paste `HASH│content` only when it is genuinely the file content you mean.
+- edit: `write` is the whole-file path — use `write` to create a new file or replace every line, never `edit`.

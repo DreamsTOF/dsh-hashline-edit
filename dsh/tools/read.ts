@@ -30,6 +30,9 @@
  *   unchanged file adopts its committed snapshot and reuses its anchors; a moved
  *   identity re-materializes, and a lying identity still falls back to the
  *   content hash.
+ * - `outputFormat: "native"` switches the default page to the host's native line-numbered
+ *   format (`./read-native.ts`): no anchors, no leases and no expansion; `folded` falls back
+ *   to the native page behind one note.
  * @module dsh-hashline-edit/tools/read
  */
 
@@ -105,6 +108,7 @@ import {
 import { splitLines, visLines } from "../../src/utils.js";
 import { valAccess } from "../../src/validation.js";
 import { resolveToolContext, upstreamContext } from "./context.js";
+import { DEFAULT_OUTPUT_FORMAT, type OutputFormat } from "../output-format.js";
 
 import {
   admitFoldedRequest,
@@ -113,10 +117,22 @@ import {
   type FoldedUnavailable,
 } from "./read-folded.js";
 import { readPageFor, type ReadPageMetadata } from "./read-page.js";
+import { renderNativeReadPage, type NativeReadPage } from "./read-native.js";
 /** dsh tool name; the agent-layer registration shadows the preset's built-in `read`. */
 const READ_TOOL_NAME = "read";
 
-const READ_DESCRIPTION = loadP("../prompts/read-description.md");
+const READ_DESCRIPTIONS: Record<OutputFormat, string> = {
+  anchored: loadP("../prompts/read-description.md"),
+  native: loadP("../prompts/read-description-native.md"),
+};
+
+/** The `mode` parameter's description for each output format. */
+const READ_MODE_DESCRIPTIONS: Record<OutputFormat, string> = {
+  anchored:
+    "`served` (default) returns `HASH│content` rows and records them as served; `verbatim` returns plain text with no anchors; `folded` returns the file's structural skeleton — one anchored row per syntax item — and always covers the whole file.",
+  native:
+    "`served` (default) returns the native line-numbered page (`<path>`/`<type>`/`<content>`, `N: content` rows, native footer) and serves no anchors; `verbatim` returns plain text with no line numbers, still bounded by the same 2000-line / 50 KB page caps; `folded` requires anchors, so it falls back to the native page with a note.",
+};
 /** The modes `read` accepts; `served` is the default and the only one a window page consumes. */
 const READ_MODES = ["served", "verbatim", "folded"] as const;
 
@@ -150,6 +166,11 @@ export interface ReadToolOptions {
    * same no-provider behavior as `src/read.ts` without `options.spanProvider`.
    */
   readonly spanProvider?: SpanProvider;
+  /**
+   * The configured output format. `native` renders the host's native line-numbered page and
+   * serves no anchors; absent keeps the shipped `anchored` behavior.
+   */
+  readonly outputFormat?: OutputFormat;
 }
 
 /**
@@ -630,6 +651,7 @@ async function readAndServe(
   rawArgs: unknown,
   exec: ToolRunContext,
   spanProvider: SpanProvider | undefined,
+  outputFormat: OutputFormat,
 ): Promise<ReadResult> {
   const ctx = resolveToolContext(exec);
   const raw = rawArgs as RawReadParams;
@@ -664,7 +686,7 @@ async function readAndServe(
       if (preloaded.kind !== "text") return undefined;
       return decodeNormText(request.file, ctx.cwd, {
         ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
-        ...(mode === "served" ? { maxLines: SERVED_MAX_LINES } : {}),
+        ...(mode === "served" && outputFormat === "anchored" ? { maxLines: SERVED_MAX_LINES } : {}),
         preloadedFile: preloaded,
         ...(deps.coreIo === undefined ? {} : { io: deps.coreIo }),
       });
@@ -673,6 +695,22 @@ async function readAndServe(
   };
 
   if (folded !== undefined) {
+    // WHY: a folded skeleton exists only to carry anchors; in native format it falls back
+    // WHY: to the native page behind one note instead of serving rows the format promised not to.
+    if (outputFormat === "native") {
+      const native = await readAndServe(
+        deps,
+        { path: request.file, mode: "served" },
+        exec,
+        spanProvider,
+        outputFormat,
+      );
+      return {
+        text: `${foldedUnavailableNote("native_format", "native")}\n\n${native.text}`,
+        ...(native.warning === undefined ? {} : { warning: native.warning }),
+        ...(native.presentation === undefined ? {} : { presentation: native.presentation }),
+      };
+    }
     return foldedReadPage({
       deps,
       exec,
@@ -682,7 +720,12 @@ async function readAndServe(
       normalized,
       spanProvider,
       foldDepth: folded.foldDepth,
+      outputFormat,
     });
+  }
+
+  if (outputFormat === "native" && mode === "served") {
+    return nativeReadPage({ deps, exec, ctx, request, normalized });
   }
 
   const wantsAnchor = request.windows?.some((window) => window.kind === "anchor") === true;
@@ -781,6 +824,7 @@ interface FoldedReadInput {
   readonly normalized: () => Promise<NormText | undefined>;
   readonly spanProvider: SpanProvider | undefined;
   readonly foldDepth: number;
+  readonly outputFormat: OutputFormat;
 }
 
 /**
@@ -793,13 +837,14 @@ interface FoldedReadInput {
  * the fallback page is a second implementation.
  */
 async function foldedReadPage(input: FoldedReadInput): Promise<ReadResult> {
-  const { deps, exec, ctx, request, absolutePath, spanProvider } = input;
+  const { deps, exec, ctx, request, absolutePath, spanProvider, outputFormat } = input;
   const fallback = async (reason: FoldedUnavailable): Promise<ReadResult> => {
     const served = await readAndServe(
       deps,
       { path: request.file, mode: "served" },
       exec,
       spanProvider,
+      outputFormat,
     );
     return {
       text: `${foldedUnavailableNote(reason)}\n\n${served.text}`,
@@ -909,6 +954,93 @@ function readPresentationFor(
   };
 }
 
+/** What one native-format read needs from the call it belongs to. */
+interface NativeReadInput {
+  readonly deps: ToolDependencies;
+  readonly exec: ToolRunContext;
+  readonly ctx: ToolContext;
+  readonly request: AdmittedRequest;
+  readonly normalized: () => Promise<NormText | undefined>;
+}
+
+/**
+ * Render one `outputFormat: "native"` read: the host's native line-numbered page, with no
+ * anchors, no leases, no snapshot and no read expansion. The only write is the host
+ * observation, so a built-in `write` over this file still sees it as read.
+ */
+async function nativeReadPage(input: NativeReadInput): Promise<ReadResult> {
+  const { deps, exec, ctx, request, normalized } = input;
+  const text = await normalized();
+  if (text === undefined) {
+    throw new Error("native read: the admitted target is not text");
+  }
+  const wantsAnchor = request.windows?.some((window) => window.kind === "anchor") === true;
+  let resolver: AnchorResolver | undefined;
+  if (wantsAnchor) {
+    const store = await loadHashStore();
+    resolver = {
+      sessionKey: ctx.sessionKey,
+      absolutePath: text.absolutePath,
+      normalized: text.normalized,
+      store,
+    };
+  }
+  const plan = planWindows(request, resolver);
+  if (plan.omittedAll) return { text: plan.warnings.join("\n") };
+  const page = renderNativeReadPage(text.absolutePath, text.normalized, plan.windows);
+  await deps.observations?.publish(text.absolutePath, exec, { signal: ctx.signal });
+  const blocks = [...(plan.warnings.length > 0 ? [plan.warnings.join("\n")] : []), page.text];
+  const presentation = nativePresentationFor(page, request);
+  return {
+    text: blocks.join("\n\n"),
+    page: nativePageMetadata(page),
+    ...(presentation === undefined ? {} : { presentation }),
+  };
+}
+
+/** Project a native page into the structured `page` value the read schema declares. */
+function nativePageMetadata(page: NativeReadPage): ReadPageMetadata {
+  return {
+    offset: page.offset,
+    totalLines: page.totalLines,
+    ...(page.shownRange === undefined ? {} : { shownRange: page.shownRange }),
+    ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
+    ...(page.truncatedBy === undefined ? {} : { truncatedBy: page.truncatedBy }),
+    complete: page.complete,
+  };
+}
+
+/**
+ * Project a native page into the read card payload: every shown line once, in file order,
+ * capped at the same card budgets a served read uses.
+ */
+function nativePresentationFor(
+  page: NativeReadPage,
+  request: AdmittedRequest,
+): ReadPresentation | undefined {
+  const only = page.windows.length === 1 ? page.windows[0] : undefined;
+  if (
+    page.lines.length === 0 &&
+    (only?.outOfRange === true ||
+      page.totalLines > 0 ||
+      page.windows.some((window) => window.outOfRange))
+  ) {
+    return undefined;
+  }
+  const byNumber = new Map<number, string>();
+  for (const line of page.lines) byNumber.set(line.number, line.text);
+  const shown = [...byNumber.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([number, text]) => ({ number, text: capPresentationLine(text) }));
+  const capped = shown.slice(0, MAX_PRESENTATION_LINES);
+  return {
+    path: request.file,
+    offset: capped[0]?.number ?? page.offset,
+    lines: capped,
+    totalLines: page.totalLines,
+  };
+}
+
 /**
  * Narrow persisted metadata back to the card payload, applying the same shape gate the built-in
  * Web Client applies: a malformed payload is absent, never half-rendered.
@@ -948,9 +1080,10 @@ export function buildReadTool(
   options: ReadToolOptions = {},
 ): ToolDefinition {
   const { spanProvider } = options;
+  const outputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
   return defineTool({
     name: READ_TOOL_NAME,
-    description: READ_DESCRIPTION,
+    description: READ_DESCRIPTIONS[outputFormat],
     parameters: {
       path: {
         type: "string",
@@ -1008,13 +1141,12 @@ export function buildReadTool(
       mode: {
         type: "string",
         enum: READ_MODES,
-        description:
-          "`served` (default) returns `HASH│content` rows and records them as served; `verbatim` returns plain text with no anchors; `folded` returns the file's structural skeleton — one anchored row per syntax item — and always covers the whole file.",
+        description: READ_MODE_DESCRIPTIONS[outputFormat],
       },
       foldDepth: {
         type: "number",
         description:
-          "Folded mode only: how deeply the skeleton nests, 1-3 (default 1). 1 keeps top-level items and each value reaches one level deeper. Refused unless `mode` is `folded`.",
+          "Folded mode only: how deeply the skeleton nests, 1-3 (default 1). 1 keeps top-level items and each value reaches one level deeper. Refused unless `mode` is `folded`; in native output format a folded read falls back to the native page with a note.",
       },
     },
     output: {
@@ -1107,14 +1239,14 @@ export function buildReadTool(
       const metrics = deps.metrics;
       if (metrics === undefined) {
         try {
-          return await readAndServe(deps, args, exec, spanProvider);
+          return await readAndServe(deps, args, exec, spanProvider, outputFormat);
         } catch (error) {
           throw withPayloadSubject(error, "read");
         }
       }
       const elapsed = stopwatch();
       try {
-        const value = await readAndServe(deps, args, exec, spanProvider);
+        const value = await readAndServe(deps, args, exec, spanProvider, outputFormat);
         metrics.record({
           tool: "read",
           ok: true,

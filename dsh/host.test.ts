@@ -434,4 +434,15 @@ describe("dsh-hashline-edit host plugin", () => {
     };
     expect(() => apply(root.context)).not.toThrow();
   });
+  it("resolves outputFormat with a volatile value and the anchored default", () => {
+    expect(resolveSwitches({}).outputFormat).toBe("anchored");
+    expect(resolveSwitches({ outputFormat: "native" }).outputFormat).toBe("native");
+    expect(resolveSwitches({ outputFormat: "bogus" as never }).outputFormat).toBe("anchored");
+    expect(resolveSwitches({ outputFormat: { get: () => "native" } as never }).outputFormat).toBe(
+      "native",
+    );
+    expect(resolveSwitches({ outputFormat: { get: () => 7 } as never }).outputFormat).toBe(
+      "anchored",
+    );
+  });
 });

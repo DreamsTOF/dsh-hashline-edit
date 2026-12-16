@@ -24,6 +24,7 @@ import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { createEditTool } from "../../src/edit-tool.js";
 import { prepareEditArguments } from "../../src/payload-contract.js";
 import { loadP } from "../../src/prompts.js";
+import { DEFAULT_OUTPUT_FORMAT, type OutputFormat } from "../output-format.js";
 import type { SandboxArgs, SandboxDecision, ToolDependencies } from "../contracts.js";
 import type { SpanProvider } from "../../src/read-expansion/span-expansion.js";
 import { stopwatch } from "../metrics/events.js";
@@ -226,6 +227,57 @@ const EDIT_PARAMETERS = {
   },
 } as const;
 
+/** Item-level schema descriptions for the plain-text (`native`) editing contract. */
+const EDIT_PARAMETERS_NATIVE = {
+  ...EDIT_PARAMETERS,
+  edits: {
+    ...EDIT_PARAMETERS.edits,
+    items: {
+      ...EDIT_PARAMETERS.edits.items,
+      properties: {
+        ...EDIT_PARAMETERS.edits.items.properties,
+        anchor_from: {
+          ...EDIT_PARAMETERS.edits.items.properties.anchor_from,
+          description:
+            "Bare hash anchor of the first range line; use an anchored item only when this session already holds anchors (a mutation result or a rejection that returned rows). Native output format serves no anchors: prefer old_string/new_string.",
+        },
+        anchor_to: {
+          ...EDIT_PARAMETERS.edits.items.properties.anchor_to,
+          oneOf: [
+            {
+              ...EDIT_PARAMETERS.edits.items.properties.anchor_to.oneOf[0],
+              description:
+                "Bare hash anchor of the last range line; only with anchor_from and only for anchors already held",
+            },
+            EDIT_PARAMETERS.edits.items.properties.anchor_to.oneOf[1],
+          ],
+        },
+        old_string: {
+          ...EDIT_PARAMETERS.edits.items.properties.old_string,
+          oneOf: [
+            {
+              ...EDIT_PARAMETERS.edits.items.properties.old_string.oneOf[0],
+              description:
+                "Exact text to replace; it must occur exactly once in the file. This is the primary payload in native output format",
+            },
+            EDIT_PARAMETERS.edits.items.properties.old_string.oneOf[1],
+          ],
+        },
+        new_string: {
+          ...EDIT_PARAMETERS.edits.items.properties.new_string,
+          oneOf: [
+            {
+              ...EDIT_PARAMETERS.edits.items.properties.new_string.oneOf[0],
+              description: 'Replacement text for old_string (use "" to delete the matched text)',
+            },
+            EDIT_PARAMETERS.edits.items.properties.new_string.oneOf[1],
+          ],
+        },
+      },
+    },
+  },
+} as const;
+
 /**
  * Every file one edit call writes, in write order with the call's own `file` first. One call edits
  * one file, so the call's `file` is always the target; a `cut` reference may name a second served
@@ -256,7 +308,10 @@ function writtenMemberFiles(admitted: Record<string, unknown>): string[] {
 }
 
 /** The tool description; the prompt source is `prompts/edit.md`, read at load time. */
-const EDIT_TOOL_DESCRIPTION = loadP("../prompts/edit.md");
+const EDIT_TOOL_DESCRIPTIONS: Record<OutputFormat, string> = {
+  anchored: loadP("../prompts/edit.md"),
+  native: loadP("../prompts/edit-native.md"),
+};
 
 /**
  * Optional seams of the dsh edit adapter; `spanProvider` overrides the AST span provider an
@@ -264,6 +319,11 @@ const EDIT_TOOL_DESCRIPTION = loadP("../prompts/edit.md");
  */
 export interface EditToolOptions {
   spanProvider?: SpanProvider;
+  /**
+   * The configured output format. `native` selects the plain-text replacement description and
+   * parameter help; absent keeps the shipped `anchored` contract.
+   */
+  outputFormat?: OutputFormat;
 }
 
 /**
@@ -276,6 +336,7 @@ export function buildEditTool(
   deps: ToolDependencies,
   options: EditToolOptions = {},
 ): ToolDefinition {
+  const outputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
   const tool = createEditTool(
     options.spanProvider === undefined ? {} : { spanProvider: options.spanProvider },
   );
@@ -283,8 +344,11 @@ export function buildEditTool(
 
   return defineTool({
     name: EDIT_TOOL_NAME,
-    description: EDIT_TOOL_DESCRIPTION,
-    parameters: { ...EDIT_PARAMETERS, ...sandboxFields },
+    description: EDIT_TOOL_DESCRIPTIONS[outputFormat],
+    parameters: {
+      ...(outputFormat === "native" ? EDIT_PARAMETERS_NATIVE : EDIT_PARAMETERS),
+      ...sandboxFields,
+    },
     output: HASHLINE_RESULT_OUTPUT,
     // WHY: the pending card shows the call's INTENT, the only thing a call-time presenter can know:
     // WHY: each literal item's replacement text, with `oldText: null` because an anchored span's

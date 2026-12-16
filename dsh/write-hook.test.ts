@@ -22,12 +22,20 @@ import type {
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { resolveTarget } from "../src/fs-write.js";
+import { loadHashStore } from "../src/hash-store.js";
 import { canonDigest, initHasher } from "../src/hashline/hash-identity.js";
-import { createSessionHandle } from "../src/served-session/index.js";
+import { createSessionHandle, loadLeases } from "../src/served-session/index.js";
+import {
+  clearAllServedRefusalsForTest,
+  trackServedWriteRefusal,
+} from "../src/served-session/serve-render.js";
+import { getSnapshot } from "../src/snapshot-store/index.js";
 import type { FileIO } from "./contracts.js";
+import type { OutputFormat } from "./output-format.js";
 import { createLocalFileIO } from "./fs.js";
 import {
   AUTO_READ_HEADING,
+  NATIVE_AUTO_READ_HEADING,
   createWriteHooks,
   defaultWriteHookDeps,
   registerWriteHook,
@@ -97,6 +105,7 @@ interface DepsOptions {
   canonDigests?: readonly (string | null)[];
   autoRead?: string | Error;
   autoReadEnabled?: boolean;
+  outputFormat?: OutputFormat;
   resolvePath?: (rawPath: string, cwd: string) => Promise<string>;
   loadFails?: boolean;
 }
@@ -114,6 +123,7 @@ function fakeDeps(options: DepsOptions = {}): {
   };
   const deps: WriteHookDeps = {
     autoReadEnabled: options.autoReadEnabled !== false,
+    ...(options.outputFormat === undefined ? {} : { outputFormat: options.outputFormat }),
     async resolvePath(rawPath, cwd) {
       calls.resolve += 1;
       return options.resolvePath === undefined
@@ -302,6 +312,40 @@ describe("post-execute: anchored auto-read", () => {
   });
 });
 
+describe("post-execute: native auto-read", () => {
+  it("appends the auto-read block under the native heading", async () => {
+    const { deps } = fakeDeps({ autoRead: "NATIVE PAGE", outputFormat: "native" });
+    const hooks = createWriteHooks(deps);
+    const decision = await hooks.postExecute(fakeExec(), successResult("written"), acceptDecision);
+    expect(decision.kind).toBe("accept");
+    if (decision.kind !== "accept") throw new Error("expected accept");
+    expect(decision.content).toEqual([
+      { type: "text", text: "written" },
+      { type: "text", text: `\n\n${NATIVE_AUTO_READ_HEADING}\nNATIVE PAGE` },
+    ]);
+    expect(NATIVE_AUTO_READ_HEADING).not.toBe(AUTO_READ_HEADING);
+    expect(
+      defaultWriteHookDeps(() => {}, createLocalFileIO(), undefined, {
+        outputFormat: "native",
+      }).outputFormat,
+    ).toBe("native");
+    expect(defaultWriteHookDeps(() => {}, createLocalFileIO()).outputFormat).toBe("anchored");
+  });
+
+  it("returns the native one-line success untouched when the auto-read switch is off", async () => {
+    const { deps, calls } = fakeDeps({ autoReadEnabled: false, outputFormat: "native" });
+    const hooks = createWriteHooks(deps);
+    const next: PostToolDecision = {
+      kind: "accept",
+      content: [{ type: "text", text: "wrote a.txt" }],
+    };
+    const decision = await hooks.postExecute(fakeExec(), successResult("wrote a.txt"), () =>
+      Promise.resolve(next),
+    );
+    expect(decision).toBe(next);
+    expect(calls.autoRead).toBe(0);
+  });
+});
 describe("registerWriteHook", () => {
   it("binds both listeners on the agent scope and disposes them", async () => {
     const handlers = new Map<string, (...args: never[]) => unknown>();
@@ -390,5 +434,85 @@ describe("default dependency set over a real file", () => {
     if (guard.kind !== "deny") throw new Error("expected deny");
     expect(guard.reason).toContain("[E_SUSPICIOUS_TEXT]");
     expect(warnings).toEqual([]);
+  });
+  it("native auto-read appends the host's native page and records no served state", async () => {
+    const dir = await tempDir("dsh-write-hook-native-");
+    const path = join(dir, "notes.txt");
+    await writeFile(path, "alpha\r\nbeta\r\n", "utf-8");
+    const sessionKey = "session-write-hook-native";
+    const warnings: string[] = [];
+    const published: Array<{ path: string; options: unknown }> = [];
+    const observations = {
+      announceWrite: async (): Promise<void> => {},
+      publish: async (
+        absolutePath: string,
+        _exec?: object,
+        options?: { fresh?: boolean },
+      ): Promise<void> => {
+        published.push({ path: absolutePath, options });
+      },
+    } as unknown as NonNullable<Parameters<typeof defaultWriteHookDeps>[2]>;
+    const hooks = createWriteHooks(
+      defaultWriteHookDeps((message) => warnings.push(message), createLocalFileIO(), observations, {
+        autoReadEnabled: true,
+        outputFormat: "native",
+      }),
+    );
+    const exec = fakeExec({
+      cwd: dir,
+      args: { file_path: path, content: "alpha\r\nbeta\r\n" },
+      sessionId: sessionKey,
+    });
+
+    const decision = await hooks.postExecute(exec, successResult(), acceptDecision);
+
+    if (decision.kind !== "accept") throw new Error("expected accept");
+    const appended = decision.content?.[1];
+    expect(appended !== undefined && "text" in appended).toBe(true);
+    const text = appended !== undefined && "text" in appended ? appended.text : "";
+    const resolved = await resolveTarget(path);
+    expect(text.startsWith(`\n\n${NATIVE_AUTO_READ_HEADING}\n`)).toBe(true);
+    expect(text).not.toContain(AUTO_READ_HEADING);
+    expect(text).toContain(`<path>${resolved}</path>\n<type>file</type>\n<content>`);
+    expect(text).toContain("1: alpha\n2: beta");
+    expect(text).toContain("(End of file - total 2 lines)");
+
+    // No served state of any kind: no lease, no served rows, no epoch, no snapshot.
+    const handle = createSessionHandle(sessionKey, resolved);
+    expect(await handle.load()).toEqual([]);
+    expect(await handle.loadEpochId()).toBeUndefined();
+    const store = await loadHashStore();
+    expect(loadLeases(store, sessionKey, resolved)).toEqual([]);
+    expect(getSnapshot(store, resolved, "alpha\nbeta\n")).toBeUndefined();
+    expect(getSnapshot(store, resolved, "alpha\r\nbeta\r\n")).toBeUndefined();
+
+    // The host observation still publishes the post-write version.
+    expect(published).toHaveLength(1);
+    expect(published[0]?.path).toBe(resolved);
+    expect(published[0]?.options).toMatchObject({ fresh: true });
+    expect(warnings).toEqual([]);
+  });
+
+  it("native auto-read leaves the served refusal tally untouched", async () => {
+    clearAllServedRefusalsForTest();
+    const dir = await tempDir("dsh-write-hook-native-refusal-");
+    const path = join(dir, "notes.txt");
+    await writeFile(path, "alpha\n", "utf-8");
+    const sessionKey = "session-write-hook-native-refusal";
+    const resolved = await resolveTarget(path);
+    expect(trackServedWriteRefusal(sessionKey, resolved, "alpha")).toBe(1);
+    const hooks = createWriteHooks(
+      defaultWriteHookDeps(() => {}, createLocalFileIO(), undefined, {
+        autoReadEnabled: true,
+        outputFormat: "native",
+      }),
+    );
+    await hooks.postExecute(
+      fakeExec({ cwd: dir, args: { file_path: path, content: "alpha\n" }, sessionId: sessionKey }),
+      successResult(),
+      acceptDecision,
+    );
+    expect(trackServedWriteRefusal(sessionKey, resolved, "alpha")).toBe(2);
+    clearAllServedRefusalsForTest();
   });
 });

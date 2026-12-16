@@ -37,6 +37,12 @@ import { buildRgTool } from "./rg/tools.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
 import { mountCompactTools } from "./compact-tools.js";
+import {
+  DEFAULT_OUTPUT_FORMAT,
+  OUTPUT_FORMATS,
+  outputFormatValue,
+  type OutputFormat,
+} from "./output-format.js";
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = "dsh-hashline-edit";
@@ -60,6 +66,7 @@ export const Config = Schema.object({
   rgPath: Schema.string().default("").volatile(),
   writeAutoRead: Schema.boolean().default(false).volatile(),
   tools: Schema.boolean().default(true).volatile(),
+  outputFormat: Schema.union(OUTPUT_FORMATS).default(DEFAULT_OUTPUT_FORMAT).volatile(),
 });
 
 /** The plugin configuration the loader passes as the second `apply` argument. */
@@ -108,10 +115,18 @@ export interface PluginConfig {
 
   /**
    * Mount the vendored glob + msys_bash tools (and the shared program-output denoise)
-   * so this plugin owns the toolset. Windows x64 only, off by default so an existing
-   * profile keeps its own file tools until the bundle enables it.
+   * so this plugin owns the toolset. Defaults to true; the mount needs a real host root
+   * (an `inject`/`tools` service) and a Windows x64 platform with a vendored artefact.
    */
   tools?: boolean;
+
+  /**
+   * How every anchor-producing surface renders. `anchored` (default) serves `HASH│content`
+   * rows and leases them; `native` serves no anchors — `read` returns the native
+   * line-numbered page, `rg` returns line-numbered text, the shell/grep views pass through,
+   * and `writeAutoRead` appends the native page.
+   */
+  outputFormat?: OutputFormat;
 }
 
 /** The feature switches after the shipped defaults are applied. */
@@ -123,6 +138,7 @@ export interface ResolvedSwitches {
   readonly rgPath: string;
   readonly writeAutoRead: boolean;
   readonly tools: boolean;
+  readonly outputFormat: OutputFormat;
 }
 
 /** Read a boolean switch, unwrapping a host volatile reference when one is passed. */
@@ -172,6 +188,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     rgPath: stringValue(fields.rgPath, ""),
     writeAutoRead: switchValue(fields.writeAutoRead, false),
     tools: switchValue(fields.tools, true),
+    outputFormat: outputFormatValue(fields.outputFormat),
   };
 }
 
@@ -239,18 +256,26 @@ export function installAgentTools(
         // WHY: one read-expansion provider per agent install, so that agent's reads
         // WHY: share the provider's grammar handle cache and first-use fetch budget.
         const spanProvider = createDefaultReadSpanProvider(coreIo);
-        disposers.push(agentTools.register(buildReadTool(deps, { spanProvider })));
+        disposers.push(
+          agentTools.register(
+            buildReadTool(deps, { spanProvider, outputFormat: switches.outputFormat }),
+          ),
+        );
       }
       const registered: string[] = [];
       if (switches.applyPatch) {
-        const applyPatch = registerMutationTool(rootCtx, agent, deps, buildApplyPatchTool);
+        const applyPatch = registerMutationTool(rootCtx, agent, deps, (toolDeps) =>
+          buildApplyPatchTool(toolDeps, { outputFormat: switches.outputFormat }),
+        );
         if (applyPatch !== null) {
           registered.push(applyPatch.name);
           disposers.push(applyPatch.dispose);
         }
       }
       if (switches.edit) {
-        const edit = registerMutationTool(rootCtx, agent, deps, buildEditTool);
+        const edit = registerMutationTool(rootCtx, agent, deps, (toolDeps) =>
+          buildEditTool(toolDeps, { outputFormat: switches.outputFormat }),
+        );
         if (edit !== null) {
           registered.push(edit.name);
           disposers.push(edit.dispose);
@@ -262,6 +287,7 @@ export function installAgentTools(
         // WHY: change is seen without a re-registration.
         const rg = buildRgTool({
           resolveRg: () => resolveRgInvocation({ explicitPath: switches.rgPath }),
+          outputFormat: switches.outputFormat,
         });
         const dispose = registerToolQuietly(rootCtx, agent, rg, "rg");
         if (dispose !== undefined) disposers.push(dispose);
@@ -296,12 +322,15 @@ export function installAgentTools(
         disposers.push(
           registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations, {
             autoReadEnabled: switches.writeAutoRead,
+            outputFormat: switches.outputFormat,
           }),
         );
       }
       if (switches.read) {
         // WHY: the shell hook serves bash output through the read seam, so it follows `read`.
-        disposers.push(registerShellHook(rootCtx, agent.ctx, deps));
+        disposers.push(
+          registerShellHook(rootCtx, agent.ctx, deps, { outputFormat: switches.outputFormat }),
+        );
       }
       // WHY: registered last: the observer then sits closest to the tool body, so
       // WHY: its duration is the call itself rather than the hooks wrapped around it.
@@ -316,7 +345,6 @@ export function installAgentTools(
   });
 }
 
-/**
 /**
  * Register one mutation tool definition, keeping the rest of the toolset alive
  * when its name is already taken. A scoped registration collision is a

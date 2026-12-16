@@ -1,0 +1,6 @@
+- read: returns the native line-numbered page (`N: content` inside `<path>`/`<type>`/`<content>`, followed by a native footer); this output format serves no hash anchors, so `edit` anchors and `apply_patch` identity hunks cannot target these rows.
+- read: batch up to 16 disjoint ranges of a file in ONE call with `windows` — each using `offset`/`limit`, or `around_anchor` plus `radius` around an anchor already served in this session (unserved anchors are omitted with a warning). Each window renders as its own native page; read multiple files with parallel `read` calls, one file per call.
+- read: omit `mode` for the native page; pass `mode: "verbatim"` only for strictly read-only reference files, as `verbatim` returns plain text with no line numbers, still bounded by the same 2000-line / 50 KB page caps. `mode: "folded"` needs anchors and falls back to the native page with a note.
+- read: a page shows at most 2000 lines, truncates each line at 2000 characters and caps the numbered lines at 50 KB; continue a cut page with the `offset` its footer names.
+- read: edit by text instead of anchors — `old_string`/`new_string` in `edit`, or a fragment hunk (`@@` / `@@ <context>`) in `apply_patch`.
+- read: `read` accepts UTF-8 text files only — images, binary files, and directories are refused (`E_UNSUPPORTED_FILE`).

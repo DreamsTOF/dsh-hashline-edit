@@ -23,13 +23,15 @@ services, it belongs here.
 | `contracts.ts` | Shared lane contract: `ToolContext`, `FileIO`, `FileStat`, `SandboxArgs`, `SandboxDecision`, `SandboxController`, `ToolDependencies` (`io`, `sandbox`, optional `coreIo` and `metrics`), `ToolDefinitionFactory`. |
 | `fs.ts` | Local `node:fs/promises` implementation of `FileIO` with boundary validation (absolute path, null byte, access-mode bitmask), the two M5 `CoreReadIo` bridges (`createCoreReadIo(io)` over the local seam and `createCtxFsCoreReadIo(fs)` over a mounted `ctx.fs`), and the observation channel (`createCtxFsObservations`): `fs/observed` publication plus `fs/write-intent` dispatch, both fail-open. |
 | `sandbox.ts` | `FsSandboxController`: the `sandbox_permissions`/`justification` escalation fields, per-call policy resolution, approval choreography and denial-marker mapping. |
-| `index.ts` | Cordis plugin entry. Listens for `agent/created` and installs the enabled tools (`read`, whichever of `apply_patch`/`edit` are on, and the `rg` tool when `rg` is on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent. No tool is ever registered at root scope — the root mirrors the guidance sections only — so a switch change cannot leave a stale tool definition for an agent to inherit. One `loader/volatile-update` listener reconciles every live agent: dispose, then re-install with the new switches. |
-| `tools/` | `read` / `apply_patch` / `edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses, the per-agent read-expansion provider and the folded-view admission and page rendering (`read-folded.ts`); `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `edit.ts` admits the upstream `{ file, edits[] }` payload (including the `indent` and `expand` modifiers) and projects its diffs. |
-| `rg/` | The system-`rg` search surface, off unless the `rg` switch is on: `cli.ts` locates and spawns the `rg` executable (no shell, 30 s budget, 8 MB capture ceiling), `command.ts` owns argument admission and the `--json` transport, `view.ts` renders the model-facing text and the search-card metadata, `tools.ts` builds the `rg` definition on the native grep's value shape so the shell hook's grep view still serves the rows. |
-| `guidance.ts` | The five static prompt sections (`tool:read`, `tool:rg`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1500 / 1300 / 1350 / 1360, each bound to the harness slot it shadows (`TOOL_READ`, `TOOL_GREP`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`). Text is read from `prompts/*.md` at load time; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch. |
-| `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the anchored-row auto-read over the strict-UTF-8 read seam, and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
+| `index.ts` | Cordis plugin entry. Resolves the eight volatile keys (`read`, `applyPatch`, `edit`, `rg`, `writeAutoRead`, `tools`, `rgPath`, `outputFormat`), listens for `agent/created` and installs the enabled tools (`read`, whichever of `apply_patch`/`edit` are on, and the `rg` tool when `rg` is on) plus guidance/write/shell integration on the agent's own scope inside `agent.ctx.effect`; builds one `CoreReadIo` per agent and passes `outputFormat` to read, rg, the write hook and the shell hook. No tool is ever registered at root scope — the root mirrors the guidance sections only — so a switch change cannot leave a stale tool definition for an agent to inherit. One `loader/volatile-update` listener reconciles every live agent: dispose, then re-install with the new switches. |
+| `output-format.ts` | The two-value `outputFormat` key (`anchored` default, `native`): `OUTPUT_FORMATS`, `OutputFormat`, `DEFAULT_OUTPUT_FORMAT` and `outputFormatValue`, which unwraps a host volatile reference and falls back to `anchored`. |
+| `client/index.tsx` | The Plugins-page settings card: the five tool switches (`read`, `applyPatch`, `edit`, `rg`, `writeAutoRead`) plus a separate Output format two-segment selector (`anchored` / `native`), saved through the host row form's path operations. |
+| `tools/` | `read` / `apply_patch` / `edit` registration and payload mapping. `read.ts` also owns the strict-UTF-8 serve helpers the shell view reuses, the per-agent read-expansion provider and the folded-view admission and page rendering (`read-folded.ts`); in `outputFormat: "native"` it renders the host's line-numbered page through `read-native.ts` (`renderNativeReadPage`, the 2000-line / 2000-character / 50 KB caps and native footers) with no anchors, leases, snapshot or expansion; `apply-patch.ts` maps the one-string patch payload onto the v4 pipeline and publishes its multi-file observations; `edit.ts` admits the upstream `{ file, edits[] }` payload (including the `indent` and `expand` modifiers) and projects its diffs. |
+| `rg/` | The system-`rg` search surface, off unless the `rg` switch is on: `cli.ts` locates and spawns the `rg` executable (no shell, 30 s budget, 8 MB capture ceiling), `command.ts` owns argument admission and the `--json` transport, `view.ts` renders the model-facing text and the search-card metadata, `tools.ts` builds the `rg` definition on the native grep's value shape so the shell hook's grep view still serves the rows in `anchored` format; in `native` format the renderer always emits unanchored line-numbered text and the grep view passes through. |
+| `guidance.ts` | The five static prompt sections (`tool:read`, `tool:rg`, `tool:write`, `tool:apply_patch`, `tool:edit`) with compiled default orders 1100 / 1500 / 1300 / 1350 / 1360, each bound to the harness slot it shadows (`TOOL_READ`, `TOOL_GREP`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`). Text is read from `prompts/*.md` at load time; there are no runtime override files. Sections register only for enabled tools, with `tool:write` following either mutation switch; when `outputFormat` is `native`, every section renders from its `prompts/*-native.md` variant — `read-guidelines-native.md`, `rg-guidelines-native.md`, `write-guidelines-native.md`, `apply-patch-guidelines-native.md` and `edit-guidelines-native.md` — so the briefs describe the unanchored/plain-text contract; the anchored files remain the default. |
+| `write-hook.ts` | Built-in `write` integration: the served-echo guard plus the post-write auto-read over the strict-UTF-8 read seam (`--- Auto-read (hashline anchors) ---` with leases in `anchored`; the whole-file native page under `--- Auto-read (native format) ---` with no leases or snapshot in `native`), and the post-write `fs/observed` publication that keeps the host's read-before-write guard satisfied. |
 | `shell-view.ts` | The pwsh/bash shell-view planner: parse a whitelisted read-only file command, align its stdout to disk lines, then serve the aligned lines through the read tool's seam. |
-| `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a `grep` result with the served match rows; every failure or ambiguity passes the raw output through. |
+| `shell-hook.ts` | The `tools/post-execute` listener that rewrites a successfully captured foreground shell-view stdout with the anchored rows, and a `grep` result with the served match rows; every failure or ambiguity passes the raw output through. In `native` format it returns `next()` immediately: no rewrite, no serve/lease, no `fs/observed` and no `shell_view` metric. |
 | `host-compat.ts` | Host shim for the host-neutral utilities the core imports from pi (`formatSize`, `truncateHead`, `withFileMutationQueue`); aliased in by the dsh build only. |
 | `metrics/` | JSONL tool-call telemetry (`events.ts`), the boundary instrumentation (`instrument.ts`), the global `tools/execute` observer (`observer.ts`) and the offline summarizer (`summary.ts`). |
 | `baseline/` | Milestone measurement baselines M0–M5. |
@@ -63,20 +65,18 @@ against a fake agent context.
 
 ## Switches and mutation profiles
 
-`Config` exports six volatile keys: the booleans `read` (default `true`),
-`applyPatch` (default `true`), `edit` (default `false`), `rg` (default `true`) and
-`writeAutoRead` (default `false`), plus the string `rgPath` (default `""`).
-The host reloads the bundle row and remounts every live agent, so a switch change
-takes effect without a rebuild.
+`Config` exports eight volatile keys: the booleans `read` (default `true`), `applyPatch` (default `true`), `edit` (default `false`), `rg` (default `true`), `writeAutoRead` (default `false`) and `tools` (default `true`), the string `rgPath` (default `""`), and the two-value selector `outputFormat` (`"anchored"` default, or `"native"`). Saving a key writes the running reference and emits one instance-local `loader/volatile-update`; the plugin re-mounts the root guidance mirror and every live agent, so a change takes effect without a rebuild, reload or restart.
 
-- `read` registers the hash-anchored read and its shell/grep views.
+- `read` registers the read tool and its shell/grep views: bare `HASH│content` rows in `anchored`, the host's native line-numbered page in `native`.
 - `applyPatch` registers `apply_patch`; `edit` registers `edit`.
-- `rg` registers the system-`rg` search tool and hides the native `grep` and its brief; `rgPath` pins the executable it spawns.
-- The write hook runs when `read`, `applyPatch` or `edit` is on; `rg` and `writeAutoRead` alone do not install it.
+- `rg` registers the system-`rg` search tool and hides the native `grep` and its brief; `rgPath` pins the executable it spawns. In `anchored` the grep view serves its matches; in `native` matches stay unanchored line-numbered text and the shell/grep views pass through.
+- `outputFormat` selects `anchored` (default: bare `HASH│content` rows and leases) or `native` (no anchors: native read page, unanchored `rg` text, pass-through shell/grep views, native `writeAutoRead` page). `edit` and `apply_patch` are unchanged.
+- The write hook runs when `read`, `applyPatch` or `edit` is on; `rg` and `writeAutoRead` alone do not install it. In `native` with `writeAutoRead` on it appends the native page and leases nothing; the hash-echo guard still runs.
+- `tools` mounts the vendored `glob`/`glob_result`/`msys_bash` bundle and its program-output denoise layer; it defaults on, is Windows x64 only, and mounts only in a real host root (with `inject` and a `tools` service).
 - With both mutation switches off, no write tool is registered; the native
   editors are still hidden and the host's built-in `write` stays visible.
 
-`rgPath` is the one string key and it is not a switch: empty uses the first runnable `rg` on `PATH`, and a value pins one outside `PATH`. The five switches plus that key are the whole configuration surface: the retired `codegraph`, `codegraphPath` and `diagnostics` keys are gone from the schema, so a profile override that still names them is refused ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)).
+`rgPath` is the one string key and it is not a switch: empty uses the first runnable `rg` on `PATH`, and a value pins one outside `PATH`. The Plugins-page card exposes the five tool switches (`read`, `applyPatch`, `edit`, `rg`, `writeAutoRead`) and a separate Output format two-segment selector (`anchored` / `native`); `rgPath` and `tools` are edited in the row's config block. Those eight keys are the whole configuration surface: the retired `codegraph`, `codegraphPath` and `diagnostics` keys are gone from the schema, so a profile override that still names them is refused ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)); `outputFormat` is recorded in [ADR-0037](docs/adr/0037-output-format-native.md).
 
 The two mutation switches form the three supported profiles: apply_patch only,
 both mutation tools, or edit only.
@@ -103,8 +103,9 @@ blocks, and `tools.guard` rejects a residual binding at execution time.
 The registered tool definitions declare `presentCall`, `presentResult` and
 `output.presentationMeta`, so a host-local presentation consumer can render a
 file card or a diff card without re-reading the tool payload. The read window
-descriptor covers 400 lines and its line numbers are the plugin's own served
-rows. The apply_patch/edit hunk descriptors are capped at 24 hunks and 8 KiB per side;
+descriptor covers 400 lines and its line numbers are the lines the page rendered —
+the plugin's served rows in `anchored`, the native page's lines in `native` — and the
+apply_patch/edit hunk descriptors are capped at 24 hunks and 8 KiB per side;
 an over-budget block is dropped whole (never truncated mid-hunk), and a single
 side longer than 2048 characters ends in `… (truncated)`.
 
@@ -159,6 +160,8 @@ the model to ask the user how to handle the file. UTF-16/UTF-32 BOMs are still
 classified by kind detection and named in that refusal (`UTF-16LE encoded
 text`, …) rather than decoded.
 
+The `native` output format renders from the same normalized text, so the UTF-8-only admission, BOM stripping and CRLF→LF normalization apply unchanged.
+
 The multi-encoding governance and its `apply_patch`/`edit` staging bridge are
 gone: no `read({ encoding })` hint, no auto-guess gate, no per-target encoding
 memo, no save-side re-encode and no lossy-degrade warning. The core's own UTF-8
@@ -187,6 +190,8 @@ registry that exposes `getSectionOrder` keeps each section in the harness slot i
 shadows (`TOOL_READ`, `TOOL_GREP`, `TOOL_WRITE`, `TOOL_APPLY_PATCH`, `TOOL_EDIT`); otherwise
 the compiled default order applies.
 
+When `outputFormat` is `native`, `tool:read`, `tool:rg` and `tool:write` render from `prompts/read-guidelines-native.md`, `prompts/rg-guidelines-native.md` and `prompts/write-guidelines-native.md`; `tool:apply_patch` and `tool:edit` are unchanged. The read tool's own description and its `mode` / `foldDepth` parameter descriptions switch to `prompts/read-description-native.md`, and the `rg` tool's description switches to its native wording in `dsh/rg/tools.ts`.
+
 The `tool:apply_patch` and `tool:edit` briefs are symmetric: both address their
 own tool only, neither names or prefers the other, and both use the
 anchor width (`{{HASH_LEN}}` resolved from the build's `HASH_LEN`). The `tool:write` brief goes dark when the host's `write` is not
@@ -200,16 +205,14 @@ with two `tools` listeners:
 
 - `tools/pre-execute` runs the served-echo guard: a `write` whose payload
   reproduces a served `HASH│content` row is refused (or accepted for a literal
-  declaration), and the refusal serves the current rows.
-- `tools/post-execute` auto-reads the file on the read tool's seam (strict-UTF-8
-  admission, snapshot materialization, leases), appends the anchored rows under
-  `--- Auto-read (hashline anchors) ---` so a following `apply_patch` or `edit` needs no separate
-  `read`, then publishes `fs/observed` for the post-write version.
+  declaration), and the refusal serves the current rows. It runs unchanged in both output formats.
+- `tools/post-execute` auto-reads the written file and appends its page. In `anchored` format it reads on the read tool's seam (strict-UTF-8 admission, snapshot materialization, leases) and appends the anchored rows under `--- Auto-read (hashline anchors) ---` so a following `apply_patch` or `edit` needs no separate `read`; in `native` format it appends the whole-file native page from `dsh/tools/read-native.ts` under `--- Auto-read (native format) ---` without creating a snapshot, lease or epoch. Both formats publish `fs/observed` for the post-write version.
 
 The host's `fs-observation-policy` only lets a built-in `write` replace an
 existing file after this session has observed it. The plugin therefore publishes
-`fs/observed` after every successful `read`, `apply_patch`, `edit`, bash/grep
-view and built-in write (the last one while the write hook is installed), and dispatches `fs/write-intent` before its own
+`fs/observed` after every successful `read`, `apply_patch`, `edit`, anchored bash/grep
+view and built-in write (the last one while the write hook is installed; a `native`
+shell/grep view publishes nothing), and dispatches `fs/write-intent` before its own
 mutations (`apply_patch`/`edit`; the built-in write dispatches the host's own
 intent). Both paths are fail-open: a provider round-trip or listener that throws
 only logs a warning and never changes the tool result.
@@ -243,6 +246,7 @@ tokens (the host estimate `ceil(chars / 4) + 4`). A no-match or failed call, an
 over-cap result, a forged/stale match line, or non-ascending coordinates passes
 the original result through untouched with no lease.
 
+In `outputFormat: "native"` the shell hook returns `next()` immediately: pwsh/bash file views and grep-shaped results (the native `grep` tool's or this plugin's `rg` tool's) pass through byte-for-byte, with no rewrite, no anchor injection, no serve or lease, no `fs/observed` publication and no `shell_view` metric.
 
 ## Metrics
 
@@ -253,7 +257,7 @@ the tool path. The plugin installs a global `tools/execute` observer
 recorded under its own name — the built-in `write`, `pwsh`, `grep`, … — while
 the tools this plugin defines keep their richer boundary events (the
 observer skips them to avoid double counting). `shell_view` is emitted only when
-the hook rewrites a result.
+the hook rewrites a result — never in `native` format, where the hook passes through.
 
 Every event carries `attempt`: a call that follows a failed call for the same
 target (the path, or the command when no path exists) reports its 1-based

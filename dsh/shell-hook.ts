@@ -8,6 +8,9 @@
  * ambiguous alignment) all pass the decision through untouched. Only a
  * successful, uniquely aligned view is rewritten, and its rows are served
  * through the read tool's seam so a following `apply_patch` hunk resolves the anchors.
+ * With `outputFormat: "native"` every result — shell stdout and the grep/rg match
+ * values alike — passes through untouched: no anchors, no leases, no observation
+ * and no `shell_view` metric.
  *
  * Both foreground value shapes the host may project are understood:
  * `{ kind: "foreground", stdout: { text, truncated } }` (the canonical
@@ -22,6 +25,7 @@ import type { PostToolDecision, ToolExecution, ToolExecutionResult } from "@deep
 import type { FsObservationChannel, ToolDependencies } from "./contracts.js";
 import { stopwatch } from "./metrics/events.js";
 import type { ToolMetrics } from "./metrics/instrument.js";
+import type { OutputFormat } from "./output-format.js";
 import {
   GREP_TOOL_NAMES,
   plan,
@@ -116,6 +120,17 @@ export interface ShellHookDeps {
   warn(message: string): void;
   /** Optional telemetry recorder; emits `shell_view` only when a result is rewritten. */
   readonly metrics?: ToolMetrics;
+  /**
+   * The configured output format. `native` passes every shell and search result through
+   * untouched: no anchors, no leases, no observation and no `shell_view` metric.
+   */
+  readonly outputFormat?: OutputFormat;
+}
+
+/** Options for the production shell-hook dependency set and its registration. */
+export interface ShellHookOptions {
+  /** The configured output format; absent keeps `anchored`. */
+  readonly outputFormat?: OutputFormat;
 }
 
 /** The listener the hook installs. The test surface is this function, not `ctx.on`. */
@@ -332,6 +347,10 @@ async function grepPostExecute(
 export function createShellHooks(deps: ShellHookDeps): ShellHooks {
   return {
     async postExecute(exec, result, next) {
+      // WHY: the native output format serves no anchors: every shell and search result —
+      // WHY: pwsh/bash stdout and the grep/rg match values — passes through untouched, with
+      // WHY: no lease, no observation and no `shell_view` metric.
+      if (deps.outputFormat === "native") return next();
       const elapsed = deps.metrics === undefined ? undefined : stopwatch();
       const decision = await next();
       if (GREP_TOOL_NAMES.includes(exec.name))
@@ -410,6 +429,7 @@ export function createShellHooks(deps: ShellHookDeps): ShellHooks {
 export function defaultShellHookDeps(
   deps: ToolDependencies,
   warn: (message: string) => void,
+  options: ShellHookOptions = {},
 ): ShellHookDeps {
   return {
     plan: (request) => plan(deps, request),
@@ -417,6 +437,7 @@ export function defaultShellHookDeps(
     warn,
     ...(deps.observations === undefined ? {} : { observations: deps.observations }),
     ...(deps.metrics === undefined ? {} : { metrics: deps.metrics }),
+    ...(options.outputFormat === undefined ? {} : { outputFormat: options.outputFormat }),
   };
 }
 
@@ -437,9 +458,10 @@ export function registerShellHook(
   rootCtx: Context,
   agentCtx: Context,
   deps: ToolDependencies,
+  options: ShellHookOptions = {},
 ): () => void {
   const hooks = createShellHooks(
-    defaultShellHookDeps(deps, (message) => warnVia(rootCtx, message)),
+    defaultShellHookDeps(deps, (message) => warnVia(rootCtx, message), options),
   );
   return agentCtx.on("tools/post-execute", (exec, result, next) =>
     hooks.postExecute(exec, result, next),
