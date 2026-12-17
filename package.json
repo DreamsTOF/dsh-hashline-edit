@@ -1,6 +1,6 @@
 {
   "name": "dsh-hashline-edit",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "All-in-one DeepSeek Harness (dsh) tool bundle: hash-anchored read/apply_patch/edit plus vendored glob/glob_result/msys_bash and program-output denoise with failure-first shell excerpts. Every line gets a stable 3- or 4-char hash; served rows are bare `HASH│content`.",
   "keywords": [
     "anchors",
@@ -29,7 +29,7 @@
   },
   "files": [
     "vendor/compact-batching/lib",
-    "vendor/compact-batching/prompts",
+    "vendor/compact-batching/prompts/msys-bash-tool.md",
     "vendor/compact-batching/vendor/dsh-ops",
     "vendor/compact-batching/vendor/msys2/manifest.json",
     "vendor/compact-batching/vendor/msys2/LICENSES.md",

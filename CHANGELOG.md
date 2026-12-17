@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-17
+
+### Bug Fixes
+
+* **dsh:** remove the obsolete batching lesson and its unused loader and graph modules. The separate batching preset owns that guidance.
+
 ## [0.13.0] - 2026-12-17
 
 ### Features
