@@ -110,6 +110,23 @@ Served anchors are leased per session and per file. A stale, unknown, retired or
 
 ## Tools
 
+### Windows x64 MSYS2 runtime
+
+Starting in 0.13.0, npm installs a small plugin package. On Windows x64,
+`postinstall` downloads the [pinned MSYS2 archive](https://github.com/DreamsTOF/dsh-msys2-runtime/releases)
+only if needed. The archive length and SHA-256 must match the installed
+`vendor/compact-batching/vendor/msys2/manifest.json`. Existing unpacked trees and
+`DSH_MSYS2_ROOT` are reused. Other platforms skip this download.
+
+If install scripts are skipped or the network is unavailable, the first
+`msys_bash` call retries provisioning. Package managers that require script
+approval may prompt for this package. No profile or approval settings are changed.
+Set `HTTPS_PROXY` for installation if needed. Runtime downloads also respect
+the live Bash proxy. For offline installation, place the verified archive at
+`<DSH_HOME>/dsh-compact-batching/msys2/<sha256>.tar.gz` (default home
+`~/.dsh`). The prepared tree remains at the same location without the
+`.tar.gz` suffix. Commands never fall back to an unverified system Bash.
+
 ### Live switches and profiles
 
 `read`, `applyPatch`, `edit`, `rg`, `writeAutoRead` and `tools` are six live boolean switches, `rgPath` and `bashProxy` are string keys and `outputFormat` is a two-value selector — nine volatile configuration keys in all. Every one of them is volatile: saving it writes the running reference and emits one instance-local `loader/volatile-update`, and the plugin re-mounts every live agent with the new switches — no rebuild, no reload, no restart. Every tool registers on its own agent's scope and nowhere else; the root scope registers no tool and mirrors no schema, and guidance is the only thing rebuilt there. That is deliberate: DSH 0.3 does not re-run `apply` for a volatile-only change, so a root-layer tool definition would survive the save and be inherited by the agents — the symptom was a panel switch that saved and still left the tool visible ([ADR-0036](docs/adr/0036-bare-only-served-rows-and-remove-graph-diagnostics.md)). `read` shadows the built-in read and enables the shell/grep views; `applyPatch` registers the `apply_patch` tool; `edit` registers the anchored range `edit` tool; `rg` registers an `rg` tool that runs the system `rg` and hides the host's built-in `grep` (and its brief) ([rg](#rg)); `writeAutoRead` appends the written file's page to the built-in `write` result so the next `edit` needs no `read` — off by default, so a write returns the native one-line success; `tools` mounts the vendored `glob`/`glob_result`/`msys_bash` bundle; `bashProxy` is the proxy URL exported into every bundled `msys_bash` command (default `http://127.0.0.1:7897`; `""` leaves the inherited proxy environment alone); and `outputFormat` selects `anchored` (default) or `native` for every anchor-producing surface.

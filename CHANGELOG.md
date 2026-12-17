@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-17
+
+### Features
+
+* **dsh:** download the pinned Windows x64 MSYS2 archive from GitHub Releases at install time. Reuse existing installations and retry on first Bash use if installation scripts were skipped or the network was unavailable.
+
 ## [0.12.0] - 2026-12-17
 
 ### Features

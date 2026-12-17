@@ -4,7 +4,7 @@
  * the whole toolset instead of a second install.
  *
  * WHY a runtime import and not a static one: this package bundles with esbuild, and
- * the vendored module carries file-relative assets (the MSYS2 payload archive and the
+ * the vendored module carries file-relative assets (the MSYS2 manifest and the
  * shell tool prompt). A statically resolved import() would be inlined into
  * lib/index.js, moving import.meta.url to the bundle and breaking those paths. A
  * non-literal import(url.href) stays a runtime import, so the same "../vendor/..."

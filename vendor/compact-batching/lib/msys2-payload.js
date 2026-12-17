@@ -3,7 +3,7 @@
  * and the environment a child gets when it runs that tree's `bash.exe` instead
  * of whatever bash the host happens to expose.
  *
- * The payload is one gzipped tar (`vendor/msys2/msys2-usr.tar.gz`) plus
+ * The payload is one pinned GitHub Release archive plus
  * `vendor/msys2/manifest.json`, which carries the archive's digest and one
  * digest per member. The prepared tree is content-addressed by the *archive*
  * digest — `<dshHome>/dsh-compact-batching/msys2/<archive sha256>/` — so a new
@@ -93,7 +93,7 @@ const ENV_OVERRIDES = Object.freeze({
 })
 
 /** SHA-256 of a file, streamed so an ~85 MB archive never lands in memory. */
-async function sha256File(file) {
+export async function sha256File(file) {
     const hash = createHash('sha256')
     for await (const chunk of createReadStream(file))
         hash.update(chunk)
@@ -107,7 +107,7 @@ async function sha256File(file) {
  * @param {{ files?: Record<string, { sha256?: string, bytes?: number }> }} manifest
  * @returns {Promise<void>}
  */
-async function verifyKeyFiles(prefix, manifest) {
+export async function verifyKeyFiles(prefix, manifest) {
     const files = manifest?.files
     if (files === null || typeof files !== 'object')
         throw new Error('msys2 payload: manifest.files is missing, so no prepared tree can be verified')
@@ -197,12 +197,12 @@ export function resolveMsysRoot({ dshHome, env = process.env, expectedSha } = {}
  * a staging sibling, verifies the anchors and renames the staging tree into
  * place. The `tmp` directory the environment points `TMPDIR` at is created
  * inside the staging tree, so it appears atomically with the tree itself.
- * @param {{ dshHome?: string, archivePath?: string, manifest: { archive?: { sha256?: string }, files?: Record<string, { sha256?: string }> }, env?: NodeJS.ProcessEnv }} options
+ * @param {{ dshHome?: string, archivePath?: string, resolveArchive?: () => Promise<string>, manifest: { archive?: { sha256?: string }, files?: Record<string, { sha256?: string }> }, env?: NodeJS.ProcessEnv }} options
  * @returns {Promise<{ root: string, prefix: string, extracted: boolean }>}
  */
-export async function prepareMsys({ dshHome, archivePath, manifest, env = process.env }) {
+export async function prepareMsys({ dshHome, archivePath, resolveArchive, manifest, env = process.env }) {
     const archive = manifest?.archive
-    if (archive === null || typeof archive !== 'object' || typeof archive.sha256 !== 'string')
+    if (archive === null || typeof archive !== 'object' || !PREPARED_NAME.test(archive.sha256))
         throw new Error('msys2 payload: manifest.archive.sha256 is missing, so no payload can be unpacked')
     const pinned = env.DSH_MSYS2_ROOT
     if (typeof pinned === 'string' && pinned !== '') {
@@ -220,9 +220,10 @@ export async function prepareMsys({ dshHome, archivePath, manifest, env = proces
     if (existsSync(prefix)) {
         await verifyKeyFiles(prefix, manifest)
         await ensureDriveMounts(prefix)
-        return { root, prefix, extracted: false, tmpDir: join(prefix, 'tmp') }
         await mkdir(join(prefix, 'tmp'), { recursive: true })
+        return { root, prefix, extracted: false, tmpDir: join(prefix, 'tmp') }
     }
+    if (!archivePath && resolveArchive) archivePath = await resolveArchive()
     if (typeof archivePath !== 'string' || !existsSync(archivePath))
         throw new Error(`msys2 payload: the archive is missing at ${String(archivePath)}`)
     const digest = await sha256File(archivePath)
@@ -294,7 +295,7 @@ function prependPath(bin, ambientPath) {
 }
 
 /** `<dshHome>/dsh-compact-batching/msys2`, refusing a missing home. */
-function payloadBase(dshHome) {
+export function payloadBase(dshHome) {
     if (typeof dshHome !== 'string' || dshHome === '')
         throw new Error('msys2 payload: dshHome is required to locate the prepared tree')
     return join(dshHome, PAYLOAD_DIR)

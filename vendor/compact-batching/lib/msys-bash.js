@@ -22,6 +22,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { prepareMsys, msysEnv } from './msys2-payload.js'
+import { dshHome, ensureArchive } from './msys2-archive.js'
 import { confinedBash } from '../vendor/dsh-ops/lib/bash-ipc.js'
 import { resolveSessionDirectory } from '../vendor/dsh-ops/lib/adapter/dsh/working-directory.js'
 import { recordSettledSpill } from '../vendor/dsh-ops/lib/shells/spill-ledger.js'
@@ -162,9 +163,6 @@ export function toWindowsPath(value) {
   if (match === null) throw new Error('INVALID_ARGS: ' + JSON.stringify(value) + ' starts with "/" but names no drive; write it as "D:/path" or "/d/path"')
   return match[1].toUpperCase() + ':\\' + (match[2] ?? '').replaceAll('/', '\\')
 }
-function dshHome() {
-  return process.env.DSH_HOME ?? join(hostHome(), '.dsh')
-}
 
 /** The host escalation API, resolved from the running install on first use. */
 let sandboxApi
@@ -205,7 +203,11 @@ async function computePayloadLocation(config) {
   }
   const { readFile } = await import('node:fs/promises')
   const manifest = JSON.parse(await readFile(join(PAYLOAD_DIR, 'manifest.json'), 'utf8'))
-  const prepared = await prepareMsys({ dshHome: dshHome(), archivePath: join(PAYLOAD_DIR, 'msys2-usr.tar.gz'), manifest })
+  const home = dshHome()
+  const prepared = await prepareMsys({
+    dshHome: home, manifest,
+    resolveArchive: () => ensureArchive({ home, manifest, proxyEnv: config.bashProxyEnv?.() }),
+  })
   return { root: prepared.root, bash: join(prepared.root, 'bin', 'bash.exe'), tmpDir: prepared.tmpDir }
 }
 
@@ -213,11 +215,15 @@ async function computePayloadLocation(config) {
  * and hashes both integrity anchors, which must not happen on every command. */
 let payloadCache
 async function payloadLocation(config) {
-  const key = String(config.bashPath ?? '') + '|' + String(process.env.DSH_HOME ?? '')
+  const key = JSON.stringify([config.bashPath, dshHome(), process.env.DSH_MSYS2_ROOT])
   if (payloadCache !== undefined && payloadCache.key === key) return payloadCache.value
-  const value = await computePayloadLocation(config)
+  const value = computePayloadLocation(config)
   payloadCache = { key, value }
-  return value
+  try { return await value }
+  catch (error) {
+    if (payloadCache?.value === value) payloadCache = undefined
+    throw error
+  }
 }
 
 function resolvePromoteMs(configured) {

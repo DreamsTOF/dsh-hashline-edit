@@ -201,3 +201,6 @@ skills-lock.json
 
 # AgentTeams state: roster/task archives written by the plugin, not repository content.
 .agent-teams/
+
+# Offline copy of the archive published on GitHub Releases.
+/vendor/compact-batching/vendor/msys2/msys2-usr.tar.gz

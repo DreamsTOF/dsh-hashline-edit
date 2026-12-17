@@ -1,6 +1,6 @@
 {
   "name": "dsh-hashline-edit",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "All-in-one DeepSeek Harness (dsh) tool bundle: hash-anchored read/apply_patch/edit plus vendored glob/glob_result/msys_bash and program-output denoise with failure-first shell excerpts. Every line gets a stable 3- or 4-char hash; served rows are bare `HASH│content`.",
   "keywords": [
     "anchors",
@@ -28,7 +28,12 @@
     "url": "git+https://github.com/Rianico/pi-better-edit.git"
   },
   "files": [
-    "vendor/compact-batching",
+    "vendor/compact-batching/lib",
+    "vendor/compact-batching/prompts",
+    "vendor/compact-batching/vendor/dsh-ops",
+    "vendor/compact-batching/vendor/msys2/manifest.json",
+    "vendor/compact-batching/vendor/msys2/LICENSES.md",
+    "vendor/compact-batching/vendor/THIRD_PARTY_NOTICES.md",
     "lib",
     "cordis.patch.yml",
     "prompts",
@@ -51,6 +56,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
+    "postinstall": "node vendor/compact-batching/lib/msys2-archive.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage --coverage.thresholds.lines=85 --coverage.thresholds.statements=85 --coverage.thresholds.functions=85 --coverage.thresholds.branches=80",

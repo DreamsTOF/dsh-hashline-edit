@@ -34,10 +34,10 @@ repository-only), `vendor/dsh-ops/runtime` (prebuilt worker and IPC proxies),
 
 ## MSYS2
 
-`vendor/msys2/msys2-usr.tar.gz` is a snapshot of the MSYS2 `usr` tree as installed
+[`msys2-usr.tar.gz`](https://github.com/DreamsTOF/dsh-msys2-runtime/releases) is a snapshot of the MSYS2 `usr` tree as installed
 on the build machine (140 packages, `pacman -Q` recorded in
-`vendor/msys2/manifest.json`). Each package carries its own license under
-`usr/share/licenses/<package>` inside the archive. MSYS2 itself is distributed
+`vendor/msys2/manifest.json`). See `vendor/msys2/LICENSES.md` for the inventory and
+the location of bundled license texts. MSYS2 itself is distributed
 under the terms of its component packages; see <https://www.msys2.org/> and the
 per-package license files in the archive before redistributing.
 
