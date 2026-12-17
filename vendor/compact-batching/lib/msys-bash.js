@@ -48,7 +48,7 @@ const BASH_PARAMETERS = {
   command: { type: 'string', description: 'Bash command to run in a fresh shell.' },
   description: { type: 'string', description: 'Optional. Short active-voice summary of the command (5-10 words), shown in the UI and used as the background job label. Omit for throwaway commands.' },
   workdir: { type: 'string', description: 'Working directory; relative paths resolve against the session workspace.' },
-  run_in_background: { type: 'boolean', description: 'Run in the background; the result is the job id alone (collect with job_output, stop with job_kill). No timeout applies.' },
+  run_in_background: { type: 'boolean', description: 'Start a long command without a process timeout. Keep jobId and continue other work. Expect a completion notice. Do not wait or poll immediately.' },
   sandbox_permissions: { type: 'string', description: 'Widen this call\'s sandbox mode for one invocation; requires justification and a user approval.' },
   justification: { type: 'string', description: 'Reason for the requested sandbox_permissions, shown in the approval prompt.' },
 }

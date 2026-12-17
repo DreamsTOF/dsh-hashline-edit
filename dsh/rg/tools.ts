@@ -289,6 +289,8 @@ export function buildRgTool(options: RgToolOptions = {}): ToolDefinition {
   const outputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
   return defineTool({
     name: RG_TOOL_NAME,
+    // SAFETY: Each body owns its process and buffers. The host sequences the serving hook at commit.
+    isConcurrencySafe: () => true,
     description: outputFormat === "native" ? DESCRIPTION_NATIVE : DESCRIPTION,
     parameters: PARAMETERS,
     // WHY: the spawn timer reports its own timeout as guidance, so the cooperative budget must

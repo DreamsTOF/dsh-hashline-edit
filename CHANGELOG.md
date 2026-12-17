@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-17
+
+### Features
+
+* **dsh:** allow independent `read` and `rg` calls to overlap. Reads of the same file share a queue so snapshots, leases and observations stay consistent in both output formats.
+* **dsh:** teach `msys_bash` callers to keep background job IDs, continue independent work and use completion notices before requesting additional output.
+
 ## [0.11.0] - 2026-12-17
 
 ### Features

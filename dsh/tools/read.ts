@@ -73,6 +73,7 @@ import { reportDiagnostic, reportWarning } from "../../src/diagnostics.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { loadHashStore } from "../../src/hash-store.js";
+import { withFileMutationQueue } from "../../src/host-utils.js";
 import { toCwd } from "../../src/paths.js";
 import { loadP } from "../../src/prompts.js";
 import type { CoreReadIo } from "../../src/io-port.js";
@@ -609,13 +610,23 @@ export async function serveFileLines(
   deps: ToolDependencies,
   request: ServeFileLinesRequest,
 ): Promise<ServedFileLine[]> {
+  if (request.lineNumbers.length === 0) return [];
+  request.signal?.throwIfAborted();
+  const absolutePath = toCwd(request.path, request.cwd);
+  await valAccess(absolutePath, request.path, undefined, deps.coreIo);
+  return withFileMutationQueue(absolutePath, () => serveLinesUnderLock(deps, request));
+}
+
+async function serveLinesUnderLock(
+  deps: ToolDependencies,
+  request: ServeFileLinesRequest,
+): Promise<ServedFileLine[]> {
   const lineNumbers = [...new Set(request.lineNumbers)]
     .filter((line) => Number.isInteger(line) && line >= 1)
     .sort((left, right) => left - right);
   if (lineNumbers.length === 0) return [];
   const absolutePath = toCwd(request.path, request.cwd);
   request.signal?.throwIfAborted();
-  await valAccess(absolutePath, request.path, undefined, deps.coreIo);
   const { preloaded } = await loadGovernedText(deps, absolutePath, request.path, request.signal);
   if (preloaded.kind !== "text") throw unsupportedLoaded(request.path, preloaded);
   const store = await loadHashStore();
@@ -660,7 +671,6 @@ async function readAndServe(
   // WHY: window fields rather than letting a mode it cannot honour silently ignore them.
   const folded = admitFoldedRequest(raw);
   const request = folded === undefined ? admitReadRequest(raw) : folded.request;
-  const mode = request.mode;
   const absolutePath = toCwd(request.file, ctx.cwd);
   ctx.signal?.throwIfAborted();
   try {
@@ -675,6 +685,32 @@ async function readAndServe(
     throw error;
   }
 
+  return withFileMutationQueue(absolutePath, () =>
+    readUnderLock(
+      deps,
+      exec,
+      ctx,
+      request,
+      absolutePath,
+      spanProvider,
+      outputFormat,
+      folded?.foldDepth,
+    ),
+  );
+}
+
+async function readUnderLock(
+  deps: ToolDependencies,
+  exec: ToolRunContext,
+  ctx: ToolContext,
+  request: AdmittedRequest,
+  absolutePath: string,
+  spanProvider: SpanProvider | undefined,
+  outputFormat: OutputFormat,
+  foldDepth?: number,
+): Promise<ReadResult> {
+  ctx.signal?.throwIfAborted();
+  const mode = request.mode;
   const { preloaded } = await loadGovernedText(deps, absolutePath, request.file, ctx.signal);
 
   // WHY: one lazy decode shared by anchor resolution and expansion — a window's
@@ -694,14 +730,16 @@ async function readAndServe(
     return resolvedText;
   };
 
-  if (folded !== undefined) {
+  if (foldDepth !== undefined) {
     // WHY: a folded skeleton exists only to carry anchors; in native format it falls back
     // WHY: to the native page behind one note instead of serving rows the format promised not to.
     if (outputFormat === "native") {
-      const native = await readAndServe(
+      const native = await readUnderLock(
         deps,
-        { path: request.file, mode: "served" },
         exec,
+        ctx,
+        admitReadRequest({ path: request.file, mode: "served" }),
+        absolutePath,
         spanProvider,
         outputFormat,
       );
@@ -719,7 +757,7 @@ async function readAndServe(
       absolutePath,
       normalized,
       spanProvider,
-      foldDepth: folded.foldDepth,
+      foldDepth,
       outputFormat,
     });
   }
@@ -839,10 +877,13 @@ interface FoldedReadInput {
 async function foldedReadPage(input: FoldedReadInput): Promise<ReadResult> {
   const { deps, exec, ctx, request, absolutePath, spanProvider, outputFormat } = input;
   const fallback = async (reason: FoldedUnavailable): Promise<ReadResult> => {
-    const served = await readAndServe(
+    // WHY: The folded read already holds this file's queue entry.
+    const served = await readUnderLock(
       deps,
-      { path: request.file, mode: "served" },
       exec,
+      ctx,
+      admitReadRequest({ path: request.file, mode: "served" }),
+      absolutePath,
       spanProvider,
       outputFormat,
     );
@@ -877,7 +918,7 @@ async function foldedReadPage(input: FoldedReadInput): Promise<ReadResult> {
     foldDepth: input.foldDepth,
     items: answer.items,
     serve: (lineNumbers) =>
-      serveFileLines(deps, {
+      serveLinesUnderLock(deps, {
         path: request.file,
         cwd: ctx.cwd,
         sessionKey: ctx.sessionKey,
@@ -1083,6 +1124,8 @@ export function buildReadTool(
   const outputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
   return defineTool({
     name: READ_TOOL_NAME,
+    // SAFETY: The per-file queue covers the snapshot, lease, epoch and observation together.
+    isConcurrencySafe: () => true,
     description: READ_DESCRIPTIONS[outputFormat],
     parameters: {
       path: {

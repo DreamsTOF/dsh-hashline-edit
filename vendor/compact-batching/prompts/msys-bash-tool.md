@@ -1,16 +1,21 @@
-Run a command with the bundled MSYS2 bash on Windows. Each call is a fresh shell; pass
-workdir instead of using cd. To run a script file, write it first and pass its path
-inside command as a Windows path such as "D:/x.sh"; a "/d/x" form is not a mount on
-every MSYS2 install. For a command expected to take long — builds, installs, test
-suites (cargo build, npm install) — pass run_in_background: true up front so it never
-holds the program. Anything that ends up in the background answers with the job id
-alone: a run_in_background call, a foreground command still running after about 30
-seconds (it is kept as its background job and the call returns its id), and a
-sandbox escalation (the approval is asked in the background). The id is the whole
-result — output, approval outcome and exit status all come from job_output
-(wait: true with timeout_ms to block until it settles), or end it with job_kill. Managed `$DSH_*`
-variables expose current harness environment facts. Long output is truncated to its tail;
-the full stream is saved to a file whose path is reported. Before any delete or move, verify
+Run a command in a fresh MSYS2 Bash shell on Windows. For long builds, installs or
+test suites, set run_in_background: true. Await the launch, keep the returned jobId
+and continue independent work immediately. A foreground command that runs past
+about 30 seconds may also return a jobId. An awaitingApproval job is pending.
+Do not relaunch it or treat a launch as success.
+
+The host normally sends a completion notice. Do not immediately call job_output,
+poll, sleep or attach a blocking wait to a parallel branch. Finish useful work and
+let the program return so the notice can reach you. Use the notice's result when
+sufficient. For missing output, call job_output with the same job_id and wait: false.
+Use wait: true only when a required result blocks all remaining progress and you
+must wait explicitly. Verify the final status before claiming success. Use job_kill
+only to cancel a job that is no longer needed.
+
+Pass workdir instead of using cd. To run a script file, write it first and pass its
+Windows path inside command, e.g. "D:/x.sh". A "/d/x" mount may be unavailable.
+Managed `$DSH_*` variables expose current harness environment facts. For truncated
+output, use the reported spill path when available. Before any delete or move, verify
 the resolved absolute target path is the intended one; never run it against a computed path
 you have not checked. An unset variable expands to an empty string, so guard variables in such
 paths with `${VAR:?}`. Commands may run under the file sandbox; a blocked file operation is a

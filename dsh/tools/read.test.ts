@@ -155,6 +155,55 @@ function codeOf(error: unknown): string | undefined {
   return (error as { code?: string } | undefined)?.code;
 }
 
+it("overlaps different files and preserves both leases for concurrent same-file windows", async () => {
+  const dir = await tempDir();
+  await Promise.all(["a.txt", "b.txt"].map((file) => writeFile(join(dir, file), TWELVE)));
+  const { exec, sessionKey } = makeExec(dir);
+  const gate = Promise.withResolvers<void>();
+  const active = new Set<string>();
+  const reader = buildReadTool({
+    ...deps,
+    io: {
+      ...io,
+      async read(path, signal) {
+        expect(active.has(path)).toBe(false);
+        active.add(path);
+        if (active.size === 2) gate.resolve();
+        await gate.promise;
+        try {
+          return await io.read(path, signal);
+        } finally {
+          active.delete(path);
+        }
+      },
+    },
+  });
+  expect(reader.isConcurrencySafe?.({ path: "a.txt" })).toBe(true);
+  expect(reader.isConcurrencySafe?.({})).toBe(false);
+  const results = await Promise.all(
+    ["a.txt", "./a.txt", "b.txt"].map((path, i) =>
+      reader.execute({ path, offset: i + 1, limit: 1 }, exec),
+    ),
+  );
+  const anchors = results.slice(0, 2).map((r) => anchorRows((r as { text: string }).text)[0]!.hash);
+  const store = await loadHashStore();
+  const file = await resolveTarget(join(dir, "a.txt"));
+  expect(
+    loadLeases(store, sessionKey, file)
+      .map((row) => row.anchor)
+      .sort(),
+  ).toEqual([...anchors].sort());
+  await apply(
+    req({
+      file: "a.txt",
+      edits: anchors.map((hash, i) => ({ anchor_from: hash, anchor_to: hash, text: "new" + i })),
+    }),
+    dir,
+    { store, sessionKey },
+  );
+  expect(await fsReadFile(file, "utf8")).toMatch(/^new0\r?\nnew1\r?\n/);
+});
+
 describe("dsh read tool — rows and pages", () => {
   it("renders one HASH│content row per line", async () => {
     const dir = await tempDir();

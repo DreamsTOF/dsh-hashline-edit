@@ -121,6 +121,27 @@ function metaOf(value: unknown): unknown {
 const OK: ReturnType<typeof resolveRgInvocation> = { ok: true, invocation: INVOCATION };
 
 describe("rg tool definition", () => {
+  it("overlaps independent searches and isolates their outputs", async () => {
+    const gate = Promise.withResolvers<void>();
+    let started = 0;
+    const search = buildRgTool({
+      resolveRg: () => OK,
+      run: async () => {
+        const id = ++started;
+        if (started === 2) gate.resolve();
+        await gate.promise;
+        return runResult({ code: 0, stdout: matchRecord("a.ts", id, String(id)) + "\n" });
+      },
+    });
+    expect(search.isConcurrencySafe?.({ pattern: "x" })).toBe(true);
+    expect(search.isConcurrencySafe?.({})).toBe(false);
+    const results = await Promise.all(
+      ["1", "2"].map((pattern) => search.execute({ pattern }, makeExec(process.cwd()))),
+    );
+    expect(results[0]).toMatchObject({ matches: [{ line: "1" }] });
+    expect(results[1]).toMatchObject({ matches: [{ line: "2" }] });
+  });
+
   it("registers under the rg name with a cooperative budget above the spawn budget", () => {
     const tool = buildRgTool();
     expect(tool.name).toBe(RG_TOOL_NAME);
