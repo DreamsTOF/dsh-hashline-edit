@@ -12,7 +12,7 @@
 # and the plugin re-mounts every live agent with the new switches — no reload and no
 # restart. Every tool registers on each agent's own scope, never at root, so a
 # switch can never leave a stale tool behind for the agents to inherit.
-# Defaults: read on, apply_patch on, edit off, rg on, writeAutoRead off, outputFormat anchored.
+# Defaults: read on, apply_patch on, edit off, rg on, writeAutoRead off, bashProxy http://127.0.0.1:7897, outputFormat anchored.
 # `rg` registers an `rg` tool over the system `rg` and disables the built-in `grep` (and its
 # brief); the tool's matches keep the built-in value shape, so the read switch's grep view still
 # serves them as bare `HASH│content` rows — written onto each match's `hash`, so a nested `run_code`
@@ -41,4 +41,9 @@
         # the native line-numbered page, rg returns line-numbered text, the shell/grep views pass
         # through unanchored output, and `writeAutoRead` appends the native page.
         outputFormat: anchored
+        # `bashProxy` is the proxy URL every bundled `msys_bash` command inherits
+        # (`http_proxy`/`https_proxy`/`all_proxy`, loopback-merged `NO_PROXY` and
+        # `NODE_USE_ENV_PROXY=1`), so network commands work without the agent being told
+        # about a proxy. Defaults to the local mixed port; "" leaves the ambient env alone.
+        bashProxy: "http://127.0.0.1:7897"
         tools: true

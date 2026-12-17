@@ -9,6 +9,9 @@
  * and TMPDIR come from `msysEnv`, so a command never silently runs under the
  * host's own bash. Restricted modes route through the vendored MSYS IPC proxies
  * (`confinedBash`); full access spawns the payload directly.
+ * The host plugin's `bashProxyEnv` config hook contributes a proxy overlay
+ * (default http://127.0.0.1:7897) to every child environment, so network tools
+ * work without the agent being told a proxy.
  *
  * Background calls register with the host job registry so `job_output` and
  * `job_kill` own the lifecycle; sandbox escalation delegates to the host's own
@@ -91,7 +94,7 @@ function codedError(code, message) {
  * HOME pin and, under a restricted mode, the MSYS IPC runtime plus DSH confinement. Throws a
  * coded error (EXECUTOR_UNAVAILABLE / POLICY_DENIED) so callers can map it to a failure.
  */
-async function resolveExecution(ctx, { bash, root, tmpDir, command, policy, signal }) {
+async function resolveExecution(ctx, { bash, root, tmpDir, command, policy, signal, config }) {
   let argv = [bash, '-c', command]
   let env = msysEnv(root, process.env, tmpDir)
   // The sandbox may redirect HOME into a per-session copy, which silently splits the
@@ -124,6 +127,10 @@ async function resolveExecution(ctx, { bash, root, tmpDir, command, policy, sign
       throw codedError('POLICY_DENIED', 'The sandbox refused this command: ' + String(error?.message ?? error))
     }
   }
+  // The host plugin supplies the proxy overlay as a live getter; merge it last so a
+  // restricted runtime's env cannot drop it, and keep the ambient env when it is off.
+  const proxyEnv = typeof config?.bashProxyEnv === 'function' ? config.bashProxyEnv() : undefined
+  if (proxyEnv !== undefined && Object.keys(proxyEnv).length > 0) env = { ...env, ...proxyEnv }
   return { argv, env }
 }
 
@@ -360,7 +367,7 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
                   }
                   let prepared
                   try {
-                    prepared = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy: { ...policy, mode: approvedMode }, signal: controller.signal })
+                    prepared = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy: { ...policy, mode: approvedMode }, signal: controller.signal, config })
                   } catch (error) {
                     return { status: 'failed', detail: String(error?.message ?? error) }
                   }
@@ -402,7 +409,7 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
 
       let argv, env
       try {
-        ({ argv, env } = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy, signal: exec.signal }))
+        ({ argv, env } = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy, signal: exec.signal, config }))
       } catch (error) {
         return failure(error.code ?? 'EXECUTOR_UNAVAILABLE', String(error?.message ?? error), cwd)
       }

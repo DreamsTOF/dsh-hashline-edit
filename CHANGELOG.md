@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-17
+
+### Features
+
+* **dsh:** add the volatile `bashProxy` config key (default `http://127.0.0.1:7897`) and export it into every bundled `msys_bash` command — `http_proxy`/`https_proxy`/`all_proxy` in both casings, a `no_proxy` merged with `localhost,127.0.0.1,::1,[::1]`, and `NODE_USE_ENV_PROXY=1` — so curl/git/npm/node/python reach the network through the proxy without the agent being told about it. `""` disables the overlay and leaves the inherited proxy environment untouched; a scheme-less `host:port` gains `http://`; a non-http(s) value is ignored with one warning. The overlay is read per command, so a volatile save reaches the next `msys_bash` call without re-mounting the tool.
 ## [0.10.0] - 2026-12-16
 
 ### Features

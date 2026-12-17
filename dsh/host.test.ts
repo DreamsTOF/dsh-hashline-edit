@@ -11,6 +11,7 @@ import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { describe, expect, it } from "vitest";
 import { apply, inject, installAgentTools, name, resolveSwitches } from "./index.js";
+import { DEFAULT_BASH_PROXY } from "./bash-proxy.js";
 
 interface RegisteredSection {
   readonly name: string;
@@ -444,5 +445,28 @@ describe("dsh-hashline-edit host plugin", () => {
     expect(resolveSwitches({ outputFormat: { get: () => 7 } as never }).outputFormat).toBe(
       "anchored",
     );
+  });
+  it("resolves bashProxy with the local mixed-port default and volatile values", () => {
+    expect(resolveSwitches({}).bashProxy).toBe(DEFAULT_BASH_PROXY);
+    expect(resolveSwitches({ bashProxy: "http://127.0.0.1:7890" }).bashProxy).toBe(
+      "http://127.0.0.1:7890",
+    );
+    expect(resolveSwitches({ bashProxy: "" }).bashProxy).toBe("");
+    expect(resolveSwitches({ bashProxy: { get: () => "127.0.0.1:7897" } as never }).bashProxy).toBe(
+      "127.0.0.1:7897",
+    );
+    expect(resolveSwitches({ bashProxy: { get: () => 7 } as never }).bashProxy).toBe(
+      DEFAULT_BASH_PROXY,
+    );
+  });
+  it("warns once when bashProxy is not a valid http(s) proxy URL", () => {
+    const root = createFakeRoot();
+    apply(root.context, { bashProxy: "socks5://127.0.0.1:7897" });
+    expect(root.warnings.filter((line) => line.includes("bashProxy"))).toEqual([
+      "dsh-hashline-edit: bashProxy is not a valid http(s) proxy URL; the bundled msys_bash keeps the inherited proxy environment",
+    ]);
+    const valid = createFakeRoot();
+    apply(valid.context, { bashProxy: "127.0.0.1:7897" });
+    expect(valid.warnings.filter((line) => line.includes("bashProxy"))).toEqual([]);
   });
 });

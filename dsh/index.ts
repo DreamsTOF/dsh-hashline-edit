@@ -37,6 +37,7 @@ import { buildRgTool } from "./rg/tools.js";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { registerWriteHook } from "./write-hook.js";
 import { mountCompactTools } from "./compact-tools.js";
+import { bashProxyEnv, DEFAULT_BASH_PROXY, resolveBashProxy } from "./bash-proxy.js";
 import {
   DEFAULT_OUTPUT_FORMAT,
   OUTPUT_FORMATS,
@@ -66,6 +67,7 @@ export const Config = Schema.object({
   rgPath: Schema.string().default("").volatile(),
   writeAutoRead: Schema.boolean().default(false).volatile(),
   tools: Schema.boolean().default(true).volatile(),
+  bashProxy: Schema.string().default(DEFAULT_BASH_PROXY).volatile(),
   outputFormat: Schema.union(OUTPUT_FORMATS).default(DEFAULT_OUTPUT_FORMAT).volatile(),
 });
 
@@ -121,6 +123,14 @@ export interface PluginConfig {
   tools?: boolean;
 
   /**
+   * Proxy URL exported to every bundled `msys_bash` command (default
+   * `http://127.0.0.1:7897`), so network tools work without the agent being told
+   * about a proxy. Empty string leaves the inherited proxy environment untouched;
+   * a non-http(s) value is ignored with a warning.
+   */
+  bashProxy?: string;
+
+  /**
    * How every anchor-producing surface renders. `anchored` (default) serves `HASH│content`
    * rows and leases them; `native` serves no anchors — `read` returns the native
    * line-numbered page, `rg` returns line-numbered text, the shell/grep views pass through,
@@ -138,6 +148,7 @@ export interface ResolvedSwitches {
   readonly rgPath: string;
   readonly writeAutoRead: boolean;
   readonly tools: boolean;
+  readonly bashProxy: string;
   readonly outputFormat: OutputFormat;
 }
 
@@ -188,6 +199,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     rgPath: stringValue(fields.rgPath, ""),
     writeAutoRead: switchValue(fields.writeAutoRead, false),
     tools: switchValue(fields.tools, true),
+    bashProxy: stringValue(fields.bashProxy, DEFAULT_BASH_PROXY),
     outputFormat: outputFormatValue(fields.outputFormat),
   };
 }
@@ -464,7 +476,11 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
   if (mountTools) {
     // WHY: mount the vendored glob + msys_bash tools so this plugin owns the toolset;
     // WHY: a mount failure is a capability loss for each agent, never a load error.
-    void mountCompactTools(rootCtx).catch((error: unknown) => {
+    // WHY: the getter reads the live volatile `bashProxy` on every command, so a save
+    // WHY: reaches the next msys_bash call without re-mounting the vendored tool.
+    void mountCompactTools(rootCtx, () =>
+      bashProxyEnv(resolveSwitches(config).bashProxy, process.env),
+    ).catch((error: unknown) => {
       rootCtx.logger?.warn(
         `dsh-hashline-edit: compact tools mount failed: ${
           error instanceof Error ? error.message : String(error)
@@ -514,6 +530,22 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
   // WHY: stale root-layer definition behind for the agents to inherit.
   rootCtx.effect(() => {
     const disposers: Array<() => void> = [];
+    // WHY: an invalid bashProxy disables the overlay, so say so once per changed value
+    // WHY: instead of silently letting the shell fall back without the operator knowing.
+    let warnedBashProxy: string | undefined;
+    const warnInvalidBashProxy = (): void => {
+      const switches = resolveSwitches(config);
+      const raw = switches.bashProxy;
+      if (raw === warnedBashProxy) return;
+      warnedBashProxy = raw;
+      if (switches.tools && resolveBashProxy(raw).invalid) {
+        warnVia(
+          rootCtx,
+          "bashProxy is not a valid http(s) proxy URL; the bundled msys_bash keeps the inherited proxy environment",
+        );
+      }
+    };
+    warnInvalidBashProxy();
     // WHY: the prompt UI reads global sections, so the guidance is mirrored at root scope;
     // WHY: the agent-scoped sections still own the live prompt.
     let refreshGuidance = (): void => {};
@@ -566,6 +598,7 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
     if (typeof onEvent === "function") {
       disposers.push(
         onEvent.call(rootCtx, "loader/volatile-update", () => {
+          warnInvalidBashProxy();
           refreshGuidance();
           for (const agent of current.agents) reconcile(agent);
         }),

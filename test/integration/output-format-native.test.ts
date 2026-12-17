@@ -39,6 +39,7 @@ import type {
 import { createLocalFileIO } from "../../dsh/fs.js";
 import { renderSectionDefault } from "../../dsh/guidance.js";
 import { installAgentTools, resolveSwitches } from "../../dsh/index.js";
+import { DEFAULT_BASH_PROXY } from "../../dsh/bash-proxy.js";
 import type { ToolMetrics } from "../../dsh/metrics/instrument.js";
 import {
   DEFAULT_OUTPUT_FORMAT,
@@ -933,6 +934,7 @@ describe("host wiring — resolveSwitches", () => {
       rgPath: "",
       writeAutoRead: false,
       tools: true,
+      bashProxy: DEFAULT_BASH_PROXY,
       outputFormat: "anchored",
     });
     expect(resolveSwitches({ outputFormat: "native" }).outputFormat).toBe("native");

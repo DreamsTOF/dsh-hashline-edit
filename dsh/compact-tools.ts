@@ -30,18 +30,32 @@ interface VendoredTools {
 let loading: Promise<void> | undefined;
 
 /**
+ * Live config object handed to the vendored mount. `msys_bash` calls `bashProxyEnv`
+ * per command, so a volatile `bashProxy` save reaches the next command without a
+ * re-mount; each apply replaces the function on this same object.
+ */
+const liveConfig: Record<string, unknown> = { bashProxyEnv: () => ({}) };
+
+/**
  * Load and mount the vendored tools once. Safe to call on every apply; later calls
- * reuse the first load. A rejection is surfaced to the caller, which warns.
+ * reuse the first load and refresh the live config. A rejection is surfaced to the
+ * caller, which warns.
  * @param rootCtx - the root context whose agent lifecycle receives the tools.
+ * @param bashProxyEnv - returns the proxy environment overlay for the next
+ *   `msys_bash` command; read per command from the live config object.
  * @returns a promise that settles when the mount entry has run.
  */
-export function mountCompactTools(rootCtx: Context): Promise<void> {
+export function mountCompactTools(
+  rootCtx: Context,
+  bashProxyEnv: () => Record<string, string> = () => ({}),
+): Promise<void> {
+  liveConfig["bashProxyEnv"] = bashProxyEnv;
   if (loading !== undefined) return loading;
   loading = (async () => {
     const url = new URL("../vendor/compact-batching/lib/preset-tools.js", import.meta.url);
     const vendor = (await import(url.href)) as VendoredTools;
     vendor.mountPresetTools(rootCtx, {
-      config: {},
+      config: liveConfig,
       // WHY: hashline is the tool owner now, so every agent it serves gets the file
       // WHY: capability and the shell; the vendored mount still early-returns on a
       // WHY: platform with no vendored artefact.
