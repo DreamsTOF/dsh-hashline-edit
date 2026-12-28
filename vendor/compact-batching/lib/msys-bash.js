@@ -49,6 +49,7 @@ const BASH_PARAMETERS = {
   command: { type: 'string', description: 'Bash command to run in a fresh shell.' },
   description: { type: 'string', description: 'Optional. Short active-voice summary of the command (5-10 words), shown in the UI and used as the background job label. Omit for throwaway commands.' },
   workdir: { type: 'string', description: 'Working directory; relative paths resolve against the session workspace.' },
+  timeoutMs: { type: 'number', description: 'Optional. Foreground await threshold in milliseconds (1000-600000, default promoteAfterMs). A command that outlives it keeps running as a background job and returns its jobId; pass run_in_background for long tasks.' },
   run_in_background: { type: 'boolean', description: 'Start a long command without a process timeout. Keep jobId and continue other work. Expect a completion notice. Do not wait or poll immediately.' },
   sandbox_permissions: { type: 'string', description: 'Widen this call\'s sandbox mode for one invocation; requires justification and a user approval.' },
   justification: { type: 'string', description: 'Reason for the requested sandbox_permissions, shown in the approval prompt.' },
@@ -75,6 +76,8 @@ const BASH_OUTPUT_SCHEMA = {
     awaitMs: { type: 'number' },
     stdoutSpillPath: { type: 'string' },
     stderrSpillPath: { type: 'string' },
+    encoding: { type: 'string' },
+    hints: { type: 'array', items: { type: 'string' } },
     error: { type: 'object' },
   },
 }
@@ -92,11 +95,11 @@ function codedError(code, message) {
 
 /**
  * Build the argv and environment for one execution at a given policy mode, applying the
- * HOME pin and, under a restricted mode, the MSYS IPC runtime plus DSH confinement. Throws a
- * coded error (EXECUTOR_UNAVAILABLE / POLICY_DENIED) so callers can map it to a failure.
+ * HOME pin, the command adapter, and under a restricted mode the MSYS IPC runtime plus DSH
+ * confinement. Throws a coded error (EXECUTOR_UNAVAILABLE / POLICY_DENIED) so callers can map
+ * it to a failure.
  */
-async function resolveExecution(ctx, { bash, root, tmpDir, command, policy, signal, config }) {
-  let argv = [bash, '-c', command]
+async function resolveExecution(ctx, { bash, root, tmpDir, command, policy, signal, config, adapter }) {
   let env = msysEnv(root, process.env, tmpDir)
   // The sandbox may redirect HOME into a per-session copy, which silently splits the
   // child from the user's real config (npm/git then read the wrong profile). Pin the
@@ -109,15 +112,30 @@ async function resolveExecution(ctx, { bash, root, tmpDir, command, policy, sign
     if (driveMatch !== null) { env.HOMEDRIVE = driveMatch[1]; env.HOMEPATH = driveMatch[2] }
   }
   const mode = policy?.mode
+  let runtime
   if (mode !== undefined && mode !== 'danger-full-access') {
-    let runtime
     try {
       runtime = confinedBash(bash, { home: dshHome(), source: 'msys2' })
     } catch (error) {
       throw codedError('EXECUTOR_UNAVAILABLE', 'Restricted-mode MSYS2 runtime is unavailable: ' + String(error?.message ?? error))
     }
-    argv = [runtime.file, ...argv.slice(1)]
     env = { ...env, ...(runtime.env ?? {}) }
+  }
+  // The host plugin supplies the proxy overlay as a live getter; merge it after the
+  // runtime env so a restricted runtime cannot drop it, and keep the ambient env when off.
+  const proxyEnv = typeof config?.bashProxyEnv === 'function' ? config.bashProxyEnv() : undefined
+  if (proxyEnv !== undefined && Object.keys(proxyEnv).length > 0) env = { ...env, ...proxyEnv }
+  let plannedCommand = command
+  let plan
+  if (adapter !== undefined) {
+    const context = adapter.createContext({ root, tmpDir, home: realHome, dshHome: dshHome() })
+    env = adapter.buildEnv(env, context)
+    plan = adapter.planCommand(command, context, env)
+    plannedCommand = plan.command
+  }
+  let argv = [bash, '-c', plannedCommand]
+  if (runtime !== undefined) {
+    argv = [runtime.file, ...argv.slice(1)]
     const sandbox = ctx.get('sandbox')
     // The IPC proxies only make MSYS runnable under confinement; they do not confine.
     if (typeof sandbox?.confine !== 'function') throw codedError('EXECUTOR_UNAVAILABLE', 'Restricted mode requires the sandbox service to confine this command.')
@@ -128,11 +146,7 @@ async function resolveExecution(ctx, { bash, root, tmpDir, command, policy, sign
       throw codedError('POLICY_DENIED', 'The sandbox refused this command: ' + String(error?.message ?? error))
     }
   }
-  // The host plugin supplies the proxy overlay as a live getter; merge it last so a
-  // restricted runtime's env cannot drop it, and keep the ambient env when it is off.
-  const proxyEnv = typeof config?.bashProxyEnv === 'function' ? config.bashProxyEnv() : undefined
-  if (proxyEnv !== undefined && Object.keys(proxyEnv).length > 0) env = { ...env, ...proxyEnv }
-  return { argv, env }
+  return { argv, env, plan }
 }
 
 /**
@@ -226,9 +240,59 @@ async function payloadLocation(config) {
   }
 }
 
-function resolvePromoteMs(configured) {
-  const base = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_PROMOTE_MS
+function resolvePromoteMs(configured, override) {
+  const base = Number.isFinite(override) && override > 0
+    ? override
+    : Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_PROMOTE_MS
   return Math.min(Math.round(base), MAX_TIMEOUT_MS)
+}
+
+function currentAdapter(config) {
+  const value = config?.msysAdapter
+  const resolved = typeof value === 'function' ? value() : value
+  return resolved !== null && typeof resolved === 'object' ? resolved : undefined
+}
+
+function resolveTimeoutOverride(adapter, input) {
+  if (adapter !== undefined && typeof adapter.resolveTimeoutMs === 'function') {
+    const resolved = adapter.resolveTimeoutMs(input)
+    return Number.isFinite(resolved?.timeoutMs) && resolved.timeoutMs > 0 ? resolved.timeoutMs : undefined
+  }
+  const raw = input.timeoutMs
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.min(MAX_TIMEOUT_MS, Math.max(1000, Math.round(raw)))
+  return undefined
+}
+
+function createCollectors(adapter, label) {
+  if (adapter === undefined || typeof adapter.createCollector !== 'function') return undefined
+  return {
+    stdout: adapter.createCollector({ maxBytes: DEFAULT_MAX_OUTPUT_BYTES, spill: { maxBytes: MAX_SPILL_BYTES }, label: label + ':stdout' }),
+    stderr: adapter.createCollector({ maxBytes: DEFAULT_MAX_OUTPUT_BYTES, spill: { maxBytes: MAX_SPILL_BYTES }, label: label + ':stderr' }),
+  }
+}
+
+function attachCollectors(handle, collectors) {
+  if (collectors === undefined) return
+  handle?.stdout?.on?.('data', chunk => collectors.stdout.push(chunk))
+  handle?.stderr?.on?.('data', chunk => collectors.stderr.push(chunk))
+}
+
+function readStreams(handle, collectors, from) {
+  if (collectors !== undefined) {
+    return { stdout: collectors.stdout.readFrom(from), stderr: collectors.stderr.readFrom(from) }
+  }
+  return {
+    stdout: handle?.collected?.stdout?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false },
+    stderr: handle?.collected?.stderr?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false },
+  }
+}
+
+function pickEncoding(collectors) {
+  if (collectors === undefined) return undefined
+  for (const value of [collectors.stdout.encoding, collectors.stderr.encoding]) {
+    if (typeof value === 'string' && value !== 'utf-8') return value
+  }
+  return undefined
 }
 
 /** Register the host spill files this call produced so retention can reclaim them. */
@@ -243,20 +307,22 @@ function recordSpills(streams, sessionId) {
   try { noteSpillSettled() } catch { /* no mounted runtime is a no-op */ }
 }
 
-function spawnSpec(argv, cwd, env, signal) {
+function spawnSpec(argv, cwd, env, signal, collectors) {
   return {
     argv,
     cwd,
     env,
     graceMs: DEFAULT_GRACE_MS,
     signal,
-    // Spill recovery mirrors the host bash tool: truncated output stays complete in a
-    // temp file, which the retention runtime can then reclaim by age and budget.
-    stdio: {
-      stdin: { data: '' },
-      stdout: { maxBytes: DEFAULT_MAX_OUTPUT_BYTES, spill: { maxBytes: MAX_SPILL_BYTES } },
-      stderr: { maxBytes: DEFAULT_MAX_OUTPUT_BYTES, spill: { maxBytes: MAX_SPILL_BYTES } },
-    },
+    // With an adapter the streams are piped raw so GBK/UTF-16 output can be decoded
+    // without loss; the collector still spills truncated output for recovery.
+    stdio: collectors !== undefined
+      ? { stdin: { data: '' }, stdout: 'pipe', stderr: 'pipe' }
+      : {
+          stdin: { data: '' },
+          stdout: { maxBytes: DEFAULT_MAX_OUTPUT_BYTES, spill: { maxBytes: MAX_SPILL_BYTES } },
+          stderr: { maxBytes: DEFAULT_MAX_OUTPUT_BYTES, spill: { maxBytes: MAX_SPILL_BYTES } },
+        },
   }
 }
 
@@ -290,19 +356,26 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
         }
         if (value.error) lines.push('[' + value.error.code + ': ' + value.error.message + ']')
         else if (value.exitCode !== null && value.exitCode !== undefined && value.exitCode !== 0) lines.push('[exit code: ' + value.exitCode + ']')
+        if (Array.isArray(value.hints)) {
+          for (const hint of value.hints) lines.push(String(hint))
+        }
         return [{ type: 'text', text: lines.join('\n') }]
       },
     },
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
+      const adapter = currentAdapter(config)
       const hasCommand = typeof input.command === 'string' && input.command !== ''
-      const unknown = Object.keys(input).filter(key => !Object.prototype.hasOwnProperty.call(BASH_PARAMETERS, key))
-      if (unknown.length > 0) throw new Error('INVALID_ARGS: unknown argument(s) ' + unknown.join(', ') + '; accepted keys are ' + Object.keys(BASH_PARAMETERS).join(', '))
+      const aliasKeys = adapter?.acceptedAliasKeys ?? ['timeout', 'timeout_ms']
+      const acceptedKeys = [...Object.keys(BASH_PARAMETERS), ...aliasKeys]
+      const unknown = Object.keys(input).filter(key => !acceptedKeys.includes(key))
+      if (unknown.length > 0) throw new Error('INVALID_ARGS: unknown argument(s) ' + unknown.join(', ') + '; accepted keys are ' + acceptedKeys.join(', '))
       if (!hasCommand) throw new Error('INVALID_ARGS: command is required')
       const label = typeof input.description === 'string' && input.description.trim() !== ''
         ? input.description.trim()
         : input.command.trim().slice(0, 60)
       const background = input.run_in_background === true
+      const timeoutOverride = resolveTimeoutOverride(adapter, input)
 
       const subprocess = ctx.get('subprocess')
       if (typeof subprocess?.spawn !== 'function') return failure('EXECUTOR_UNAVAILABLE', 'The subprocess service is required.')
@@ -312,14 +385,30 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
         return failure('EXECUTOR_UNAVAILABLE', 'MSYS2 payload is unavailable: ' + String(error?.message ?? error))
       }
 
-      let cwd = typeof input.workdir === 'string' && input.workdir !== '' ? toWindowsPath(input.workdir) : undefined
+      const rawWorkdir = typeof input.workdir === 'string' && input.workdir !== '' ? input.workdir : undefined
+      const workdirContext = adapter !== undefined
+        ? adapter.createContext({ root, tmpDir, home: hostHome(), dshHome: dshHome() })
+        : undefined
+      let cwd
       try {
-        if (cwd === undefined || !isAbsolute(cwd)) {
+        let basisCwd
+        const absolute = workdirContext !== undefined
+          ? adapter.isAbsoluteWorkdir(rawWorkdir, workdirContext)
+          : rawWorkdir !== undefined && isAbsolute(toWindowsPath(rawWorkdir))
+        if (!absolute) {
           const basis = await resolveSessionDirectory(ctx, exec.agent, exec.signal)
-          cwd = cwd === undefined ? basis.cwd : resolve(basis.cwd, cwd)
+          basisCwd = basis.cwd
+        }
+        if (workdirContext !== undefined) {
+          cwd = adapter.resolveWorkdir(rawWorkdir, workdirContext, basisCwd)
+        } else {
+          const mapped = rawWorkdir === undefined ? undefined : toWindowsPath(rawWorkdir)
+          cwd = mapped === undefined ? basisCwd : (isAbsolute(mapped) ? mapped : resolve(basisCwd, mapped))
         }
       } catch (error) {
-        return failure('EXECUTOR_UNAVAILABLE', 'The authoritative session cwd is unavailable: ' + String(error?.message ?? error))
+        const message = String(error?.message ?? error)
+        if (message.startsWith('INVALID_ARGS:')) throw error
+        return failure('EXECUTOR_UNAVAILABLE', 'The authoritative session cwd is unavailable: ' + message)
       }
 
       // Fail closed: without an authoritative policy we cannot know whether this command
@@ -347,6 +436,7 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
           // validateEscalationArgs throws the host's INVALID_ARGS for a malformed request.
           api.validateEscalationArgs(input.sandbox_permissions, input.justification)
           const controller = new AbortController()
+          const escalationCollectors = createCollectors(adapter, label)
           let handle
           let jobId
           try {
@@ -356,8 +446,8 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
               toolCall: { callId: exec.callId, ...(exec.rootCallId ? { rootCallId: exec.rootCallId } : {}) },
               ...(sessionId ? { owner: sessionId } : {}),
               output: [
-                { channel: 'stdout', read: from => handle?.collected?.stdout?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false } },
-                { channel: 'stderr', read: from => handle?.collected?.stderr?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false } },
+                { channel: 'stdout', read: from => readStreams(handle, escalationCollectors, from).stdout },
+                { channel: 'stderr', read: from => readStreams(handle, escalationCollectors, from).stderr },
               ],
               run: () => ({
                 cancel() { controller.abort() },
@@ -373,17 +463,19 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
                   }
                   let prepared
                   try {
-                    prepared = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy: { ...policy, mode: approvedMode }, signal: controller.signal, config })
+                    prepared = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy: { ...policy, mode: approvedMode }, signal: controller.signal, config, adapter })
                   } catch (error) {
                     return { status: 'failed', detail: String(error?.message ?? error) }
                   }
                   try {
-                    handle = subprocess.spawn(spawnSpec(prepared.argv, cwd, prepared.env, controller.signal))
+                    handle = subprocess.spawn(spawnSpec(prepared.argv, cwd, prepared.env, controller.signal, escalationCollectors))
+                    attachCollectors(handle, escalationCollectors)
                   } catch (error) {
                     return { status: 'failed', detail: 'Could not start the MSYS2 bash process: ' + String(error?.message ?? error) }
                   }
                   const outcome = await handle.done
-                  recordSpills([handle.collected?.stdout?.readFrom(0), handle.collected?.stderr?.readFrom(0)], sessionId)
+                  const escalationReads = readStreams(handle, escalationCollectors, 0)
+                  recordSpills([escalationReads.stdout, escalationReads.stderr], sessionId)
                   return {
                     status: outcome.exitCode === 0 ? 'completed' : 'failed',
                     ...(outcome.exitCode === null ? {} : { exitCode: outcome.exitCode }),
@@ -413,25 +505,26 @@ export function createMsysBashTool({ ctx, config, report, sandboxApiLoader = loa
         }
       }
 
-      let argv, env
+      let argv, env, plan
       try {
-        ({ argv, env } = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy, signal: exec.signal, config }))
+        ({ argv, env, plan } = await resolveExecution(ctx, { bash, root, tmpDir, command: input.command, policy, signal: exec.signal, config, adapter }))
       } catch (error) {
         return failure(error.code ?? 'EXECUTOR_UNAVAILABLE', String(error?.message ?? error), cwd)
       }
 
-      if (background) return executeBackground({ ctx, subprocess, argv, cwd, env, label, sessionId })
-      return executeForeground({ ctx, config, exec, report, subprocess, argv, cwd, env, label, sessionId })
+      if (background) return executeBackground({ ctx, subprocess, argv, cwd, env, label, sessionId, adapter })
+      return executeForeground({ ctx, config, exec, report, subprocess, argv, cwd, env, label, sessionId, adapter, plan, timeoutMs: timeoutOverride })
 
     },
   }
 }
 
 
-async function executeBackground({ ctx, subprocess, argv, cwd, env, label, sessionId }) {
+async function executeBackground({ ctx, subprocess, argv, cwd, env, label, sessionId, adapter }) {
   const jobs = ctx.get('jobs')
   if (typeof jobs?.start !== 'function') return failure('EXECUTOR_UNAVAILABLE', 'Background execution requires the jobs service.')
   const controller = new AbortController()
+  const collectors = createCollectors(adapter, label)
   let handle
   let jobId
   try {
@@ -440,15 +533,17 @@ async function executeBackground({ ctx, subprocess, argv, cwd, env, label, sessi
       label,
       ...(sessionId ? { owner: sessionId } : {}),
       output: [
-        { channel: 'stdout', read: from => handle?.collected?.stdout?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false } },
-        { channel: 'stderr', read: from => handle?.collected?.stderr?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false } },
+        { channel: 'stdout', read: from => readStreams(handle, collectors, from).stdout },
+        { channel: 'stderr', read: from => readStreams(handle, collectors, from).stderr },
       ],
       run() {
-        handle = subprocess.spawn(spawnSpec(argv, cwd, env, controller.signal))
+        handle = subprocess.spawn(spawnSpec(argv, cwd, env, controller.signal, collectors))
+        attachCollectors(handle, collectors)
         return {
           cancel() { controller.abort() },
           done: handle.done.then(outcome => {
-            recordSpills([handle.collected?.stdout?.readFrom(0), handle.collected?.stderr?.readFrom(0)], sessionId)
+            const reads = readStreams(handle, collectors, 0)
+            recordSpills([reads.stdout, reads.stderr], sessionId)
             return {
               status: outcome.exitCode === 0 ? 'completed' : 'failed',
               ...(outcome.exitCode === null ? {} : { exitCode: outcome.exitCode }),
@@ -464,15 +559,17 @@ async function executeBackground({ ctx, subprocess, argv, cwd, env, label, sessi
   return { status: 'running', jobId, stdout: '', stderr: '', truncated: false, workdir: cwd, shell: MSYS_BASH_TOOL }
 }
 
-async function executeForeground({ ctx, config, exec, report, subprocess, argv, cwd, env, label, sessionId }) {
-  const awaitMs = resolvePromoteMs(config?.promoteAfterMs)
+async function executeForeground({ ctx, config, exec, report, subprocess, argv, cwd, env, label, sessionId, adapter, plan, timeoutMs }) {
+  const awaitMs = resolvePromoteMs(config?.promoteAfterMs, timeoutMs)
+  const collectors = createCollectors(adapter, label)
   const controller = new AbortController()
   let timedOut = false
   const onAbort = () => controller.abort()
   exec.signal?.addEventListener?.('abort', onAbort)
   let handle
   try {
-    handle = subprocess.spawn(spawnSpec(argv, cwd, env, controller.signal))
+    handle = subprocess.spawn(spawnSpec(argv, cwd, env, controller.signal, collectors))
+    attachCollectors(handle, collectors)
   } catch (error) {
     exec.signal?.removeEventListener?.('abort', onAbort)
     report('msys_bash spawn failed: ' + String(error?.message ?? error))
@@ -492,13 +589,14 @@ async function executeForeground({ ctx, config, exec, report, subprocess, argv, 
         toolCall: { callId: exec.callId, ...(exec.rootCallId ? { rootCallId: exec.rootCallId } : {}) },
         ...(sessionId ? { owner: sessionId } : {}),
         output: [
-          { channel: 'stdout', read: from => handle?.collected?.stdout?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false } },
-          { channel: 'stderr', read: from => handle?.collected?.stderr?.readFrom(from) ?? { text: '', nextOffset: from, lossy: false } },
+          { channel: 'stdout', read: from => readStreams(handle, collectors, from).stdout },
+          { channel: 'stderr', read: from => readStreams(handle, collectors, from).stderr },
         ],
         run: () => ({
           cancel() { controller.abort() },
           done: handle.done.then(outcome => {
-            recordSpills([handle.collected?.stdout?.readFrom(0), handle.collected?.stderr?.readFrom(0)], sessionId)
+            const reads = readStreams(handle, collectors, 0)
+            recordSpills([reads.stdout, reads.stderr], sessionId)
             return {
               status: outcome.exitCode === 0 ? 'completed' : 'failed',
               ...(outcome.exitCode === null ? {} : { exitCode: outcome.exitCode }),
@@ -544,10 +642,12 @@ async function executeForeground({ ctx, config, exec, report, subprocess, argv, 
       try { jobs.remove(jobId, sessionId) } catch { /* the record settles on its own; removal is best effort */ }
     }
     const outcome = await handle.done
-    const stdout = handle.collected?.stdout?.readFrom(0) ?? { text: '' }
-    const stderr = handle.collected?.stderr?.readFrom(0) ?? { text: '' }
+    const reads = readStreams(handle, collectors, 0)
+    const stdout = reads.stdout
+    const stderr = reads.stderr
     if (jobId === undefined) recordSpills([stdout, stderr], sessionId)
-    return {
+    const encoding = pickEncoding(collectors)
+    const value = {
       status: timedOut ? 'failed' : outcome.exitCode === 0 ? 'completed' : 'failed',
       exitCode: outcome.exitCode,
       ...(outcome.signal ? { signal: String(outcome.signal) } : {}),
@@ -559,7 +659,11 @@ async function executeForeground({ ctx, config, exec, report, subprocess, argv, 
       ...(timedOut ? { error: { code: 'TIMEOUT', message: 'The command exceeded its ' + awaitMs + ' ms await threshold and was aborted; pass run_in_background for a long task.' } } : {}),
       ...(stdout.spillPath ? { stdoutSpillPath: stdout.spillPath } : {}),
       ...(stderr.spillPath ? { stderrSpillPath: stderr.spillPath } : {}),
+      ...(encoding !== undefined ? { encoding } : {}),
     }
+    const hints = adapter?.renderHints?.(plan, value) ?? []
+    if (hints.length > 0) value.hints = hints
+    return value
   } catch (error) {
     report('msys_bash spawn failed: ' + String(error?.message ?? error))
     return failure('EXECUTOR_UNAVAILABLE', 'Could not start the MSYS2 bash process: ' + String(error?.message ?? error), cwd)

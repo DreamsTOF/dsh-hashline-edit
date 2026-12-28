@@ -13,6 +13,7 @@
  * @module dsh-hashline-edit/compact-tools
  */
 import type { Context } from "@deepseek-ai/cordis";
+import { createMsysAdapter } from "./msys/index.js";
 
 /** The vendored mount entry, typed structurally so this file needs none of its types. */
 interface VendoredTools {
@@ -29,12 +30,18 @@ interface VendoredTools {
 /** One load per process: the vendored module and its mounts are process-wide. */
 let loading: Promise<void> | undefined;
 
+/** The stateless command adapter shared by every mounted `msys_bash` call. */
+const msysAdapter = createMsysAdapter();
+
 /**
  * Live config object handed to the vendored mount. `msys_bash` calls `bashProxyEnv`
- * per command, so a volatile `bashProxy` save reaches the next command without a
- * re-mount; each apply replaces the function on this same object.
+ * and `msysAdapter` per command, so a volatile save reaches the next command without
+ * a re-mount; each apply replaces the getters on this same object.
  */
-const liveConfig: Record<string, unknown> = { bashProxyEnv: () => ({}) };
+const liveConfig: Record<string, unknown> = {
+  bashProxyEnv: () => ({}),
+  msysAdapter: () => msysAdapter,
+};
 
 /**
  * Load and mount the vendored tools once. Safe to call on every apply; later calls
@@ -43,13 +50,17 @@ const liveConfig: Record<string, unknown> = { bashProxyEnv: () => ({}) };
  * @param rootCtx - the root context whose agent lifecycle receives the tools.
  * @param bashProxyEnv - returns the proxy environment overlay for the next
  *   `msys_bash` command; read per command from the live config object.
+ * @param msysAdapterEnabled - returns whether the command adapter is on for the
+ *   next `msys_bash` command; the row's `msysAdapter` kill switch reads live.
  * @returns a promise that settles when the mount entry has run.
  */
 export function mountCompactTools(
   rootCtx: Context,
   bashProxyEnv: () => Record<string, string> = () => ({}),
+  msysAdapterEnabled: () => boolean = () => true,
 ): Promise<void> {
   liveConfig["bashProxyEnv"] = bashProxyEnv;
+  liveConfig["msysAdapter"] = () => (msysAdapterEnabled() ? msysAdapter : undefined);
   if (loading !== undefined) return loading;
   loading = (async () => {
     const url = new URL("../vendor/compact-batching/lib/preset-tools.js", import.meta.url);

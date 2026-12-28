@@ -1,6 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.14.0] - 2026-12-28
+
+### Features
+
+* **dsh:** add the `msysAdapter` command adapter for the bundled `msys_bash` (volatile row-config key, default on). It rewrites POSIX paths only for Windows-native executables and only where the tool reads a path (`node`, `python`, `rg`, `git`, `java`, `mvn`, `psql`, `docker`, `gcc`, `scp`, `powershell`, ...), keeps MSYS tools, inline code, patterns, dynamic words and parse failures byte-for-byte untouched, recurses into `bash -c` and command substitutions, and maps `/x/...`, `/cygdrive/x/...`, `/tmp`, `/home`, `/usr`, `/etc`, `/var` and `~/...` through the prepared MSYS prefix. Workdirs accept those forms plus relative paths and fail with `INVALID_ARGS` before spawn when the directory is missing. ([ADR-0038](docs/adr/0038-msys-bash-command-adapter.md))
+* **dsh:** `msys_bash` now accepts an optional `timeoutMs` foreground await threshold (1000–600000, overriding `promoteAfterMs`; background runs ignore it) plus the `timeout`/`timeout_ms` aliases, and its unknown-argument error lists every accepted key. The output schema gains optional `encoding` and `hints`; results add `[output decoded from gbk|utf-16le|utf-16be|mixed]`, a PowerShell-in-bash routing hint and an inline-script POSIX-path hint.
+* **dsh:** collect `msys_bash` output as raw bytes through `stdout`/`stderr` pipes when the adapter is on: a bounded tail collector with lazy spill files, absolute offsets, `lossy` and UTF-8 boundary alignment decodes strict UTF-8, UTF-16 BOM, GBK or a `mixed` fallback, for foreground results and background job readers alike. The child env pins `PYTHONIOENCODING=utf-8`, `LC_MESSAGES=C`, `PGCLIENTENCODING=UTF8` and UTF-8 `MAVEN_OPTS`, curates a child-only PATH (dropping the Oracle DB home and `C:\msys64\mingw64\bin`, collapsing duplicates) and prepends idempotent shims for `python3`, `unzip`, `diff`, `cmp`, `xxd` and `make` materialized under `<dsh_home>/dsh-compact-batching/msys-shims/v1`.
+* **dsh:** rewrite the `msys_bash` tool description for the adapter's path, `timeoutMs`, encoding, missing-command, quoting/heredoc and PowerShell-routing guidance; `msysAdapter: false` restores legacy path handling and output collection live. The host native `pwsh` tool's visibility in compact-batching sessions is owned by another plugin; this bundle neither implements `pwsh` nor modifies `dsh-compact-batching` or `~/.dsh` configuration.
+* **docs:** record the ten-key configuration surface (`msysAdapter` added to README, GLOSSARY and `dsh/README.md`) and the design in `docs/spec/msys-bash-root-fix.md`.
 
 ## [0.13.1] - 2026-12-17
 

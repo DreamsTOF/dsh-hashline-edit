@@ -32,17 +32,17 @@ async function readPackageJson(): Promise<PackageJson> {
 describe("apply_patch release contract — spec §10 items 8–10", () => {
   it("declares the host and peer ranges required by the repo convention", async () => {
     const pkg = await readPackageJson();
-    expect(pkg.engines?.dsh).toBe(">=0.3.0-alpha.1 <0.4.0-0");
+    expect(pkg.engines?.dsh).toBe(">=0.4.0-alpha.1");
     const dshPackages = Object.entries(pkg.devDependencies ?? {}).filter(([name]) =>
       name.startsWith("@deepseek-ai/dsh-"),
     );
     expect(dshPackages.length).toBeGreaterThan(0);
     for (const [name] of dshPackages) {
       expect(pkg.peerDependencies?.[name], `${name} must be a peer dependency`).toBe(
-        ">=0.3.0-alpha.1 <0.4.0-0",
+        ">=0.4.0-alpha.1",
       );
     }
-    expect(pkg.peerDependencies?.["@deepseek-ai/cordis"]).toBe("~4.2.0-alpha.4");
+    expect(pkg.peerDependencies?.["@deepseek-ai/cordis"]).toBe(">=4.2.2-alpha.3");
   });
 
   it("ships the version recorded as the latest changelog release", async () => {

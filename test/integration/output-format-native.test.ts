@@ -934,6 +934,7 @@ describe("host wiring — resolveSwitches", () => {
       rgPath: "",
       writeAutoRead: false,
       tools: true,
+      msysAdapter: true,
       bashProxy: DEFAULT_BASH_PROXY,
       outputFormat: "anchored",
     });

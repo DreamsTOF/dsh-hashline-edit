@@ -68,6 +68,7 @@ export const Config = Schema.object({
   writeAutoRead: Schema.boolean().default(false).volatile(),
   tools: Schema.boolean().default(true).volatile(),
   bashProxy: Schema.string().default(DEFAULT_BASH_PROXY).volatile(),
+  msysAdapter: Schema.boolean().default(true).volatile(),
   outputFormat: Schema.union(OUTPUT_FORMATS).default(DEFAULT_OUTPUT_FORMAT).volatile(),
 });
 
@@ -131,6 +132,15 @@ export interface PluginConfig {
   bashProxy?: string;
 
   /**
+   * Enable the command adapter for `msys_bash`: timeout alias and workdir
+   * normalization, command-aware POSIX-to-Windows path conversion for
+   * Windows-native tools, UTF-8 environment pins, child PATH curation and shim
+   * commands, raw-byte decoding (UTF-8/GBK/UTF-16) and model hints. Defaults to
+   * true; off restores the legacy path handling and output collection.
+   */
+  msysAdapter?: boolean;
+
+  /**
    * How every anchor-producing surface renders. `anchored` (default) serves `HASH│content`
    * rows and leases them; `native` serves no anchors — `read` returns the native
    * line-numbered page, `rg` returns line-numbered text, the shell/grep views pass through,
@@ -149,6 +159,7 @@ export interface ResolvedSwitches {
   readonly writeAutoRead: boolean;
   readonly tools: boolean;
   readonly bashProxy: string;
+  readonly msysAdapter: boolean;
   readonly outputFormat: OutputFormat;
 }
 
@@ -200,6 +211,7 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
     writeAutoRead: switchValue(fields.writeAutoRead, false),
     tools: switchValue(fields.tools, true),
     bashProxy: stringValue(fields.bashProxy, DEFAULT_BASH_PROXY),
+    msysAdapter: switchValue(fields.msysAdapter, true),
     outputFormat: outputFormatValue(fields.outputFormat),
   };
 }
@@ -478,8 +490,10 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
     // WHY: a mount failure is a capability loss for each agent, never a load error.
     // WHY: the getter reads the live volatile `bashProxy` on every command, so a save
     // WHY: reaches the next msys_bash call without re-mounting the vendored tool.
-    void mountCompactTools(rootCtx, () =>
-      bashProxyEnv(resolveSwitches(config).bashProxy, process.env),
+    void mountCompactTools(
+      rootCtx,
+      () => bashProxyEnv(resolveSwitches(config).bashProxy, process.env),
+      () => resolveSwitches(config).msysAdapter,
     ).catch((error: unknown) => {
       rootCtx.logger?.warn(
         `dsh-hashline-edit: compact tools mount failed: ${
