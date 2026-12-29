@@ -32,6 +32,7 @@ import {
   convertPathListValue,
   convertPathValue,
   convertVolumeValue,
+  resolveOnPath,
   skipByPattern,
   toolRuleFor,
   type ToolRule,
@@ -49,6 +50,8 @@ interface CommandPlan {
   readonly conversions: readonly PathConversion[];
   readonly warnings: readonly string[];
   readonly usesPowershell: boolean;
+  readonly powershellRewritten: boolean;
+  readonly powershellKept: boolean;
   readonly usesInlineCode: boolean;
   readonly inlinePosixPath: boolean;
 }
@@ -87,6 +90,8 @@ interface Edit {
 interface PlanState {
   readonly conversions: PathConversion[];
   usesPowershell: boolean;
+  powershellRewritten: boolean;
+  powershellKept: boolean;
   usesInlineCode: boolean;
   inlinePosixPath: boolean;
 }
@@ -326,16 +331,32 @@ function collectSimpleCommand(
   }
   const toolWord = words[index];
   if (toolWord === undefined) return;
-  const tool = toolBase(toolWord.value);
+  let tool = toolBase(toolWord.value);
+  let executable = toolWord.value;
   if (SHELL_WRAPPERS.has(tool)) {
     const script = findShellScriptArg(words, index);
     if (script !== undefined) collectShellScript(script, context, env, state, edits);
     return;
   }
-  if (tool === "powershell" || tool === "pwsh") state.usesPowershell = true;
-  const kind = classifyExecutable(toolWord.value, env.PATH, context);
+  if (tool === "powershell") {
+    state.usesPowershell = true;
+    // WHY: inside MSYS2, `powershell` resolves to Windows PowerShell 5.1. Rewrite the
+    // WHY: executable to pwsh (PowerShell 7) only when the child PATH resolves pwsh, so
+    // WHY: the rewritten command stays runnable and a missing pwsh fails open unchanged.
+    if (resolveOnPath("pwsh", env.PATH, context) !== undefined) {
+      edits.push({ start: toolWord.start, end: toolWord.end, text: quoteForBash("pwsh") });
+      state.powershellRewritten = true;
+      tool = "pwsh";
+      executable = "pwsh";
+    } else {
+      state.powershellKept = true;
+    }
+  } else if (tool === "pwsh") {
+    state.usesPowershell = true;
+  }
+  const kind = classifyExecutable(executable, env.PATH, context);
   if (kind !== "windows") return;
-  const rule: ToolRule = toolRuleFor(toolWord.value);
+  const rule: ToolRule = toolRuleFor(executable);
   const rgNoPattern =
     tool === "rg" &&
     words.slice(index + 1).some((word) => word.value === "--files" || word.value === "--type-list");
@@ -509,6 +530,8 @@ export function createMsysAdapter(): MsysAdapter {
           conversions: [],
           warnings: [],
           usesPowershell: false,
+          powershellRewritten: false,
+          powershellKept: false,
           usesInlineCode: false,
           inlinePosixPath: false,
         };
@@ -516,6 +539,8 @@ export function createMsysAdapter(): MsysAdapter {
       const state: PlanState = {
         conversions: [],
         usesPowershell: false,
+        powershellRewritten: false,
+        powershellKept: false,
         usesInlineCode: false,
         inlinePosixPath: false,
       };
@@ -527,6 +552,8 @@ export function createMsysAdapter(): MsysAdapter {
         conversions: state.conversions,
         warnings: [],
         usesPowershell: state.usesPowershell,
+        powershellRewritten: state.powershellRewritten,
+        powershellKept: state.powershellKept,
         usesInlineCode: state.usesInlineCode,
         inlinePosixPath: state.inlinePosixPath,
       };
@@ -545,9 +572,17 @@ export function createMsysAdapter(): MsysAdapter {
       if (typeof value.encoding === "string" && value.encoding !== "utf-8") {
         lines.push("[output decoded from " + value.encoding + "]");
       }
-      if (plan?.usesPowershell) {
+      if (plan?.powershellRewritten === true) {
         lines.push(
-          "[hint: powershell invoked inside bash; prefer the pwsh tool (no bash quoting or $ expansion), or write a .ps1 and use -File/-EncodedCommand with single quotes]",
+          "[hint: powershell rewritten to pwsh (PowerShell 7); prefer the pwsh tool (no bash quoting or $ expansion), or write a .ps1 and use -File/-EncodedCommand with single quotes]",
+        );
+      } else if (plan?.powershellKept === true) {
+        lines.push(
+          "[hint: powershell kept as Windows PowerShell 5.1 because pwsh (PowerShell 7) is not on PATH; prefer the pwsh tool (no bash quoting or $ expansion), or write a .ps1 and use -File/-EncodedCommand with single quotes]",
+        );
+      } else if (plan?.usesPowershell === true) {
+        lines.push(
+          "[hint: pwsh invoked inside bash; prefer the pwsh tool (no bash quoting or $ expansion), or write a .ps1 and use -File/-EncodedCommand with single quotes]",
         );
       }
       if (plan?.usesInlineCode === true && plan.inlinePosixPath) {

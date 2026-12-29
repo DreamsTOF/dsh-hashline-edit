@@ -135,5 +135,13 @@ suite("real MSYS2 payload probe (MSYS_REAL_TEST=1)", () => {
     expect(forward(adapter.decodeOutput(pwdResult.stdout).text.trim()).toLowerCase()).toBe(
       forward(resolvedTmp).toLowerCase(),
     );
+
+    const psCommand = "powershell -NoProfile -Command '$PSVersionTable.PSVersion.Major'";
+    const psPlan = adapter.planCommand(psCommand, context, env);
+    expect(psPlan.powershellRewritten).toBe(true);
+    expect(psPlan.command.startsWith("pwsh ")).toBe(true);
+    const psResult = await run(psCommand, work);
+    expect(psResult.code).toBe(0);
+    expect(adapter.decodeOutput(psResult.stdout).text.trim()).toBe("7");
   }, 60_000);
 });

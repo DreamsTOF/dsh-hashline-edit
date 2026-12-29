@@ -9,6 +9,7 @@ import {
   convertPathListValue,
   convertPathValue,
   convertVolumeValue,
+  resolveOnPath,
   skipByPattern,
   toolRuleFor,
 } from "../../dsh/msys/windows-tools.js";
@@ -67,6 +68,18 @@ describe("classifyExecutable", () => {
       "windows",
     );
     expect(classifyExecutable(join(base, "usr", "bin", "bash.exe"), "", ctx)).toBe("msys");
+  });
+
+  it("resolves an executable on PATH for rewrite targets", () => {
+    const ctx = setup();
+    const base = created[0] ?? "";
+    const nativeDir = mkdtempSync(join(tmpdir(), "dsh-native-tools-"));
+    created.push(nativeDir);
+    writeFileSync(join(nativeDir, "pwsh.exe"), "");
+    const path = join(base, "usr", "bin") + ";" + nativeDir;
+    const resolved = resolveOnPath("pwsh", path, ctx);
+    expect(resolved?.toLowerCase().endsWith("pwsh.exe")).toBe(true);
+    expect(resolveOnPath("pwsh", join(base, "usr", "bin"), ctx)).toBeUndefined();
   });
 });
 

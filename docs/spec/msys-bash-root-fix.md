@@ -19,7 +19,7 @@ Owner: dsh-hashline-edit
 ### 1.2 目标
 
 1. 让 MSYS2 bash 在编程场景（文件、git、构建、测试、包管理、脚本）达到接近 99% 的 pwsh 平替：路径、编码、缺失命令、参数 schema、引号/语法摩擦全部治理。
-2. 让 Windows 系统管理（进程、端口、服务、注册表、计划任务）走宿主原生 `pwsh` 工具，彻底消除「在 bash 字符串里拼 PowerShell」的抽象；宿主原生 pwsh 的遮蔽解除由另一个插件处理，本仓库只负责路由文案与提示。
+2. 让 Windows 系统管理（进程、端口、服务、注册表、计划任务）走宿主原生 `pwsh` 工具；`msys_bash` 内的 `powershell` 调用由适配器改写为 `pwsh`（PowerShell 7），提示词不再承担路由说明；宿主原生 pwsh 的遮蔽解除由另一个插件处理。
 3. 所有修复可观测、可回滚、可回归：新增指标与 replay 验证，保留 kill switch。
 
 ### 1.3 非目标
@@ -48,7 +48,7 @@ model → msys_bash(args)
 - `vendor/compact-batching/lib/msys-bash.js`（vendored）：只增加少量 hook 调用点与 `timeoutMs` 参数；保留 sandbox/job/approval/spill 原有逻辑。
 - `dsh/compact-tools.ts`：把适配器挂到 `liveConfig`，保留 `bashProxyEnv` 的 live getter 模式。
 - 宿主原生 `pwsh` 工具：其遮蔽解除由另一个插件在 `dsh-compact-batching` 中处理，不在本次改动范围；本仓库不实现 pwsh 工具，也不修改 `dsh-compact-batching` 的任何文件。
-- `vendor/compact-batching/prompts/msys-bash-tool.md`：重写工具描述（路径/编码/缺失命令/PowerShell 路由/引号规范）。
+- `vendor/compact-batching/prompts/msys-bash-tool.md`：精简为 bash 形态的短描述（约 650 字节，原 2925 字节的 1/3 以内）；Windows 处理规则全部由适配器内部承担，不写进提示词。
 
 ## 3. 核心设计
 
@@ -117,8 +117,14 @@ model → msys_bash(args)
 
 - 不改写内联脚本内容（安全第一）；在 render 末尾追加一行提示：
   - `[hint: inline script uses POSIX path /d/...; use D:/... or $(pwd -W) for Windows-native interpreters]`（仅在检测到内联代码且含 `^/[A-Za-z]/` 时）；
-  - `[hint: powershell invoked inside bash; prefer the pwsh tool (no quoting/expansion issues) or use -File/-EncodedCommand with single quotes]`（检测到 `powershell`/`pwsh` 时）。
+  - `[hint: powershell rewritten to pwsh (PowerShell 7); ...]`（`powershell` 被改写为 `pwsh` 时）、`[hint: powershell kept as Windows PowerShell 5.1 because pwsh (PowerShell 7) is not on PATH; ...]`（PATH 解析不到 `pwsh`、保持原命令时）、`[hint: pwsh invoked inside bash; ...]`（仅调用 `pwsh` 时）。
 - 提示只在必要时出现，避免每次调用增加 token。
+
+#### 3.2.7 PowerShell 改写（`powershell` → `pwsh`，2026-12-29 追加）
+
+- 实测：MSYS2 bash 里 `powershell` 解析到 `C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`（5.1 Desktop），`pwsh` 解析到 Store 版 `pwsh.exe`（7.x Core）。
+- 规则：工具词为 `powershell` / `powershell.exe`（含带路径、带引号、`env`/`command`/`time`/`timeout` 包装器、`bash -c` 与 `$(...)` 内）且子进程 PATH 能解析到 `pwsh` 时，把可执行词改写为 `pwsh`；参数按 `pwsh` 规则处理。`pwsh` 本身、动态词（`$PS`）、参数位置的 `powershell`（如 `where powershell`）与 `cmd /c` 内联脚本不改写。
+- 可用性检查与 `pwsh` 所在 PATH 一致（`resolveOnPath` 用 `lstatSync`，Store 的 app execution alias 是 reparse point，`existsSync` 会因目标 ACL EACCES 返回 false）；解析不到 `pwsh` 时 fail-open 保留原命令并给出 5.1 提示。
 
 ### 3.3 环境与 PATH（EnvBuilder，`dsh/msys/env.ts`）
 
@@ -194,11 +200,9 @@ model → msys_bash(args)
 - 根因：宿主 `dsh-compact-batching` preset 在 d12a3be 版本原本包含 `tool-pwsh`（`disabled: !!js process.platform !== 'win32'`，与宿主 standard/ptc preset 对齐）；acf4d2a 引入 `msys_bash` 时移除了该条目，导致 compact-batching 在 win32 上只剩 `msys_bash`，模型只能在 bash 字符串里拼 `powershell -Command`。
 - 修复方式（由另一个插件负责，不在本次改动范围）：由其解除对宿主原生 `tool-pwsh` 的遮蔽（在 `dsh-compact-batching/preset/compact-batching.yml` 恢复与宿主 standard/ptc preset 一致的 `tool-pwsh` 条目）；本仓库不自己实现 pwsh 工具，不在 preset 之外自注册任何 pwsh 工具或 shell 后端，也不修改 `dsh-compact-batching` 的任何文件。
 - 归属与范围：该遮蔽解除由另一个插件负责，**不在本次 `dsh-hashline-edit` 改动范围内**；本插件不实现 pwsh 工具，也不修改 `dsh-compact-batching` 的任何文件（含 preset、`tool-catalog.js`、`batching-guidance.md`）。
-- 本仓库只负责 `msys_bash` 描述里的路由文案（`vendor/compact-batching/prompts/msys-bash-tool.md`）：
-  - 编程/文件/git/构建/测试/包管理/脚本 → `msys_bash`；
-  - 进程/端口/服务/注册表/计划任务/启动 Windows GUI 应用 → 宿主原生 `pwsh` 工具；
-  - 禁止在 `msys_bash` 里写 `powershell -Command`（bash 会展开 `$` 与引号）；需要时用 `pwsh` 工具，或写 `.ps1` 用 `-File`/`-EncodedCommand` + 单引号保护。
-- 兼容：旧会话里的 `powershell -Command` 仍可执行（adapter 只加 hint，不拒绝）；render 在检测到 bash 内 powershell 时提示改用 `pwsh` 工具。
+- 本仓库只负责 `msys_bash` 的描述保持为 bash 工具本身；`powershell`/`powershell.exe` 由适配器改写为 `pwsh`，不再在提示词里写 PowerShell 路由说明：
+  - 系统管理仍可用宿主原生 `pwsh` 工具；
+  - 旧会话里的 `powershell -Command` 照常执行（适配器改写为 `pwsh`，解析不到 `pwsh` 时保留原命令并给出 5.1 提示）。
 - 本仓库不新增 pwsh 工具，因此不修改 `dsh/shell-hook.ts`；宿主原生 pwsh 工具的 shell view 行为沿用宿主既有实现。
 
 ### 3.6 输出渲染与 schema
@@ -213,15 +217,12 @@ model → msys_bash(args)
 
 ### 3.7 工具描述与 guidance（`vendor/compact-batching/prompts/msys-bash-tool.md`）
 
-重写要点（精简、可操作）：
+描述是一份普通的 bash 工具说明（约 650 字节，≤ 原 2925 字节的 1/3）：
 
-- 明确这是 Windows 上的 MSYS2 bash：MSYS 工具接受 `/c/...` 与 `C:/...`；Windows 原生工具（node/python/rg/git/java/psql/pnpm 等）需要 `D:/...`（或 `/d/...` 由适配层自动转换；内联脚本内请直接用 `D:/...` 或 `$(pwd -W)`）。
-- 删除误导句「A `/d/x` mount may be unavailable」；改为「`/d/x` 在 MSYS 内可用，但 Windows 原生程序只认 `D:/x`；适配层会为常见 Windows 工具自动转换命令行路径」。
-- 编码：输出已统一解码为 UTF-8；优先用英文/ASCII 错误关键字；遇到乱码/不可解码字节按提示改用 `pwsh` 或指定编码。
-- 缺失命令：列出已提供 shim/二进制的命令；`python3` 可用；`make` 若缺失用项目自带构建工具。
-- PowerShell：系统管理用 `pwsh` 工具；不要在 bash 里拼 `powershell -Command`；如必须，单引号保护 `$`，或 `-File`/`-EncodedCommand`。
-- 引号/heredoc：内联 Python/Node 用单引号 heredoc（`<<'PY'`）；复杂脚本先写文件再执行（`bash D:/x.sh`、`python D:/x.py`）。
-- 超时：`timeoutMs` 是前台等待阈值，超过会 promote 成后台 job；长任务直接用 `run_in_background: true`。
+- 说明这是 Windows 上的 MSYS2 Bash，每次调用新 shell，传 `workdir` 而非 `cd`；
+- `$DSH_*` 环境变量、`description` 参数、`run_in_background` 与完成通知（不轮询）；
+- sandbox 拒绝不换路重试；删除/移动前核对解析后的绝对路径；`${VAR:?}` 守卫。
+- 路径转换、UTF-8/GBK 解码、缺失命令 shim、`powershell` → `pwsh` 等全部是适配器内部规则，不写进提示词，agent 无需知道。
 
 ## 4. 改动文件清单
 
@@ -241,7 +242,7 @@ model → msys_bash(args)
 | `dsh/output-denoise.ts` | 未改动 | 新字段均为可选，现有 denoise 逻辑无需变更 |
 | `vendor/compact-batching/lib/msys-bash.js` | 修改 | 调用 adapter hooks；新增 `timeoutMs` 参数/别名；workdir 解析；pipe 采集；render hints；schema 可选 `encoding`/`hints` |
 | `vendor/compact-batching/lib/preset-tools.js` | 未改动 | adapter 经 `liveConfig.msysAdapter` 传入，无需透传改动 |
-| `vendor/compact-batching/prompts/msys-bash-tool.md` | 重写 | 工具描述与路由/路径/编码/引号规范 |
+| `vendor/compact-batching/prompts/msys-bash-tool.md` | 重写 | 精简为 bash 形态短描述（约 650 字节）；不暴露内部处理规则 |
 | `vendor/compact-batching/vendor/msys2/manifest.json` + release 归档 | 未改动 | 本次只落地 shim；真实二进制扩展留作后续独立发布 |
 | `test/msys/*.test.ts` | 新增 | `path-map` / `command-parser` / `windows-tools` / `encoding` / `collector` / `env` / `shims` / `adapter` / `msys-bash-adapter` / `real-msys`（`MSYS_REAL_TEST=1` 门控） |
 | `scripts/replay-msys-adapter.mjs` | 未新增 | 历史语料 replay 与修复后指标对比留作后续（见第 12 节） |
@@ -287,9 +288,9 @@ model → msys_bash(args)
 
 ### M5 guidance 与路由说明（0.5–1 天）
 
-- 重写 `vendor/compact-batching/prompts/msys-bash-tool.md`：路径/编码/缺失命令/引号/heredoc/timeoutMs 与 bash/pwsh 路由说明；`dsh/msys/adapter.ts` 的 `renderHints` 提供 bash 内 powershell 与内联 POSIX 路径的 render hint。
+- 重写 `vendor/compact-batching/prompts/msys-bash-tool.md`：只保留 bash 工具本身（fresh MSYS2 Bash、`workdir`、`$DSH_*`、后台任务、sandbox/删除安全），不写路径/编码/shim/PowerShell 等内部规则；`dsh/msys/adapter.ts` 的 `renderHints` 提供 bash 内 powershell 与内联 POSIX 路径的 render hint。
 - 不实现 pwsh 工具、不改 `dsh-compact-batching`；宿主原生 `tool-pwsh` 的遮蔽解除由另一个插件负责，不在本次范围。
-- 测试：`msys-bash-tool.md` 描述断言（保留 background job 契约四句 + 路径/编码/缺失命令/路由/引号/timeoutMs 文案）；bash 内 powershell 提示出现；路由指导文本断言。
+- 测试：不锁定提示词/描述文本；`dsh/msys-bash-guidance.test.ts` 与 `dsh/tools/native-descriptions.test.ts` 等文本 pin 测试已按用户决定删除，行为由 `test/msys/adapter.test.ts` 与真实 payload 探针覆盖。
 - 退出标准：`msys_bash` 描述覆盖上述要点且既有 guidance 测试保持通过；系统管理任务被引导到宿主原生 `pwsh` 工具；bash 内 powershell 计数下降。
 
 ### M6 指标、回归、文档与发布（1–2 天）
@@ -367,7 +368,7 @@ model → msys_bash(args)
 | pipe 采集与 host spill/job 语义偏差 | 输出截断/预览异常 | 对齐 host `OutputCollector` 的 tail/spill/offset/lossy 语义；单元+集成对照测试；M0 spike 失败则降级 |
 | `PYTHONIOENCODING` 等环境变量副作用 | 工具行为变化 | 不用 `PYTHONUTF8`；仅设 stdio/消息编码；配置可覆盖；回归测试 |
 | `LC_MESSAGES=C` 改变中文提示 | 用户可见语言变化 | 仅影响子进程消息；错误更可解析；可配置关闭 |
-| 路由到 `pwsh` 工具的文案与实际可用工具不一致 | 模型调用不可用的工具 | 宿主原生 `tool-pwsh` 的遮蔽解除由另一个插件负责；本仓库只写路由文案、不新增工具；工具不可用时回退到 `msys_bash` 内单引号/`-File` 调 PowerShell |
+| 提示词与实际工具不一致 | 模型调用不可用的工具 | 提示词只描述 bash 工具本身，不写 PowerShell/路径/编码规则；`powershell` 由适配器改写为 `pwsh`，解析不到 `pwsh` 时保留原命令并提示 |
 | PATH 过滤影响用户工具 | 某些命令找不到 | 仅子进程 env；保留用户 PATH 主项；`msysPathDeny` 可配置；文档列出过滤项 |
 | payload 扩展发布复杂 | 真实二进制上线慢 | 先 shim 后二进制；shim 保留为 fallback；manifest/归档独立版本 |
 | 适配器性能开销 | 每次调用变慢 | 解析 O(n)、分类缓存、路径映射缓存；p95 < 5 ms 验收 |
@@ -407,7 +408,7 @@ model → msys_bash(args)
 
 - `dsh/msys/`：`path-map.ts`、`command-parser.ts`、`windows-tools.ts`、`env.ts`、`encoding.ts`、`collector.ts`、`shims.ts`、`adapter.ts`、`index.ts`。
 - 接线：`dsh/compact-tools.ts` 创建适配器并挂到 `liveConfig.msysAdapter`（live getter，与 `bashProxyEnv` 同模式）；`dsh/index.ts` 新增 volatile row-config 键 `msysAdapter`（默认 `true`）；`vendor/compact-batching/lib/msys-bash.js` 增加 hook 调用点、`timeoutMs` 参数/别名、pipe 采集、hints 渲染与可选 schema 字段。
-- 描述：`vendor/compact-batching/prompts/msys-bash-tool.md` 重写（路径、`timeoutMs`、编码、缺失命令、引号/heredoc、PowerShell 路由）。
+- 描述：`vendor/compact-batching/prompts/msys-bash-tool.md` 精简为 bash 形态的短描述（约 650 字节，≤ 原 2925 字节的 1/3）；Windows 处理规则（路径转换、编码、`powershell` → `pwsh`、shim）全部由适配器内部承担，agent 无感。
 - 测试：`test/msys/` 下 `path-map`、`command-parser`、`windows-tools`、`encoding`、`collector`、`env`、`shims`、`adapter`、`msys-bash-adapter`、`real-msys`（`MSYS_REAL_TEST=1` 门控）。
 - 文档：`docs/adr/0038-msys-bash-command-adapter.md`、`CHANGELOG.md`、`README.md`、`dsh/README.md`、`GLOSSARY.md`、`docs/spec/README.md`。
 - **未改动**：`~/.dsh` 下任何配置、`dsh-compact-batching` 仓库、`dsh/output-denoise.ts`、`preset-tools.js`、`manifest.json`/MSYS2 归档、`dsh/shell-hook.ts`；**未实现** pwsh 工具。
@@ -423,6 +424,7 @@ model → msys_bash(args)
 - **shims**：`SHIM_SET_VERSION = 1`，目录 `<dshHome>/dsh-compact-batching/msys-shims/v1`；生成 `python3`、`python3.cmd`、`unzip`、`diff`、`cmp`、`cmp-shim.mjs`、`xxd`、`make`；版本文件 + 原子 rename 保证幂等；任何生成脚本内容变更必须递增版本号。payload 归档未扩展。
 - **timeoutMs**：仅覆盖前台 await/promote 阈值；`run_in_background: true` 忽略；默认仍为 `promoteAfterMs`。
 - **kill switch**：`msysAdapter: false` 即时回到 legacy 路径处理与 host collect 模式（集成测试覆盖）；prompt 更新仍保留。
+- **PowerShell 改写（2026-12-29 追加）**：`collectSimpleCommand` 在子进程 PATH 能解析 `pwsh` 时把 `powershell`/`powershell.exe` 工具词改写为 `pwsh`；`CommandPlan` 增加 `powershellRewritten`/`powershellKept`，`renderHints` 据此输出改写/保留/仅 pwsh 三种提示。`resolveOnPath` 改用 `lstatSync` 识别 Store app execution alias。
 
 ### 12.3 验证结果（可复现命令与输出）
 
@@ -432,7 +434,7 @@ model → msys_bash(args)
 | format | `pnpm run format` | 全部匹配文件格式正确 |
 | typecheck | `pnpm run typecheck` | `tsc --noEmit` 与 `tsc --noEmit -p tsconfig.dsh.json` 通过 |
 | build | `pnpm run build` | 成功：`lib/index.js` 764,344 bytes、`lib/client.js` 16,804 bytes、`lib/types/` |
-| msys 单元/集成 | `pnpm exec vitest run test/msys dsh/msys-bash-guidance.test.ts` | 9 个 msys 文件 101 通过 + guidance 1 通过 = 102 passed；`real-msys` 默认 skipped（1） |
+| msys 单元/集成 | `pnpm exec vitest run test/msys` | 10 个 msys 文件 105 通过、`real-msys` 默认 skipped（1）；`dsh/msys-bash-guidance.test.ts` 已删除（文本 pin 测试） |
 | 关联回归 | `pnpm exec vitest run test/arch/anchor-width-single-owner.test.ts test/integration/output-format-native.test.ts test/msys` | 11 文件 / 139 tests passed |
 | 完整 Windows 套件 | `pnpm run test:win` | 234 files passed / 10 failed / 3 skipped；2583 tests passed / 45 failed / 26 skipped。45 个失败全部是 AGENTS.md 记录的 8.3 短名 `%TEMP%` 环境限制（`test/apply-patch/*` 的 `path escapes the workspace through a symlink or junction`），无其他失败 |
 | 真实 MSYS2 payload 探针 | `MSYS_REAL_TEST=1 MSYS_REAL_BASH=<payload>/usr/bin/bash.exe pnpm exec vitest run test/msys/real-msys.test.ts` | 1 passed：`node <posix script> <posix data>` 读取文件成功；`python` 输出 GBK 字节解码为 `中文`（`encoding: gbk`）；`PYTHONIOENCODING` 使 python stdout 为 `utf-8`；`python3 --version` 返回 Python 3.x（shim 覆盖 WindowsApps stub）；`diff`/`cmp` 退出码 1；`xxd -p` 输出 `73616d650a`；`unzip -l` 列出 zip 成员；`/tmp` workdir 解析到 payload `tmp` 且 `pwd -W` 一致。dshHome 使用临时目录，payload 只读，未写入 `~/.dsh` 配置 |
@@ -446,7 +448,7 @@ model → msys_bash(args)
 - **修复后指标采集**：全量历史语料在真实宿主加载新版本后的失败率、U+FFFD 占比、缺失命令数、timeout 参数错误、bash 内 powershell 计数尚未重新采集；本次只完成 200 条失败样本 dry-run 与真实 payload 探针。`scripts/replay-msys-adapter.mjs` 未新增。
 - **受限 sandbox 模式**：read-only/workspace-write 下 `pipe` 采集 + `sandbox.confine` 的真实运行未在本次会话内验证（fake subprocess 覆盖 pipe 采集与 job reader；转换在 `sandbox.confine` 之前的顺序已在代码中保留）。
 - **真实 psql/mvn/javac**：未在本机连接环境验证 `LC_MESSAGES=C`、`PGCLIENTENCODING=UTF8`、`MAVEN_OPTS` 的端到端效果（环境变量与解码链已由单元测试和真实 python 探针覆盖）。
-- **pwsh**：宿主原生 `tool-pwsh` 的遮蔽解除由另一个插件负责，不在本次验证范围；本仓库只提供路由文案与 hint。
+- **pwsh**：宿主原生 `tool-pwsh` 的遮蔽解除由另一个插件负责，不在本次验证范围；`msys_bash` 内的 `powershell`/`powershell.exe` 已由适配器改写为 `pwsh`（PowerShell 7），无 `pwsh` 时 fail-open 保留原命令并提示。
 - **payload 扩展**：真实 `unzip`/`diff`/`cmp`/`xxd`/`make` 二进制加入归档留作后续独立发布；当前 shim 作为 fallback 保留。
 - **8.3 短名环境限制**：45 个 `test/apply-patch/*` 失败为既有环境问题，不计入本次回归。
 

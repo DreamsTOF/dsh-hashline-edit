@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -126,28 +126,41 @@ describe("msys_bash adapter integration", () => {
     ).rejects.toThrow(/timeoutMs/);
   });
 
-  it("renders PowerShell and inline-code hints", async () => {
-    const { bashPath, adapter, lower } = setup();
-    const { spawn } = makeSpawn({ stdout: [Buffer.from("ps")] });
-    const tool = createMsysBashTool({
-      ctx: makeCtx(spawn),
-      config: { bashPath, msysAdapter: adapter, bashProxyEnv: () => ({}) },
-    });
-    const result = await tool.execute(
-      { command: 'powershell -Command "Get-Process"', workdir: "/tmp" },
-      exec,
-    );
-    expect(result.hints?.some((line: string) => line.includes("pwsh tool"))).toBe(true);
-    expect(tool.output.render({}, result)[0]?.text).toContain(
-      "[hint: powershell invoked inside bash",
-    );
-    const inline = await tool.execute(
-      { command: "node -e \"require('/" + lower + "/x')\"", workdir: "/tmp" },
-      exec,
-    );
-    expect(
-      inline.hints?.some((line: string) => line.includes("inline script uses a POSIX path")),
-    ).toBe(true);
+  it("rewrites powershell to pwsh and renders the rewrite and inline-code hints", async () => {
+    const { base, bashPath, adapter, lower } = setup();
+    const toolsDir = join(base, "tools");
+    mkdirSync(toolsDir, { recursive: true });
+    writeFileSync(join(toolsDir, "pwsh.exe"), "");
+    const originalPath = process.env.PATH;
+    process.env.PATH = toolsDir + ";" + (originalPath ?? "");
+    try {
+      const { spawn, specs } = makeSpawn({ stdout: [Buffer.from("ps")] });
+      const tool = createMsysBashTool({
+        ctx: makeCtx(spawn),
+        config: { bashPath, msysAdapter: adapter, bashProxyEnv: () => ({}) },
+      });
+      const result = await tool.execute(
+        { command: 'powershell -Command "Get-Process"', workdir: "/tmp" },
+        exec,
+      );
+      expect(specs[0]?.argv).toEqual([bashPath, "-c", 'pwsh -Command "Get-Process"']);
+      expect(
+        result.hints?.some((line: string) => line.includes("powershell rewritten to pwsh")),
+      ).toBe(true);
+      expect(tool.output.render({}, result)[0]?.text).toContain(
+        "[hint: powershell rewritten to pwsh",
+      );
+      const inline = await tool.execute(
+        { command: "node -e \"require('/" + lower + "/x')\"", workdir: "/tmp" },
+        exec,
+      );
+      expect(
+        inline.hints?.some((line: string) => line.includes("inline script uses a POSIX path")),
+      ).toBe(true);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
   });
 
   it("decodes background job reads through the same collector", async () => {

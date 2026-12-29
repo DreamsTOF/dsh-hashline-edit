@@ -9,7 +9,7 @@
  *
  * @module dsh-hashline-edit/msys/windows-tools
  */
-import { existsSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   convertPathList,
@@ -1177,7 +1177,28 @@ function insidePrefix(candidate: string, context: PathContext): boolean {
   return normalized === prefix || normalized.startsWith(prefix + "/");
 }
 
-function resolveOnPath(
+/**
+ * Whether a candidate path is an executable entry: a regular file or a
+ * reparse point. `existsSync` follows links, so it reports false for a
+ * Microsoft Store app-execution alias such as `.../WindowsApps/pwsh.exe`
+ * (its target denies stat with EACCES); lstat opens the entry itself and
+ * sees the symlink. A directory never matches.
+ */
+function candidateExists(candidate: string): boolean {
+  try {
+    const stat = lstatSync(candidate);
+    return stat.isFile() || stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve one executable name against the child PATH, returning the first
+ * existing candidate path. The adapter also calls this to prove that a
+ * rewrite target (`pwsh`) is runnable in the same child environment.
+ */
+export function resolveOnPath(
   name: string,
   envPath: string | undefined,
   context: PathContext,
@@ -1197,7 +1218,7 @@ function resolveOnPath(
       join(directory, name + ".bat"),
       join(directory, name + ".com"),
     ]) {
-      if (existsSync(candidate)) return candidate;
+      if (candidateExists(candidate)) return candidate;
     }
   }
   return undefined;

@@ -11,7 +11,7 @@ let drive: string;
 let lower: string;
 let env: Record<string, string>;
 
-function setup(): void {
+function setup(options: { pwsh?: boolean } = {}): void {
   const base = mkdtempSync(join(tmpdir(), "dsh-msys-adapter-"));
   created.push(base);
   mkdirSync(join(base, "usr", "bin"), { recursive: true });
@@ -20,6 +20,7 @@ function setup(): void {
   const toolsDir = mkdtempSync(join(tmpdir(), "dsh-msys-tools-"));
   created.push(toolsDir);
   writeFileSync(join(toolsDir, "mytool.exe"), "");
+  if (options.pwsh === true) writeFileSync(join(toolsDir, "pwsh.exe"), "");
   context = createPathContext({
     root: join(base, "usr"),
     tmpDir: join(base, "tmp"),
@@ -154,16 +155,70 @@ describe("planCommand path conversion", () => {
     expect(powershell.command).toBe('powershell -Command "Get-Item ' + slash + '"');
     expect(powershell.usesPowershell).toBe(true);
     expect(powershell.usesInlineCode).toBe(true);
+    expect(powershell.powershellRewritten).toBe(false);
+    expect(powershell.powershellKept).toBe(true);
     const cmd = plan('cmd /c "dir ' + slash + '"');
     expect(cmd.usesInlineCode).toBe(true);
     expect(cmd.usesPowershell).toBe(false);
     const hints = adapter.renderHints(powershell, { encoding: "gbk" });
     expect(hints.some((line) => line.includes("pwsh tool"))).toBe(true);
+    expect(hints.some((line) => line.includes("PowerShell 5.1"))).toBe(true);
     expect(hints.some((line) => line.includes("output decoded from gbk"))).toBe(true);
     expect(
       adapter
         .renderHints(inline, {})
         .some((line) => line.includes("inline script uses a POSIX path")),
+    ).toBe(true);
+  });
+
+  it("rewrites powershell and powershell.exe to pwsh when pwsh resolves on the child PATH", () => {
+    setup({ pwsh: true });
+    const slash = "/" + lower + "/proj";
+    const bare = plan('powershell -Command "Get-Item ' + slash + '"');
+    expect(bare.command).toBe('pwsh -Command "Get-Item ' + slash + '"');
+    expect(bare.usesPowershell).toBe(true);
+    expect(bare.powershellRewritten).toBe(true);
+    expect(bare.powershellKept).toBe(false);
+    expect(bare.usesInlineCode).toBe(true);
+    expect(plan("powershell.exe -NoProfile -File x.ps1").command).toBe(
+      "pwsh -NoProfile -File x.ps1",
+    );
+    expect(plan('"powershell" -Command "Get-Process"').command).toBe('pwsh -Command "Get-Process"');
+    expect(
+      plan(drive + ":/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -Command 1").command,
+    ).toBe("pwsh -Command 1");
+    expect(plan("env FOO=1 powershell -Command 1").command).toBe("env FOO=1 pwsh -Command 1");
+    expect(plan("timeout 5 powershell -Command 1").command).toBe("timeout 5 pwsh -Command 1");
+    expect(plan("bash -c 'powershell -Command 1'").command).toBe("bash -c 'pwsh -Command 1'");
+    expect(plan("echo $(powershell -Command 1)").command).toBe("echo $(pwsh -Command 1)");
+    expect(
+      adapter.renderHints(bare, {}).some((line) => line.includes("powershell rewritten to pwsh")),
+    ).toBe(true);
+  });
+
+  it("leaves pwsh, dynamic words, argument positions and cmd inline scripts untouched", () => {
+    setup({ pwsh: true });
+    const pwsh = plan('pwsh -Command "Get-Process"');
+    expect(pwsh.command).toBe('pwsh -Command "Get-Process"');
+    expect(pwsh.usesPowershell).toBe(true);
+    expect(pwsh.powershellRewritten).toBe(false);
+    expect(pwsh.powershellKept).toBe(false);
+    expect(
+      adapter.renderHints(pwsh, {}).some((line) => line.includes("pwsh invoked inside bash")),
+    ).toBe(true);
+    expect(plan('$PS -Command "Get-Process"').command).toBe('$PS -Command "Get-Process"');
+    expect(plan("where powershell").command).toBe("where powershell");
+    expect(plan('cmd /c "powershell -Command 1"').command).toBe('cmd /c "powershell -Command 1"');
+  });
+
+  it("keeps powershell unchanged when pwsh is not on the child PATH", () => {
+    setup();
+    const kept = plan('powershell.exe -Command "Get-Process"');
+    expect(kept.command).toBe('powershell.exe -Command "Get-Process"');
+    expect(kept.powershellKept).toBe(true);
+    expect(kept.powershellRewritten).toBe(false);
+    expect(
+      adapter.renderHints(kept, {}).some((line) => line.includes("kept as Windows PowerShell 5.1")),
     ).toBe(true);
   });
 });
