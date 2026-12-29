@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1] - 2026-12-29
+
+### Bug Fixes
+
+* **dsh:** `msys_bash` no longer asks the model for `description`: the tool description is 560 bytes (was 675) and the `description` parameter is an optional UI/job label, so a command runs with `command` alone.
+* **dsh:** shorten the model-facing tool descriptions while keeping their contracts: `read` 1,216 -> 485 bytes, `read` native 1,154 -> 607, `edit` 748 -> 432, `edit` native 1,040 -> 566, `rg` 880 -> 595 and its native variant 962 -> 625.
+
 ## [0.15.0] - 2026-12-29
 
 ### Features
