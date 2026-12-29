@@ -27,10 +27,10 @@ The `glob` capability and the Windows Bash IPC proxies are vendored verbatim fro
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-Vendored paths: `vendor/dsh-ops/src` (source, repository-only),
-`vendor/dsh-ops/lib` (compiled), `vendor/dsh-ops/native` (Rust source,
-repository-only), `vendor/dsh-ops/runtime` (prebuilt worker and IPC proxies),
-`vendor/dsh-ops/native/bash-ipc` (C++ proxy sources).
+Vendored paths: `vendor/dsh-ops/lib` (compiled modules reachable from the bundled
+shell/glob tools) and `vendor/dsh-ops/runtime` (prebuilt worker and IPC proxies).
+The upstream source tree (`src`, `native`) is not shipped: only the runtime subset
+the bundle imports is kept and maintained here.
 
 ## MSYS2
 
