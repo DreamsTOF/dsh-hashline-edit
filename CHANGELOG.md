@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.15.0] - 2026-12-29
+
+### Features
+
+* **dsh:** `msys_bash` rewrites `powershell` / `powershell.exe` to `pwsh` (PowerShell 7) when the child PATH resolves it — bare, quoted, absolute-path, wrapped (`env`, `timeout`, ...), and inside `bash -c` / `$(...)`; `pwsh` itself, dynamic words, argument positions and `cmd /c` inline scripts stay untouched. The rewrite fails open without a resolvable `pwsh` (the command stays `powershell` and the hint says why). `resolveOnPath` now uses `lstat`, so a Microsoft Store `pwsh.exe` app-execution alias (a reparse point whose target denies `stat`) is seen. `CommandPlan` gains `powershellRewritten` / `powershellKept` and `renderHints` reports the rewrite, the 5.1 fallback, or a plain `pwsh` call.
+
+### Bug Fixes
+
+* **dsh:** the `msys_bash` tool description is a plain bash tool again — 675 bytes (was 2,925; -77%) covering only fresh MSYS2 Bash, `workdir`, `$DSH_*`, background jobs, quoting and sandbox safety. The Windows specifics (path conversion, encoding, `powershell` -> `pwsh`, shims) stay inside the adapter, so the model is unaware of them.
+
+### Chores
+
+* **dsh:** drop prompt/description text-pinning tests (`dsh/msys-bash-guidance.test.ts`, `dsh/tools/native-descriptions.test.ts`, the description/guidance assertions in `dsh/guidance.test.ts`, `dsh/tools/apply-patch-surface.test.ts`, `dsh/tools/read-native.test.ts`, `dsh/rg/tools.test.ts`, `test/integration/output-format-native.test.ts` and the prose-width case in `test/arch/anchor-width-single-owner.test.ts`) plus the prose/terminology scanners (`test/arch/terminology-*.test.ts`, `prose-neutrality.test.ts`, `changelog-gate-bump-alignment.test.ts`). Behavioural tests are unchanged.
+* **deps:** prune the dead vendored `dsh-ops` tree — delete the duplicate `src/` and `native/` sources and the 19 unreachable `lib/` modules; keep the 70 reachable `lib/` modules and `runtime/win32-x64` that the bundled `msys_bash` and `glob` tools import (8.0 MB -> 5.1 MB, 387 -> 77 files).
+
 ## [0.14.0] - 2026-12-28
 
 ### Features
