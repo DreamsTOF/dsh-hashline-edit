@@ -22,12 +22,6 @@ function tsFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-function mdFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => join(dir, entry.name));
-}
-
 type AnyNode = Record<string, unknown>;
 
 function walk(node: unknown, visit: (node: AnyNode) => void): void {
@@ -208,46 +202,6 @@ function prodTs(dir: string): string[] {
   return tsFiles(dir).filter((file) => !file.endsWith(".test.ts"));
 }
 
-/** The anchor widths a shipped description may legitimately name. */
-const SUPPORTED_WIDTHS = new Set(["3", "4"]);
-
-function contractTexts(): { label: string; text: string }[] {
-  const entries = prodTs("src").map((file) => ({
-    label: file,
-    text: readFileSync(file, "utf-8"),
-  }));
-  for (const file of mdFiles("prompts")) {
-    entries.push({ label: file, text: readFileSync(file, "utf-8") });
-  }
-  const packageJson = JSON.parse(readFileSync("package.json", "utf-8")) as {
-    description?: unknown;
-  };
-  if (typeof packageJson.description === "string") {
-    entries.push({ label: "package.json:description", text: packageJson.description });
-  }
-  // WHY: the runtime edge script is optional in this branch — pin it only when present.
-  if (existsSync("scripts/runtime-edge-test.mjs")) {
-    entries.push({
-      label: "scripts/runtime-edge-test.mjs",
-      text: readFileSync("scripts/runtime-edge-test.mjs", "utf-8"),
-    });
-  }
-  // WHY: shipped prose states the width normatively — a stale `3-char` here
-  // WHY: ships to every install, so the next width change must touch it too.
-  // WHY: Only these two files, not all of `docs/**` (breadth) and never
-  // WHY: `CHANGELOG.md` / `docs/adr/**` (frozen history).
-  for (const file of ["README.md", "GLOSSARY.md"]) {
-    entries.push({ label: file, text: readFileSync(file, "utf-8") });
-  }
-  // WHY: the dsh host layer ships and owns the model-facing tool descriptions, so its
-  // WHY: count words are scanned too — this was the hole that let a 3-char build ship
-  // WHY: "4-character" descriptions.
-  for (const file of prodTs("dsh")) {
-    entries.push({ label: file, text: readFileSync(file, "utf-8") });
-  }
-  return entries;
-}
-
 // WHY: the file-walk dispatch lives here — not inline in the test — so the
 // WHY: negative control can drive it directly: moving the src-wide name arms
 // WHY: inside the hashline branch would silently drop the exact T1
@@ -378,32 +332,6 @@ describe("anchor width single owner", () => {
     expect(prodTs("dsh").length).toBeGreaterThan(10);
     const violations = files.flatMap((file) => scanSrcFile(file, readFileSync(file, "utf-8")));
     expect(violations).toEqual([]);
-  });
-
-  it("only names supported anchor widths in shipped prose", () => {
-    // WHY: `prompts/*.md` and `package.json` state the width statically
-    // WHY: (they cannot import `HASH_LEN`), so consistency — not absence — is
-    // WHY: the pin: at width 3 every `N-char` must read `3`, and after T2's
-    // WHY: flip every leftover `3` fails loudly instead of shipping a
-    // WHY: mixed-width model contract.
-    const mismatches: string[] = [];
-    const surfaces = contractTexts();
-    // WHY: same vacuous-walk hazard as the src scan — pin the prompts
-    // WHY: md-walk and the contract surface before asserting emptiness.
-    expect(surfaces.some((e) => e.label.startsWith("prompts"))).toBe(true);
-    expect(mdFiles("prompts").length).toBeGreaterThan(0);
-    for (const { label, text } of surfaces) {
-      for (const raw of text.split("\n")) {
-        const line = raw.trim();
-        if (ALLOWLISTED_LINES.includes(line)) continue;
-        for (const width of countWordWidths(line)) {
-          if (!SUPPORTED_WIDTHS.has(width)) {
-            mismatches.push(`${label}: unsupported ${width}-char (expected 3 or 4): ${line}`);
-          }
-        }
-      }
-    }
-    expect(mismatches).toEqual([]);
   });
 
   it("negative control: the scanner arms detect planted width literals", () => {

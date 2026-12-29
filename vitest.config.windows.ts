@@ -29,12 +29,9 @@ export default defineConfig({
       // WHY: real VACUUM over 6k snapshots takes 50s alone, 200s under load; the perf lane owns it.
       "test/core/store-janitor-hooks.test.ts",
       // WHY: these scanners assume POSIX path separators and release tooling absent on Windows.
-      "test/arch/changelog-gate-bump-alignment.test.ts",
       "test/arch/lens-bridge-boundary.test.ts",
       "test/arch/no-pathless-materialization.test.ts",
       "test/arch/rejection-payload-region.test.ts",
-      "test/arch/terminology-foreign-source.test.ts",
-      "test/arch/terminology-synonyms.test.ts",
     ],
     // WHY: coverage measures product code, not the test harness itself.
     // WHY: the retired pi edit engine wrappers below are not reachable from dsh/index.ts

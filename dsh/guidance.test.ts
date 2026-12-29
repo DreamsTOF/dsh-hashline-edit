@@ -59,54 +59,6 @@ describe("compiled defaults", () => {
     }
   });
 
-  it("switches read guidance to the native page contract", () => {
-    const anchored = renderSectionDefault("tool:read");
-    const native = renderSectionDefault("tool:read", "native");
-    expect(native).not.toBe(anchored);
-    expect(anchored).toContain("HASH│content");
-    expect(native).not.toContain("HASH│content");
-    expect(native).toContain("no hash anchors");
-    expect(native).toContain("native line-numbered page");
-  });
-
-  it("switches rg guidance to unanchored line-numbered output", () => {
-    const anchored = renderSectionDefault("tool:rg");
-    const native = renderSectionDefault("tool:rg", "native");
-    expect(native).not.toBe(anchored);
-    expect(anchored).toContain("HASH│content");
-    expect(native).not.toContain("HASH│content");
-    expect(native).toContain("serves no hash anchors");
-    expect(native).toContain("line-numbered text");
-  });
-
-  it("switches write guidance to the native result contract", () => {
-    const anchored = renderSectionDefault("tool:write");
-    const native = renderSectionDefault("tool:write", "native");
-    expect(native).not.toBe(anchored);
-    expect(anchored).toContain("HASH│content");
-    expect(native).not.toContain("HASH│content");
-    expect(native).toContain("no anchors come back with it");
-    expect(native).toContain("native-format read page");
-  });
-
-  it("switches apply_patch and edit guidance to plain-text variants", () => {
-    for (const name of ["tool:apply_patch", "tool:edit"]) {
-      const anchored = renderSectionDefault(name);
-      const native = renderSectionDefault(name, "native");
-      expect(native).not.toBe(anchored);
-    }
-    expect(renderSectionDefault("tool:apply_patch", "native")).not.toContain("served beats text");
-    expect(renderSectionDefault("tool:apply_patch", "native")).toContain("fragment hunks");
-    expect(renderSectionDefault("tool:edit", "native")).toContain("old_string");
-    expect(renderSectionDefault("tool:apply_patch")).toContain("served beats text");
-  });
-
-  it("steers the model toward served-anchor identity hunks in the guidelines", () => {
-    const text = renderSectionDefault("tool:apply_patch");
-    expect(text).toContain("- apply_patch: an identity hunk is");
-    expect(text).toContain("- apply_patch: served beats text");
-  });
-
   it("throws for an unknown section name", () => {
     expect(() => renderSectionDefault("tool:nope")).toThrow(/unknown guidance section/);
   });

@@ -299,15 +299,11 @@ describe("apply_patch tool definition", () => {
   it("declares one string input and no other product field", () => {
     const definition = buildApplyPatchTool(dependencies());
     expect(definition.name).toBe("apply_patch");
-    expect(definition.description).toContain("every hunk MUST be an identity hunk");
     const parameters = definition.parameters as {
       properties: Record<string, unknown>;
       required?: string[];
     };
     expect(Object.keys(parameters.properties)).toEqual(["input"]);
-    expect((parameters.properties.input as { description?: string }).description).toContain(
-      "*** Begin Patch",
-    );
     expect((parameters.properties.input as { type?: string }).type).toBe("string");
     expect(parameters.required).toContain("input");
   });

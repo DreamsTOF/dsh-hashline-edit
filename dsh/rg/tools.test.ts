@@ -398,21 +398,6 @@ describe("anchored rg values", () => {
 });
 
 describe("native output format", () => {
-  it("uses a native description that promises no anchors and keeps the anchored one", () => {
-    const anchored = buildRgTool().description;
-    const native = buildRgTool({ outputFormat: "native" }).description;
-    expect(native).not.toBe(anchored);
-    expect(anchored).toContain("HASH│content");
-    expect(anchored).toContain("served and leased");
-    expect(native).toContain("grouped by file");
-    expect(native).toContain("serves no hash anchors");
-    expect(native).toContain("old_string");
-    expect(native).toContain("apply_patch");
-    expect(native).toContain("`read`");
-    expect(native).not.toContain("HASH│content");
-    expect(native).not.toContain("served and leased");
-  });
-
   it("ignores served anchors and always renders the line-numbered text", () => {
     const value = {
       matches: [

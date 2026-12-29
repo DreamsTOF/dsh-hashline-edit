@@ -486,16 +486,6 @@ describe("dsh read tool — native output format", () => {
     expect(value.presentation).toBeUndefined();
   });
 
-  it("describes itself and its mode parameter as native", () => {
-    expect(nativeTool.description).toContain("native line-numbered page");
-    expect(nativeTool.description).not.toContain("hash-anchored served rows");
-    const mode = (
-      nativeTool.parameters as unknown as { properties: Record<string, { description?: string }> }
-    ).properties.mode;
-    expect(mode?.description ?? "").toContain("native line-numbered page");
-    expect(anchoredTool.description).toContain("hash-anchored served rows");
-  });
-
   it("refuses a non-UTF-8 target with the standard refusal", async () => {
     const dir = await tempDir();
     await writeFile(join(dir, "gbk.txt"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));

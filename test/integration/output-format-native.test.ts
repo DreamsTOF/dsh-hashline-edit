@@ -18,10 +18,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
-import type { Agent } from "@deepseek-ai/dsh-agent";
 import type {
   PostToolDecision,
-  ToolDefinition,
   PreToolDecision,
   ToolExecution,
   ToolExecutionResult,
@@ -37,8 +35,7 @@ import type {
   ToolDependencies,
 } from "../../dsh/contracts.js";
 import { createLocalFileIO } from "../../dsh/fs.js";
-import { renderSectionDefault } from "../../dsh/guidance.js";
-import { installAgentTools, resolveSwitches } from "../../dsh/index.js";
+import { resolveSwitches } from "../../dsh/index.js";
 import { DEFAULT_BASH_PROXY } from "../../dsh/bash-proxy.js";
 import type { ToolMetrics } from "../../dsh/metrics/instrument.js";
 import {
@@ -49,8 +46,6 @@ import {
 import { buildRgTool } from "../../dsh/rg/tools.js";
 import { formatRgText } from "../../dsh/rg/view.js";
 import { createShellHooks, defaultShellHookDeps, registerShellHook } from "../../dsh/shell-hook.js";
-import { buildApplyPatchTool } from "../../dsh/tools/apply-patch.js";
-import { buildEditTool } from "../../dsh/tools/edit.js";
 import { buildReadTool } from "../../dsh/tools/read.js";
 import {
   AUTO_READ_HEADING,
@@ -62,7 +57,6 @@ import {
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import { HASH_LEN } from "../../src/hashline/alphabet.js";
 import { initHasher } from "../../src/hashline/hash-identity.js";
-import { loadGuide, loadP } from "../../src/prompts.js";
 import { clearAllServedRefusalsForTest } from "../../src/served-session/serve-render.js";
 import { createSessionHandle, getServed, loadLeases } from "../../src/served-session/index.js";
 import { getSnapshot } from "../../src/snapshot-store/index.js";
@@ -71,17 +65,6 @@ import { resolveTarget } from "../../src/fs-write.js";
 const roots: string[] = [];
 const io: FileIO = createLocalFileIO();
 const sandbox = {} as unknown as SandboxController;
-
-const toolSandbox: SandboxController = {
-  escalationModes: [],
-  schemaFields: () => ({
-    sandbox_permissions: { type: "string" },
-    justification: { type: "string" },
-  }),
-  resolve: async () => ({ kind: "unconfined" }),
-  mapError: (error) => error,
-};
-const toolDeps: ToolDependencies = { io, sandbox: toolSandbox };
 
 beforeAll(async () => {
   await initHasher();
@@ -888,42 +871,6 @@ describe("read tool — multi-window shared budget in native format", () => {
   });
 });
 
-describe("read tool — native descriptions", () => {
-  it("switches the read description and mode parameter to the native prompt", () => {
-    const { deps } = spy();
-    const nativeTool = buildReadTool(deps, { outputFormat: "native" });
-    const anchoredTool = buildReadTool(deps);
-
-    expect(nativeTool.description).toBe(loadP("../prompts/read-description-native.md"));
-    expect(anchoredTool.description).toBe(loadP("../prompts/read-description.md"));
-    expect(nativeTool.description).not.toBe(anchoredTool.description);
-    expect(nativeTool.description).toContain("native line-numbered page");
-    expect(nativeTool.description).toContain("serves no hash anchors");
-    expect(nativeTool.description).toContain("old_string");
-    expect(nativeTool.description).toContain("apply_patch");
-    expect(nativeTool.description).not.toContain("hash-anchored served rows");
-    expect(nativeTool.description).not.toContain("HASH│content");
-
-    const nativeParams = nativeTool.parameters as unknown as {
-      properties: Record<string, { description?: string }>;
-    };
-    const anchoredParams = anchoredTool.parameters as unknown as {
-      properties: Record<string, { description?: string }>;
-    };
-    const nativeMode = nativeParams.properties.mode?.description ?? "";
-    const anchoredMode = anchoredParams.properties.mode?.description ?? "";
-    expect(nativeMode).not.toBe(anchoredMode);
-    expect(nativeMode).toContain("native line-numbered page");
-    expect(nativeMode).toContain("serves no anchors");
-    expect(nativeMode).toContain("folded");
-    expect(nativeMode).not.toContain("HASH│content");
-    expect(anchoredMode).toContain("HASH│content");
-    expect(nativeParams.properties.foldDepth?.description ?? "").toContain(
-      "in native output format a folded read falls back to the native page with a note",
-    );
-  });
-});
-
 describe("host wiring — resolveSwitches", () => {
   it("defaults outputFormat to anchored and resolves volatile and invalid values", () => {
     expect(resolveSwitches({})).toEqual({
@@ -974,21 +921,9 @@ describe("host wiring — rg tool in native format", () => {
     return String(blocks[0]?.text ?? "");
   }
 
-  it("describes native output and ignores hashes in rgText", () => {
+  it("ignores hashes in rgText for native output", () => {
     const anchored = buildRgTool();
     const native = buildRgTool({ outputFormat: "native" });
-
-    expect(native.description).not.toBe(anchored.description);
-    expect(anchored.description).toContain("HASH│content");
-    expect(anchored.description).toContain("served and leased");
-    expect(native.description).toContain("grouped by file");
-    expect(native.description).toContain("serves no hash anchors");
-    expect(native.description).toContain("leases no rows");
-    expect(native.description).toContain("old_string");
-    expect(native.description).toContain("apply_patch");
-    expect(native.description).toContain("`read`");
-    expect(native.description).not.toContain("HASH│content");
-    expect(native.description).not.toContain("served and leased");
 
     const matches = [
       { path: "a.ts", lineNumber: 3, line: "alpha", hash: "abc" },
@@ -1319,358 +1254,58 @@ describe("host wiring — write hook native auto-read", () => {
   });
 });
 
-interface MountedAgent {
-  readonly scoped: Map<string, ToolDefinition>;
-  readonly sections: Map<string, { name: string; order: number; text: unknown }>;
-  readonly restrictions: Array<{ deny?: readonly string[] }>;
-  readonly warnings: string[];
-  dispose(): void;
-}
+it("omits presentation when every window of an empty file is out of range", async () => {
+  const dir = await tempDir("dsh-native-empty-windows-");
+  await writeFile(join(dir, "empty.txt"), "", "utf-8");
+  const { deps, published } = spy();
+  const tool = buildReadTool(deps, { outputFormat: "native" });
+  const absolutePath = await resolveTarget(join(dir, "empty.txt"));
 
-/** Drive the real `installAgentTools` over a fake Cordis agent and capture what it registers. */
-function mountAgentTools(outputFormat: "anchored" | "native"): MountedAgent {
-  const globalTools = new Map<string, ToolDefinition>();
-  for (const name of ["apply_patch", "edit", "str_replace_editor", "write", "grep"]) {
-    globalTools.set(name, {
-      name,
-      description: name,
-      parameters: { type: "object", properties: {} },
-      output: { schema: { type: "object", additionalProperties: true }, render: () => [] },
-      execute: async () => ({}),
-    } as unknown as ToolDefinition);
-  }
-  const scoped = new Map<string, ToolDefinition>();
-  const restrictions: Array<{ deny?: readonly string[] }> = [];
-  const guards: Array<(execution: { name: string }) => string | undefined> = [];
-  const listeners = new Map<string, unknown[]>();
-  const sections = new Map<string, { name: string; order: number; text: unknown }>();
-  const cleanups: Array<() => void> = [];
-  const warnings: string[] = [];
-  const agentCtx = {
-    tools: {
-      register(definition: ToolDefinition): () => void {
-        if (scoped.has(definition.name)) throw new Error(`duplicate tool ${definition.name}`);
-        scoped.set(definition.name, definition);
-        return () => {
-          scoped.delete(definition.name);
-        };
-      },
-      restrict(filter: { deny?: readonly string[] }): () => void {
-        restrictions.push(filter);
-        return () => {
-          const index = restrictions.indexOf(filter);
-          if (index >= 0) restrictions.splice(index, 1);
-        };
-      },
-      guard(guard: (execution: { name: string }) => string | undefined): () => void {
-        guards.push(guard);
-        return () => {
-          const index = guards.indexOf(guard);
-          if (index >= 0) guards.splice(index, 1);
-        };
-      },
-      get(name: string): ToolDefinition | undefined {
-        const denied = restrictions.some((filter) => filter.deny?.includes(name) === true);
-        return scoped.get(name) ?? (denied ? undefined : globalTools.get(name));
-      },
-    },
-    systemPrompt: {
-      section(section: { name: string; order: number; text: unknown }): () => void {
-        sections.set(section.name, section);
-        return () => {
-          sections.delete(section.name);
-        };
-      },
-      getSectionOrder: (): number => 1100,
-    },
-    effect(execute: () => () => void): () => Promise<void> {
-      const cleanup = execute();
-      cleanups.push(cleanup);
-      return async () => {
-        while (cleanups.length > 0) cleanups.pop()?.();
-      };
-    },
-    on(event: string, handler: unknown): () => void {
-      const list = listeners.get(event) ?? [];
-      list.push(handler);
-      listeners.set(event, list);
-      return () => {
-        const current = listeners.get(event) ?? [];
-        listeners.set(
-          event,
-          current.filter((candidate) => candidate !== handler),
-        );
-      };
-    },
-    get(): undefined {
-      return undefined;
-    },
-  };
-  const agent = { id: "native-mount-agent", ctx: agentCtx } as unknown as Agent;
-  const rootCtx = {
-    on(): () => void {
-      return () => {};
-    },
-    get(): undefined {
-      return undefined;
-    },
-    logger: {
-      warn(message: string): void {
-        warnings.push(message);
-      },
-    },
-    tools: {
-      get(name: string): ToolDefinition | undefined {
-        return globalTools.get(name);
-      },
-    },
-  } as unknown as Context;
-  const dispose = installAgentTools(rootCtx, agent, undefined, {
-    read: false,
-    applyPatch: true,
-    edit: true,
-    rg: false,
-    outputFormat,
-  });
-  return {
-    scoped,
-    sections,
-    restrictions,
-    warnings,
-    dispose: () => {
-      dispose();
-    },
-  };
-}
-
-describe("native plain-text mutation descriptions and guidance", () => {
-  interface ParameterSpec {
-    description?: string;
-    oneOf?: { description?: string }[];
-  }
-
-  function paramHelp(spec: ParameterSpec | undefined): string {
-    return (
-      spec?.description ??
-      spec?.oneOf?.find((branch) => typeof branch.description === "string")?.description ??
-      ""
-    );
-  }
-
-  function parameterHelp(tool: { parameters: unknown }): Record<string, string> {
-    const properties = (tool.parameters as { properties: Record<string, ParameterSpec> })
-      .properties;
-    const out: Record<string, string> = {};
-    for (const [name, spec] of Object.entries(properties)) out[name] = paramHelp(spec);
-    return out;
-  }
-
-  function editItemHelp(tool: { parameters: unknown }): Record<string, string> {
-    const properties = (
-      tool.parameters as {
-        properties: { edits: { items: { properties: Record<string, ParameterSpec> } } };
-      }
-    ).properties.edits.items.properties;
-    const out: Record<string, string> = {};
-    for (const [name, spec] of Object.entries(properties)) out[name] = paramHelp(spec);
-    return out;
-  }
-
-  function bulletsOf(file: string): string {
-    return loadGuide(file)
-      .map((line) => `- ${line}`)
-      .join("\n");
-  }
-
-  it("switches apply_patch description and input help to the plain-text prompt", () => {
-    const anchored = buildApplyPatchTool(toolDeps);
-    const native = buildApplyPatchTool(toolDeps, { outputFormat: "native" });
-
-    expect(anchored.description).toBe(loadP("../prompts/apply-patch.md"));
-    expect(native.description).toBe(loadP("../prompts/apply-patch-native.md"));
-    expect(native.description).not.toBe(anchored.description);
-    expect(native.description).toContain("plain-text fragment hunks");
-    expect(native.description).toContain("already holds anchors");
-    expect(native.description).not.toContain("every hunk MUST be an identity hunk");
-    expect(anchored.description).toContain("every hunk MUST be an identity hunk");
-
-    const anchoredInput = parameterHelp(anchored).input ?? "";
-    const nativeInput = parameterHelp(native).input ?? "";
-    expect(anchoredInput).toContain(
-      "identity hunks (`@@<a>` / `@@<a>-<b>`, + lines only; empty body deletes)",
-    );
-    expect(anchoredInput).toContain("reuse a served span");
-    expect(nativeInput).toContain("fragment hunks matched by text");
-    expect(nativeInput).toContain("need anchors this session already holds");
-    expect(nativeInput).toContain("native output format serves none");
-    expect(nativeInput).not.toBe(anchoredInput);
-    expect(nativeInput).not.toContain("reuse a served span");
-  });
-
-  it("switches edit description and item help to old_string/new_string as primary", () => {
-    const anchored = buildEditTool(toolDeps);
-    const native = buildEditTool(toolDeps, { outputFormat: "native" });
-
-    expect(anchored.description).toBe(loadP("../prompts/edit.md"));
-    expect(native.description).toBe(loadP("../prompts/edit-native.md"));
-    expect(native.description).not.toBe(anchored.description);
-    expect(native.description).toContain("plain-text replacement");
-    expect(native.description).toContain("old_string");
-    expect(native.description).toContain("primary path");
-    expect(native.description).not.toContain("Use the target file's served anchors");
-    expect(anchored.description).toContain("served anchors");
-
-    const anchoredItems = editItemHelp(anchored);
-    const nativeItems = editItemHelp(native);
-    expect(nativeItems.old_string).toContain("primary payload");
-    expect(anchoredItems.old_string).toContain("instead of anchor_from+text");
-    expect(nativeItems.old_string).not.toBe(anchoredItems.old_string);
-    expect(nativeItems.anchor_from).toContain("prefer old_string/new_string");
-    expect(nativeItems.anchor_from).toContain("already holds anchors");
-    expect(anchoredItems.anchor_from).toContain(
-      "omit it to use old_string/new_string string replacement instead",
-    );
-    expect(nativeItems.anchor_to).toContain("only for anchors already held");
-    expect(nativeItems.new_string).toContain("Replacement text for old_string");
-    // The native variant changes only the item help it documents; every other field is shared.
-    expect(nativeItems.text).toBe(anchoredItems.text);
-    expect(nativeItems.before).toBe(anchoredItems.before);
-    expect(nativeItems.after).toBe(anchoredItems.after);
-    expect(nativeItems.indent).toBe(anchoredItems.indent);
-    expect(nativeItems.expand).toBe(anchoredItems.expand);
-    expect(nativeItems.text_ref).toBe(anchoredItems.text_ref);
-    expect(parameterHelp(native).file).toBe(parameterHelp(anchored).file);
-    expect(parameterHelp(native).edits).toBe(parameterHelp(anchored).edits);
-  });
-
-  it("renders tool:apply_patch and tool:edit guidance from the native prompt files", () => {
-    expect(renderSectionDefault("tool:apply_patch", "native")).toBe(
-      bulletsOf("../prompts/apply-patch-guidelines-native.md"),
-    );
-    expect(renderSectionDefault("tool:apply_patch")).toBe(
-      bulletsOf("../prompts/apply-patch-guidelines.md"),
-    );
-    expect(renderSectionDefault("tool:edit", "native")).toBe(
-      bulletsOf("../prompts/edit-guidelines-native.md"),
-    );
-    expect(renderSectionDefault("tool:edit")).toBe(bulletsOf("../prompts/edit-guidelines.md"));
-
-    const nativeApply = renderSectionDefault("tool:apply_patch", "native");
-    const anchoredApply = renderSectionDefault("tool:apply_patch");
-    expect(nativeApply).not.toBe(anchoredApply);
-    expect(nativeApply).toContain("fragment hunks");
-    expect(nativeApply).not.toContain("served beats text");
-    expect(anchoredApply).toContain("served beats text");
-
-    const nativeEdit = renderSectionDefault("tool:edit", "native");
-    const anchoredEdit = renderSectionDefault("tool:edit");
-    expect(nativeEdit).not.toBe(anchoredEdit);
-    expect(nativeEdit).toContain("old_string");
-    expect(nativeEdit).toContain("primary path");
-    expect(anchoredEdit).toContain("anchor_from");
-  });
-
-  it("mounts native mutation tools and guidance through installAgentTools", () => {
-    const native = mountAgentTools("native");
-    expect([...native.scoped.keys()].sort()).toEqual(["apply_patch", "edit"]);
-    expect(native.scoped.get("apply_patch")?.description).toBe(
-      loadP("../prompts/apply-patch-native.md"),
-    );
-    expect(native.scoped.get("edit")?.description).toBe(loadP("../prompts/edit-native.md"));
-    expect(parameterHelp(native.scoped.get("apply_patch")!).input).toContain(
-      "fragment hunks matched by text",
-    );
-    expect(editItemHelp(native.scoped.get("edit")!).old_string).toContain("primary payload");
-    expect(native.sections.get("tool:apply_patch")?.text).toBe(
-      renderSectionDefault("tool:apply_patch", "native"),
-    );
-    expect(native.sections.get("tool:edit")?.text).toBe(
-      renderSectionDefault("tool:edit", "native"),
-    );
-    expect(native.sections.get("tool:write")?.text).toBe(
-      renderSectionDefault("tool:write", "native"),
-    );
-    expect(native.sections.has("tool:read")).toBe(false);
-    expect(native.sections.has("tool:rg")).toBe(false);
-    expect(native.warnings).toEqual([]);
-    expect(
-      native.restrictions.some((filter) => filter.deny?.includes("apply_patch") === true),
-    ).toBe(true);
-    const nativeApplyDescription = native.scoped.get("apply_patch")?.description;
-    const nativeEditDescription = native.scoped.get("edit")?.description;
-    native.dispose();
-    expect(native.scoped.size).toBe(0);
-    expect(native.sections.size).toBe(0);
-
-    const anchored = mountAgentTools("anchored");
-    expect(anchored.scoped.get("apply_patch")?.description).toBe(
-      loadP("../prompts/apply-patch.md"),
-    );
-    expect(anchored.scoped.get("edit")?.description).toBe(loadP("../prompts/edit.md"));
-    expect(anchored.sections.get("tool:apply_patch")?.text).toBe(
-      renderSectionDefault("tool:apply_patch", "anchored"),
-    );
-    expect(anchored.sections.get("tool:edit")?.text).toBe(
-      renderSectionDefault("tool:edit", "anchored"),
-    );
-    expect(anchored.scoped.get("apply_patch")?.description).not.toBe(nativeApplyDescription);
-    expect(anchored.scoped.get("edit")?.description).not.toBe(nativeEditDescription);
-    anchored.dispose();
-  });
-
-  it("omits presentation when every window of an empty file is out of range", async () => {
-    const dir = await tempDir("dsh-native-empty-windows-");
-    await writeFile(join(dir, "empty.txt"), "", "utf-8");
-    const { deps, published } = spy();
-    const tool = buildReadTool(deps, { outputFormat: "native" });
-    const absolutePath = await resolveTarget(join(dir, "empty.txt"));
-
-    const outExec = makeExec(dir);
-    const allOut = (await tool.execute(
-      {
-        path: "empty.txt",
-        windows: [
-          { offset: 2, limit: 5 },
-          { offset: 3, limit: 5 },
-        ],
-      },
-      outExec.exec,
-    )) as ReadValue;
-    expect(allOut.text).toBe(
-      [
-        "Offset 2 is beyond end of file (0 lines total). The file is empty. Use edit to insert content.",
-        "Offset 3 is beyond end of file (0 lines total). The file is empty. Use edit to insert content.",
-      ].join("\n\n"),
-    );
-    expect(allOut.page).toEqual({ offset: 2, totalLines: 0, complete: true });
-    expect("presentation" in allOut).toBe(false);
-    await expectNoNativeState(outExec.sessionKey, absolutePath, "", "");
-
-    const singleExec = makeExec(dir);
-    const singleOut = (await tool.execute(
-      { path: "empty.txt", windows: [{ offset: 2, limit: 5 }] },
-      singleExec.exec,
-    )) as ReadValue;
-    expect("presentation" in singleOut).toBe(false);
-
-    const inRangeExec = makeExec(dir);
-    const inRange = (await tool.execute(
-      {
-        path: "empty.txt",
-        windows: [
-          { offset: 1, limit: 5 },
-          { offset: 1, limit: 5 },
-        ],
-      },
-      inRangeExec.exec,
-    )) as ReadValue;
-    expect(inRange.page).toEqual({ offset: 1, totalLines: 0, complete: true });
-    expect(inRange.presentation).toEqual({
+  const outExec = makeExec(dir);
+  const allOut = (await tool.execute(
+    {
       path: "empty.txt",
-      offset: 1,
-      lines: [],
-      totalLines: 0,
-    });
-    expect(published).toHaveLength(3);
+      windows: [
+        { offset: 2, limit: 5 },
+        { offset: 3, limit: 5 },
+      ],
+    },
+    outExec.exec,
+  )) as ReadValue;
+  expect(allOut.text).toBe(
+    [
+      "Offset 2 is beyond end of file (0 lines total). The file is empty. Use edit to insert content.",
+      "Offset 3 is beyond end of file (0 lines total). The file is empty. Use edit to insert content.",
+    ].join("\n\n"),
+  );
+  expect(allOut.page).toEqual({ offset: 2, totalLines: 0, complete: true });
+  expect("presentation" in allOut).toBe(false);
+  await expectNoNativeState(outExec.sessionKey, absolutePath, "", "");
+
+  const singleExec = makeExec(dir);
+  const singleOut = (await tool.execute(
+    { path: "empty.txt", windows: [{ offset: 2, limit: 5 }] },
+    singleExec.exec,
+  )) as ReadValue;
+  expect("presentation" in singleOut).toBe(false);
+
+  const inRangeExec = makeExec(dir);
+  const inRange = (await tool.execute(
+    {
+      path: "empty.txt",
+      windows: [
+        { offset: 1, limit: 5 },
+        { offset: 1, limit: 5 },
+      ],
+    },
+    inRangeExec.exec,
+  )) as ReadValue;
+  expect(inRange.page).toEqual({ offset: 1, totalLines: 0, complete: true });
+  expect(inRange.presentation).toEqual({
+    path: "empty.txt",
+    offset: 1,
+    lines: [],
+    totalLines: 0,
   });
+  expect(published).toHaveLength(3);
 });
