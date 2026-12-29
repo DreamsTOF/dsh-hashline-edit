@@ -47,10 +47,10 @@ const TOOL_DESCRIPTION = readFileSync(join(PACKAGE_ROOT, 'prompts', 'msys-bash-t
 
 const BASH_PARAMETERS = {
   command: { type: 'string', description: 'Bash command to run in a fresh shell.' },
-  description: { type: 'string', description: 'Optional. Short active-voice summary of the command (5-10 words), shown in the UI and used as the background job label. Omit for throwaway commands.' },
+  description: { type: 'string', description: 'Optional label shown in the UI and used as the background job label.' },
   workdir: { type: 'string', description: 'Working directory; relative paths resolve against the session workspace.' },
-  timeoutMs: { type: 'number', description: 'Optional. Foreground await threshold in milliseconds (1000-600000, default promoteAfterMs). A command that outlives it keeps running as a background job and returns its jobId; pass run_in_background for long tasks.' },
-  run_in_background: { type: 'boolean', description: 'Start a long command without a process timeout. Keep jobId and continue other work. Expect a completion notice. Do not wait or poll immediately.' },
+  timeoutMs: { type: 'number', description: 'Optional foreground await threshold in ms (1000-600000). A command that outlives it keeps running as a background job and returns its jobId.' },
+  run_in_background: { type: 'boolean', description: 'Run without a process timeout. Keep the jobId, continue other work, and expect a completion notice — do not poll.' },
   sandbox_permissions: { type: 'string', description: 'Widen this call\'s sandbox mode for one invocation; requires justification and a user approval.' },
   justification: { type: 'string', description: 'Reason for the requested sandbox_permissions, shown in the approval prompt.' },
 }

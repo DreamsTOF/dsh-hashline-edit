@@ -72,18 +72,14 @@ const CAPTURE_BUDGET_MB = 8;
 
 /** The model-facing tool description. */
 const DESCRIPTION = [
-  "Search file contents with a ripgrep regular expression, executed by the `rg` on PATH (ripgrep's own config and ignore rules apply). Returns matching lines with line numbers, grouped by file.",
-  "This tool is `rg`: use it — not a shell `grep` or `rg` command — for file-content search. Matching defaults to ripgrep's smart case; `ignoreCase`, `fixedStrings` and `wordMatch` change how the pattern matches, and `hidden`/`noIgnore` widen which files are searched.",
-  "When the `read` switch is on, every matched line is served and leased: a direct call returns the shared `HASH│content` search page, and inside `run_code` each match carries its anchor in `hash`, so the following `edit` or `apply_patch` needs no separate `read`.",
-  "Expected states — no `rg` on PATH, a rejected pattern, an unreadable target, the 30 s budget — come back as text guidance, not as an error.",
+  "Search file contents with ripgrep (`rg` on PATH; its config and ignore rules apply). Returns matches grouped by file; with `read` on, matched lines are served and leased as `HASH│content` rows — each match carries its anchor in `hash`, so `edit`/`apply_patch` needs no separate `read`.",
+  "Use this tool, not a shell `grep`/`rg`, for file-content search. Smart case by default; `ignoreCase`, `fixedStrings`, `wordMatch` change matching; `hidden`/`noIgnore` widen the search. Unavailable `rg`, a rejected pattern, an unreadable target and the 30 s budget return text guidance, not errors.",
 ].join("\n\n");
 
 /** The model-facing tool description when the native output format serves no anchors. */
 const DESCRIPTION_NATIVE = [
-  "Search file contents with a ripgrep regular expression, executed by the `rg` on PATH (ripgrep's own config and ignore rules apply). Returns line-numbered text grouped by file: a `Found N matches` header, then each file path and its `Line N: content` rows.",
-  "This tool is `rg`: use it — not a shell `grep` or `rg` command — for file-content search. Matching defaults to ripgrep's smart case; `ignoreCase`, `fixedStrings` and `wordMatch` change how the pattern matches, and `hidden`/`noIgnore` widen which files are searched.",
-  "This output format serves no hash anchors and leases no rows, so matches cannot be targeted by `edit` anchors or `apply_patch` identity hunks: edit by text (`old_string`/`new_string` in `edit`, or a fragment hunk in `apply_patch`). Call `read` when you need surrounding context.",
-  "Expected states — no `rg` on PATH, a rejected pattern, an unreadable target, the 30 s budget — come back as text guidance, not as an error.",
+  "Search file contents with ripgrep (`rg` on PATH; its config and ignore rules apply). Returns line-numbered text grouped by file: a `Found N matches` header, then each path and its `Line N: content` rows. This format serves no anchors — edit by text (`old_string`/`new_string`, or a fragment hunk in `apply_patch`); call `read` for context.",
+  "Use this tool, not a shell `grep`/`rg`, for file-content search. Smart case by default; `ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`/`noIgnore` as named. Unavailable `rg`, a rejected pattern, an unreadable target and the 30 s budget return text guidance, not errors.",
 ].join("\n\n");
 
 /** The dsh parameter schema: the host grep's three arguments plus ripgrep's matching switches. */
