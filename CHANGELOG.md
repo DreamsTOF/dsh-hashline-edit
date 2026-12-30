@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.15.4] - 2026-12-29
+
+### Bug Fixes
+
+* **dsh:** rewrite every model-facing tool description and injected guideline as terse agent-facing contracts, cutting total prompt prose from 11,270 to 5,251 bytes (-53%): `edit` guidelines 1,441 -> 592, `apply_patch` 878 -> 433, `read` 845 -> 364, `rg` 528 -> 155, `msys_bash` description 326 -> 225. Parameter schema descriptions stay the single source of truth for flags and modes.
+
 ## [0.15.3] - 2026-12-29
 
 ### Bug Fixes
