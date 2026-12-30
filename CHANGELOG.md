@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.15.5] - 2026-12-29
+
+### Bug Fixes
+
+* **dsh:** strip post-call facts from model-facing prompts — only pre-call decision rules remain (e.g. `write` is one line: create or overwrite a UTF-8 file). Total prompt prose 5,251 -> 1,378 bytes (-74%; originally 22,414 in `prompts/` alone), with `msys_bash` at 57 bytes.
+
 ## [0.15.4] - 2026-12-29
 
 ### Bug Fixes
