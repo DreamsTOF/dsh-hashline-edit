@@ -1,1 +1,1 @@
-- rg: matches are served anchors — edit them directly without a separate `read`.
+- rg: use this tool, not shell `grep`/`rg`. Matches are served anchors (`HASH│content`, `hash` on each match in `run_code`) — edit them directly without a separate `read`.

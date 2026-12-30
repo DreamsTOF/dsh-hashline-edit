@@ -1,1 +1,1 @@
-- rg: edit matches with `old_string`/`new_string`.
+- rg: use this tool, not shell `grep`/`rg`; edit native matches with `old_string`/`new_string`.

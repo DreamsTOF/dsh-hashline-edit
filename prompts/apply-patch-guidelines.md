@@ -1,1 +1,2 @@
-- apply_patch: reuse served anchors (`@@<a>` / `@@<a>-<b>` + `+` lines); no re-read.
+- apply_patch: served ⇒ identity hunks only, reusing bare anchors (`@@<a>` / `@@<a>-<b>`) from any served view or rejection; a rejection serves current rows, so retry from those without `read`.
+- apply_patch: carry only changed `+` lines; a text match never licenses a fragment hunk on a served file.

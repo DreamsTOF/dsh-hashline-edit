@@ -1,1 +1,1 @@
-- edit: whole-file rewrites use `write`.
+- edit: keep `old_string` short and unique; `E_UNIQUE_MATCH` writes nothing. `read` the file when a follow-up edit needs current text.

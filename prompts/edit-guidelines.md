@@ -1,1 +1,2 @@
-- edit: `expand: "item"` replaces a whole syntax item; whole-file rewrites use `write`.
+- edit: reuse anchors from the latest served rows (`read`, `rg`, a shell view, or a rejection). Paste no served `HASH│` rows into `text` (use `text_ref`, or top-level `mode: "literal"` when reproducing lines intentionally).
+- edit: prefer `expand: "item"` over hand-written multi-line ranges for functions/classes/methods. `[W_SYNTAX]` means the edit landed with a parse error — fix the damaged line, don't repeat the call.

@@ -1,1 +1,1 @@
-Read UTF-8 text as `HASH│content` rows; the `{{HASH_LEN}}` chars before `│` are the anchor used by `edit`.
+Read UTF-8 text as `HASH│content` served rows: the anchor is the `{{HASH_LEN}}` chars left of `│`, and `edit`/`apply_patch` take it. `offset`/`limit` or up to 16 `windows` (`offset`/`limit`, `around_anchor` + `radius`). `mode: "verbatim"` = plain text without anchors; `mode: "folded"` = syntax skeleton (`HASH│opening`, `HASH1..HASH2│opening`, whole file, `foldDepth` 1-3, refuses `offset`/`limit`/`windows`).

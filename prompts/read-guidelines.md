@@ -1,1 +1,2 @@
-- read: reuse already-served `HASH│content` rows from `read`, `rg`, or shell views before calling `read` again.
+- read: omit `mode` when you may edit (serves anchors); reuse already-served `HASH│content` rows from `read`, `rg`, or shell views before calling `read` again.
+- read: keep `windows` ≤ 61 lines each (the tool widens to the enclosing syntax block); parallel `read` calls for different files. Folded rows marked `… (N lines) …` were not served — read that range before editing inside it.

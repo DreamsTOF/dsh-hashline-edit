@@ -1,1 +1,1 @@
-- apply_patch: unique byte-exact fragment hunks; whole-file rewrites use `write`.
+- apply_patch: include enough surrounding context to match exactly once; fix the reported patch line on rejection rather than re-reading the whole file.
