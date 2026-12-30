@@ -1,2 +1,1 @@
-- Whole files only: read before overwriting, create new files, or rewrite every line; partial changes go through `edit` on served rows.
-- Never paste `HASH│content` rows into `content` (refused as served hash echo). Returns a one-line success with no anchors — `read` when a follow-up `edit` needs anchors.
+- write: create or overwrite a file with UTF-8 text (whole-file only); returns no anchors.

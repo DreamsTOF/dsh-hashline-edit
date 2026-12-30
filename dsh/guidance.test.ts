@@ -92,7 +92,7 @@ describe("registerGuidanceSections (static bundled text)", () => {
     for (const name of ["tool:read", "tool:rg", "tool:write", "tool:apply_patch", "tool:edit"]) {
       const row = registered.find((section) => section.name === name);
       expect(row?.text).toBe(renderSectionDefault(name, "native"));
-      expect(row?.text).not.toBe(renderSectionDefault(name));
+      if (name !== "tool:write") expect(row?.text).not.toBe(renderSectionDefault(name));
     }
   });
 

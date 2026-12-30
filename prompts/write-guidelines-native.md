@@ -1,2 +1,1 @@
-- Whole files only: read before overwriting, create new files, or rewrite every line; partial changes go through `edit` (`old_string`/`new_string`) or `apply_patch` fragment hunks.
-- Returns a one-line success with no anchors — `read` the file when a follow-up edit needs current text.
+- write: create or overwrite a file with UTF-8 text (whole-file only); returns no anchors.
