@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.15.3] - 2026-12-29
+
+### Bug Fixes
+
+* **dsh:** collapse `write-guidelines.md` and its native variant to one line — `- write: create or overwrite a file with UTF-8 text (whole-file only); returns no anchors.` (643 -> 86 bytes). Exempt `tool:write` from the native/anchored text-difference pin in `dsh/guidance.test.ts`.
+
 ## [0.15.2] - 2026-12-29
 
 ### Bug Fixes
