@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.2] - 2026-12-29
+
+### Bug Fixes
+
+* **dsh:** cut the injected system-prompt guidelines by ~60% across all 10 `prompts/*-guidelines*.md` files (17,185 -> 7,001 bytes) — `apply_patch` 1,895 -> 878, `edit` 4,085 -> 1,441, `read` 2,143 -> 845, `rg` 1,286 -> 528, `write` 643 -> 311, and their native variants — while keeping the tool contracts and `- tool:` bullet prefixes. `msys_bash` tool description trimmed further (560 -> 326 bytes).
+* **dsh:** remove the remaining `apply_patch` section text pin in `dsh/tools/apply-patch-surface.test.ts`.
+
 ## [0.15.1] - 2026-12-29
 
 ### Bug Fixes
