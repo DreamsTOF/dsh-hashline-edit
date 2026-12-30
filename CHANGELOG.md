@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.15.6] - 2026-12-29
+
+### Bug Fixes
+
+* **dsh:** restore full tool manuals for complex operations (`edit`, `apply_patch`, `read`, `rg`) while keeping the simple `write` guideline to one line. Total prompt prose 1,378 -> 5,408 bytes: `edit.md` 108 -> 821 and `edit-guidelines.md` 88 -> 428 (payload semantics, `text_ref`, `indent`, `expand: "item"`, served-row reuse, `write` boundary), `apply_patch.md` 182 -> 760 and `apply-patch-guidelines.md` 85 -> 303 (identity vs fragment hunks, lifecycle ops), `read` 111 -> 419, `msys_bash` 57 -> 248. Post-call facts stay out; pre-call contracts are complete.
+
 ## [0.15.5] - 2026-12-29
 
 ### Bug Fixes
