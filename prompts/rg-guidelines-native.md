@@ -1,1 +1,1 @@
-- rg: use this tool for file-content search; native line-numbered output serves no anchors — edit with `old_string`/`new_string`.
+- rg: edit matches with `old_string`/`new_string`.

@@ -1,1 +1,1 @@
-Edit one text file: `file` + ordered `edits` items of `{ old_string, new_string }` (exact unique match; `""` deletes; `E_UNIQUE_MATCH` writes nothing). Anchored items work only with anchors already held this session. `write` for whole files.
+Edit one text file with ordered `{ old_string, new_string }` items.

@@ -1,1 +1,1 @@
-- edit: `{ old_string, new_string }` (exact unique match, `""` deletes); `E_UNIQUE_MATCH` writes nothing. Anchored items need anchors already held. `write` for whole files.
+- edit: whole-file rewrites use `write`.

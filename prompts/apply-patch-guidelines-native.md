@@ -1,1 +1,1 @@
-- apply_patch: native serves no anchors; use fragment hunks (`*** Begin Patch` / `*** Update File: <path>` / `@@` or `@@ <context>` / ` `, `-`, `+` lines / `*** End Patch`), unique byte-exact match. Lifecycle: `*** Add File:`, `*** Delete File:`, `*** Move to:`, `*** End of File`. Identity hunks and `*** Copy From:`/`*** Cut From:` need anchors already held. New file or full rewrite ⇒ `write`.
+- apply_patch: unique byte-exact fragment hunks; whole-file rewrites use `write`.

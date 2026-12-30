@@ -1,1 +1,1 @@
-Execute a bash command (`bash -c`) in MSYS2 Bash on Windows. Fresh shell; `workdir` instead of `cd`; long tasks use `run_in_background` and the completion notice. Sandbox denial is policy; guard delete paths with `${VAR:?}`.
+Run a bash command (`bash -c`) in MSYS2 Bash on Windows.

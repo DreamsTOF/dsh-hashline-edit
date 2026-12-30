@@ -1,1 +1,1 @@
-- read: omit `mode` to serve anchors (`HASH│content`); `verbatim` = plain text; `folded` = syntax skeleton (`HASH│opening`, `HASH1..HASH2│opening`, whole file). Batch up to 16 `windows` (`offset`/`limit` or `around_anchor`+`radius`, ≤ 61 lines each); parallel calls for multiple files. Reuse already-served rows; `HASH│` from a shell view is served too.
+- read: reuse already-served `HASH│content` rows from `read`, `rg`, or shell views before calling `read` again.

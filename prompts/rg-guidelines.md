@@ -1,1 +1,1 @@
-- rg: use this tool for file-content search. Served `HASH│content` matches (incl. `hash` on each match inside `run_code`) are directly usable by `edit`.
+- rg: matches are served anchors — edit them directly without a separate `read`.

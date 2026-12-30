@@ -1,1 +1,1 @@
-- read: native line-numbered pages serve no anchors — edit with `old_string`/`new_string` or an `apply_patch` fragment hunk. Batch up to 16 `windows`, continue cut pages at footer `offset`; `verbatim` = plain text, `folded` falls back to this page.
+- read: edit native lines with `old_string`/`new_string` or a fragment hunk.

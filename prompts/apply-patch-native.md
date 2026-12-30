@@ -1,1 +1,1 @@
-Change an existing file with `apply_patch` fragment hunks: `*** Begin Patch` / `*** Update File: <path>` / `@@` or `@@ <context>` / ` `, `-`, `+` lines / `*** End Patch` (unique byte-exact match). Lifecycle: `*** Add File:`, `*** Delete File:`, `*** Move to:`, `*** End of File`; identity hunks and `*** Copy From:`/`*** Cut From:` need anchors already held. New file or full rewrite ⇒ `write`. Pass the patch as `input`; one call is one transaction.
+Change an existing file with `apply_patch` fragment hunks. New file or full rewrite ⇒ `write`.

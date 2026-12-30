@@ -1,1 +1,1 @@
-- write: create or overwrite a file with UTF-8 text (whole-file only); returns no anchors.
+- write: create or overwrite a UTF-8 file.

@@ -1,1 +1,1 @@
-- apply_patch: `@@<a>` / `@@<a>-<b>` + `+` lines (empty body deletes) on served anchors (the `{{HASH_LEN}}` chars left of `│`, no space after `@@`), inside `*** Begin Patch` / `*** Update File: <path>` / `*** End Patch`. Served ⇒ identity hunks; unserved ⇒ fragment hunks (`@@` / `@@ <context>`, ` `/`-`/`+` body, unique byte-exact match). Reuse anchors from any served view or rejection; new file or full rewrite ⇒ `write`.
+- apply_patch: reuse served anchors (`@@<a>` / `@@<a>-<b>` + `+` lines); no re-read.
