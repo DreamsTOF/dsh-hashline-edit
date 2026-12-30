@@ -72,14 +72,12 @@ const CAPTURE_BUDGET_MB = 8;
 
 /** The model-facing tool description. */
 const DESCRIPTION = [
-  "Search file contents with ripgrep (`rg` on PATH; its config and ignore rules apply). Returns matches grouped by file; with `read` on, matched lines are served and leased as `HASH│content` rows — each match carries its anchor in `hash`, so `edit`/`apply_patch` needs no separate `read`.",
-  "Use this tool, not a shell `grep`/`rg`, for file-content search. Smart case by default; `ignoreCase`, `fixedStrings`, `wordMatch` change matching; `hidden`/`noIgnore` widen the search. Unavailable `rg`, a rejected pattern, an unreadable target and the 30 s budget return text guidance, not errors.",
+  "Search file contents with ripgrep (`rg` on PATH). Matches are served as `HASH│content` rows (`hash` on each match in `run_code`), so `edit` can use them directly — no separate `read`.",
 ].join("\n\n");
 
 /** The model-facing tool description when the native output format serves no anchors. */
 const DESCRIPTION_NATIVE = [
-  "Search file contents with ripgrep (`rg` on PATH; its config and ignore rules apply). Returns line-numbered text grouped by file: a `Found N matches` header, then each path and its `Line N: content` rows. This format serves no anchors — edit by text (`old_string`/`new_string`, or a fragment hunk in `apply_patch`); call `read` for context.",
-  "Use this tool, not a shell `grep`/`rg`, for file-content search. Smart case by default; `ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`/`noIgnore` as named. Unavailable `rg`, a rejected pattern, an unreadable target and the 30 s budget return text guidance, not errors.",
+  "Search file contents with ripgrep (`rg` on PATH). Native line-numbered output serves no anchors — edit with `old_string`/`new_string` or an `apply_patch` fragment hunk; call `read` for context.",
 ].join("\n\n");
 
 /** The dsh parameter schema: the host grep's three arguments plus ripgrep's matching switches. */

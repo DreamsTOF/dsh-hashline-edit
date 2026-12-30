@@ -1,3 +1,1 @@
-- rg: use this tool for file-content search (not shell `grep`/`rg` or the hidden built-in `grep`).
-- rg: with `read` on, matches are served and leased (`HASH│content` page, `hash` on each match inside `run_code`), so `edit` can use them directly.
-- rg: narrow with `path` and one `include` glob; smart case by default (`ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`, `noIgnore` adjust). Past 250 matches you get a count. Guidance text for missing `rg`, a bad pattern or the 30 s budget means narrow or fix, don't repeat.
+- rg: use this tool for file-content search. Served `HASH│content` matches (incl. `hash` on each match inside `run_code`) are directly usable by `edit`.

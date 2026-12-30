@@ -1,3 +1,1 @@
-- rg: use this tool for file-content search (not shell `grep`/`rg` or the hidden built-in `grep`).
-- rg: returns line-numbered text grouped by file and serves no anchors — edit with `old_string`/`new_string` (or call `read` for context).
-- rg: narrow with `path` and one `include` glob; smart case by default (`ignoreCase`, `fixedStrings`, `wordMatch`, `hidden`, `noIgnore` adjust). Past 250 matches you get a count. Guidance text for missing `rg`, a bad pattern or the 30 s budget means narrow or fix, don't repeat.
+- rg: use this tool for file-content search; native line-numbered output serves no anchors — edit with `old_string`/`new_string`.

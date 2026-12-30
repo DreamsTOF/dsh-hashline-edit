@@ -1,4 +1,1 @@
-- edit: primary item `{ old_string, new_string }` — `old_string` must occur exactly once (literal match, `new_string: ""` deletes); zero or multiple matches refuse with `E_UNIQUE_MATCH` and write nothing.
-- edit: one call targets one `file` — batch N changes as N ordered `edits` items; parallel calls for different files.
-- edit: native format serves no anchors; anchored items (`anchor_from` etc.) work only with anchors this session already holds (e.g. from a prior mutation result). Don't paste `HASH│content` unless it is literal file content (`E_SUSPICIOUS_TEXT` guards anchored `text`).
-- edit: a rejection writes nothing; success returns a diff with fresh anchors for changed lines. Full rewrite or new file: `write`.
+- edit: `{ old_string, new_string }` (exact unique match, `""` deletes); `E_UNIQUE_MATCH` writes nothing. Anchored items need anchors already held. `write` for whole files.

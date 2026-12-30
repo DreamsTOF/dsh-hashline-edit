@@ -1,3 +1,1 @@
-- read: returns native line-numbered pages (`N: content`); no anchors are served, so edit with `old_string`/`new_string` or an `apply_patch` fragment hunk.
-- read: batch up to 16 disjoint ranges in one `windows` call (`offset`/`limit` or `around_anchor`+`radius`), one `read` per file. A cut page continues at the footer `offset`.
-- read: `mode: "verbatim"` returns unnumbered text; `mode: "folded"` falls back to the native page with a note. UTF-8 text only (`E_UNSUPPORTED_FILE`).
+- read: native line-numbered pages serve no anchors — edit with `old_string`/`new_string` or an `apply_patch` fragment hunk. Batch up to 16 `windows`, continue cut pages at footer `offset`; `verbatim` = plain text, `folded` falls back to this page.

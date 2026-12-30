@@ -1,6 +1,1 @@
-- apply_patch: one call is one transaction; batch related changes and split only when an earlier result decides the next.
-- apply_patch: native format serves no anchors, so use fragment hunks: `*** Begin Patch` / `*** Update File: <path>` / `@@` (or `@@ <one context line>`) / body of ` ` context, `-` remove, `+` add / `*** End Patch`.
-- apply_patch: `@@ <context>` starts searching after that line's unique match; body matches byte-exactly and must be unique (`E_UNIQUE_MATCH` writes nothing) — include enough context to disambiguate.
-- apply_patch: lifecycle ops `*** Add File:`, `*** Delete File:`, `*** Move to:` and `*** End of File` (pin to EOF) share the transaction.
-- apply_patch: identity hunks (`@@<a>`/`@@<a>-<b>`) and `*** Copy From:`/`*** Cut From:` need anchors this session already holds; a successful patch returns fresh anchors.
-- apply_patch: a rejection writes nothing — fix the reported patch line and retry; a new file or full rewrite uses `write`.
+- apply_patch: native serves no anchors; use fragment hunks (`*** Begin Patch` / `*** Update File: <path>` / `@@` or `@@ <context>` / ` `, `-`, `+` lines / `*** End Patch`), unique byte-exact match. Lifecycle: `*** Add File:`, `*** Delete File:`, `*** Move to:`, `*** End of File`. Identity hunks and `*** Copy From:`/`*** Cut From:` need anchors already held. New file or full rewrite ⇒ `write`.
