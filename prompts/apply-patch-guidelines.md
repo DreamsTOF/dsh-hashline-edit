@@ -1,10 +1,6 @@
-- apply_patch: one call = one transaction; batch related changes and split only when an earlier RESULT decides the next.
-- apply_patch: an identity hunk is `@@<anchor>` or `@@<from>-<to>` followed by `+` lines; an empty body deletes every row of the span. Minimal shape: `*** Begin Patch` / `*** Update File: <path>` / `@@<anchor>` / `+<new line>` / `*** End Patch`.
-- apply_patch: an identity anchor is the `{{HASH_LEN}}` characters immediately left of `│` in a served row — never the whole row, never a leading display prefix; syntax is `@@` plus the anchor with no space between them.
-- apply_patch: served beats text — when this session served the file, an identity hunk is REQUIRED, not preferred; a fragment hunk is limited to a file or region this session never served, and a text match never licenses one.
-- apply_patch: anchors in hand mean no re-read — apply the identity hunk to the served rows instead of reading the file again; a rejection already serves the current rows back.
-- apply_patch: change only what the task changes — an identity hunk carries `+` lines for the edited region and no unchanged rows, so a small edit stays a small patch.
-- apply_patch: for a one-line or single-region change to a served file, one identity hunk is the whole call; do not switch to `write` because the file content is already in context.
-- apply_patch: hunks are validated against the pre-call file in order (overlapping ranges reject the batch); a fragment hunk must match exactly once — `E_UNIQUE_MATCH` writes nothing — while a stale or unknown anchor is rejected; both serve the current rows back.
-- apply_patch: a rejection writes nothing; retry from the served `HASH│content` rows without another `read`.
-- apply_patch: success returns fresh anchors for the changed lines; a patch carries only the changed rows, so a new file or an every-line rewrite stays with `write`.
+- apply_patch: one call is one transaction; batch related changes and split only when an earlier result decides the next.
+- apply_patch: an identity hunk is `@@<anchor>` or `@@<from>-<to>` plus `+` lines (empty body deletes the span): `*** Begin Patch` / `*** Update File: <path>` / `@@<anchor>` / `+<new line>` / `*** End Patch`.
+- apply_patch: the anchor is the `{{HASH_LEN}}` characters left of `│` in a served row (no space after `@@`); never paste `HASH│` into a hunk body.
+- apply_patch: when this session served the file, use identity hunks; fragment hunks (`@@` / `@@ <context>` with ` `/`-`/`+` body) are for regions never served and must match once.
+- apply_patch: reuse anchors you already have — a rejection returns the current rows, so retry from those without a `read`.
+- apply_patch: carry only the changed lines; a new file or a full rewrite uses `write`.

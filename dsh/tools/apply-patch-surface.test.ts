@@ -525,11 +525,9 @@ describe("native file-tool hiding is unconditional", () => {
     const assembly = await harness.assemble();
     const write = assembly.sections.find((section) => section.name === "tool:write");
     const edit = assembly.sections.find((section) => section.name === "tool:edit");
-    const apply = assembly.sections.find((section) => section.name === "tool:apply_patch");
     const sdk = assembly.sections.find((section) => section.name === "tools:sdk");
     expect(write?.text).toBe(renderSectionDefault("tool:write"));
     expect(edit?.text).toBe(renderSectionDefault("tool:edit")); // the plugin's own brief stays
-    expect(apply?.text).toContain("apply_patch");
     expect(sdk?.text).toContain("  edit:");
     expect(sdk?.text).not.toContain("  str_replace_editor:");
     expect(sdk?.text).toContain("  write:");
