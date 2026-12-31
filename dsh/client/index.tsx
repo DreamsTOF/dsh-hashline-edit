@@ -83,15 +83,15 @@ const en = {
     "Expose the single-file edit tool: N anchored range items in one call. It shares anchors, the store and the mutation queue with apply_patch.",
   swRg: "Search (system rg)",
   swRgHint:
-    "Expose the rg tool over the system ripgrep and hide the native grep. Its matches come back as hash rows, so edit/apply_patch can target them without a read.",
+    "Expose the rg tool over the system ripgrep and hide the native grep in both output formats. In `anchored` its matches come back as hash rows (so edit/apply_patch can target them without a read); in `native` it returns line-numbered text.",
   swWriteAutoRead: "Auto-read after write",
   swWriteAutoReadHint:
     "Append the written file's hash-anchored page to the built-in write result, so the next edit needs no read. Off by default: the write keeps its native one-line success.",
   groupFormat: "Output format",
   groupFormatHint:
-    "How every anchor-producing surface renders. `anchored`: rows carry `HASH│content` anchors and rg/shell views serve them; `native`: no anchors — read returns the native line-numbered page, and rg/shell/grep views pass through unanchored output.",
+    "How the plugin mounts its tools. `anchored`: the hashline read/edit/apply_patch/rg stack with `HASH│content` rows and hidden native editors; `native`: host pass-through — the host's own read/edit/apply_patch serve the model, and only the `rg` switch stays live (system rg still replaces the native grep and returns line-numbered text).",
   formatAnchored: "Anchored (`HASH│content`)",
-  formatNative: "Native (no anchors)",
+  formatNative: "Native (host tools + rg)",
   groupTools: "Hashline tools",
   groupToolsHint: "Toggle each tool live. Turning one off restores the host's own tool.",
   save: "Save",
@@ -115,15 +115,15 @@ const zh: Record<keyof typeof en, string> = {
     "启用单文件 edit 工具：一次调用提交 N 处锚定区间修改；与 apply_patch 共用锚点、存储与变更队列。",
   swRg: "搜索（系统 rg）",
   swRgHint:
-    "启用基于系统 ripgrep 的 rg 工具并隐藏原生 grep；命中的行直接返回哈希行，edit/apply_patch 无需再 read。",
+    "启用基于系统 ripgrep 的 rg 工具并在两种输出格式下隐藏原生 grep；anchored 下命中行返回哈希行，edit/apply_patch 无需再 read；native 下返回带行号的文本。",
   swWriteAutoRead: "写入后自动回读",
   swWriteAutoReadHint:
     "把写入文件的哈希页附在内置 write 结果后，下一次 edit 无需 read。默认关闭：write 保持原生单行成功结果。",
   groupFormat: "输出格式",
   groupFormatHint:
-    "所有产生锚点的输出的渲染方式。anchored：行带 `HASH│content` 锚点，rg/shell 视图提供锚点；native：不使用锚点——read 返回原生行号页，rg/shell/grep 视图透传无锚点输出。",
+    "插件的工具挂载方式。anchored：启用带锚点的 read/edit/apply_patch/rg 并遮蔽宿主编辑器；native：宿主原生 read/edit/apply_patch 服务模型，仅 rg 开关仍生效（系统 rg 仍取代原生 grep，返回带行号的文本）。",
   formatAnchored: "带锚点（`HASH│content`）",
-  formatNative: "原生格式（无锚点）",
+  formatNative: "纯原生（宿主工具 + rg）",
   groupTools: "Hashline 工具",
   groupToolsHint: "实时切换每个工具；关闭后恢复宿主自带工具。",
   save: "保存",
@@ -285,7 +285,7 @@ function RowForm(props: SettingsProps): ReactElement {
               <Switch
                 checked={draft[spec.key] === true}
                 label={t(spec.label)}
-                disabled={busy}
+                disabled={busy || (format === "native" && spec.key !== "rg")}
                 onChange={(checked) => toggle(spec.key, checked)}
               />
             </div>

@@ -27,8 +27,6 @@ import { loadLeases } from "../src/served-session/index.js";
 import { resolveTarget } from "../src/fs-write.js";
 import type { SandboxController, ToolDependencies } from "./contracts.js";
 import { createLocalFileIO } from "./fs.js";
-import type { ToolMetrics } from "./metrics/instrument.js";
-import type { OutputFormat } from "./output-format.js";
 import {
   GREP_INLINE_MAX_MATCHES,
   GREP_VIEW_MAX_INLINE_TOKENS,
@@ -81,11 +79,8 @@ function dependencies(): ToolDependencies {
   return { io: createLocalFileIO(), sandbox };
 }
 
-function hookDeps(
-  deps: ToolDependencies = dependencies(),
-  options?: { outputFormat?: OutputFormat },
-): ShellHookDeps {
-  return defaultShellHookDeps(deps, () => {}, options);
+function hookDeps(deps: ToolDependencies = dependencies()): ShellHookDeps {
+  return defaultShellHookDeps(deps, () => {});
 }
 
 interface ExecOptions {
@@ -517,70 +512,14 @@ describe("dsh grep view", () => {
     );
     expect(await readFile(file, "utf-8")).toBe("alpha\nBETA\n");
   });
-  it("passes grep and rg results through untouched in native format", async () => {
-    const dir = await tempDir();
-    const file = join(dir, "sample.ts");
-    await writeFile(file, "alpha\nbeta\n", "utf-8");
-    const events: string[] = [];
-    const metrics: unknown[] = [];
-    const observed: ToolDependencies = {
-      io: createLocalFileIO(),
-      sandbox,
-      observations: {
-        announceWrite: async (absolutePath: string) => {
-          events.push(`intent ${absolutePath}`);
-        },
-        publish: async (absolutePath: string) => {
-          events.push(`observed ${absolutePath}`);
-        },
-      } as unknown as NonNullable<ToolDependencies["observations"]>,
-      metrics: {
-        record(event) {
-          metrics.push(event);
-        },
-      } as ToolMetrics,
-    };
-    const nativeDeps = hookDeps(observed, { outputFormat: "native" });
-    const matches = matchesOf("sample.ts", ["alpha", "beta"]);
-
-    const sentinel: PostToolDecision = {
-      kind: "accept",
-      content: [
-        { type: "text", text: "Found 2 matches\n\nsample.ts\nLine 1: alpha\nLine 2: beta" },
-      ],
-    };
-    const grep = await runHook(
-      makeExec({ cwd: dir, name: "grep" }),
-      { matches },
-      nativeDeps,
-      false,
-      sentinel,
-    );
-    expect(grep.decision).toBe(sentinel);
-
-    const rgValue = { matches };
-    const rg = await runHook(
-      makeExec({ cwd: dir, name: "rg", parent: Symbol("run_code") }),
-      rgValue,
-      nativeDeps,
-    );
-    expect(rg.decision).toBe(rg.next);
-    expect(rgValue.matches).toEqual(matchesOf("sample.ts", ["alpha", "beta"]));
-    expect(rgValue.matches.every((match) => !("hash" in match))).toBe(true);
-
-    expect(await leaseAnchors(TEST_SESSION, file)).toEqual([]);
-    expect(events).toEqual([]);
-    expect(metrics).toEqual([]);
-  });
-
-  it("keeps serving anchored rows when the output format is explicitly anchored", async () => {
+  it("keeps serving anchored rows for a grep result through the default hook deps", async () => {
     const dir = await tempDir();
     const file = join(dir, "sample.ts");
     await writeFile(file, "alpha\nbeta\n", "utf-8");
     const { decision } = await runHook(
       makeExec({ cwd: dir, name: "grep" }),
       { matches: matchesOf("sample.ts", ["alpha", "beta"]) },
-      hookDeps(dependencies(), { outputFormat: "anchored" }),
+      hookDeps(dependencies()),
     );
     const text = contentText(decision);
     expect(text.split("\n")[0]).toBe(SEARCH_BANNER);

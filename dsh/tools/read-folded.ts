@@ -90,9 +90,7 @@ export type FoldedUnavailable =
   | SpanDecline["refusal"]
   | "provider_error"
   | "unanchored"
-  | "empty_file"
-  | "native_format";
-
+  | "empty_file";
 function badPayload(message: string): DomainError {
   return new DomainError("E_BAD_PAYLOAD", { message });
 }
@@ -279,20 +277,14 @@ const UNAVAILABLE_REASONS: Readonly<Partial<Record<FoldedUnavailable, string>>> 
   not_superset: "the parser gave no usable item",
   unanchored: "its items could not be anchored",
   empty_file: "the file has no lines",
-  native_format: "the output format is native (no anchors)",
 };
 
 /**
  * The one note row a folded read that fell open states first, so the model never mistakes the
  * page that follows for a skeleton.
  * @param reason - why folding was unavailable.
- * @param fallback - which page follows the note: the served page or the native read page.
  */
-export function foldedUnavailableNote(
-  reason: FoldedUnavailable,
-  fallback: "served" | "native" = "served",
-): string {
+export function foldedUnavailableNote(reason: FoldedUnavailable): string {
   const detail = UNAVAILABLE_REASONS[reason] ?? "its structure could not be derived";
-  const page = fallback === "native" ? "native read page" : "served page";
-  return `[Folded view unavailable: ${detail}. Showing the ${page} instead.]`;
+  return `[Folded view unavailable: ${detail}. Showing the served page instead.]`;
 }

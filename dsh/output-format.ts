@@ -1,9 +1,14 @@
 /**
- * The plugin's output format: how every anchor-producing surface renders.
+ * The plugin's output format: whether this plugin owns the anchor file surfaces at all.
  *
- * `anchored` (default) serves bare `HASH│content` rows and leases them. `native` serves no
- * anchors at all: `read` renders the host's native line-numbered page, the rg / shell / grep
- * views pass through their unanchored output, and `writeAutoRead` appends the native page.
+ * `anchored` (default) mounts the hashline stack: it shadows the host `read`, registers the
+ * `edit` / `apply_patch` / `rg` tools, hides the native editors and serves `HASH│content` rows.
+ * `native` hands the file editors to the host: the plugin registers none of `read` / `apply_patch`
+ * / `edit`, hides no native editor, injects no guidance for them and installs no write/shell
+ * hooks, so the host's own `read`, `write`, `edit` and `apply_patch` serve the model unchanged.
+ * `rg` is independent of this key: it registers in both formats when its switch is on, keeps
+ * the native `grep` hidden, and returns line-numbered text in `native`. The vendored
+ * `glob` / `msys_bash` bundle is independent of this key too.
  *
  * @module dsh-hashline-edit/output-format
  */

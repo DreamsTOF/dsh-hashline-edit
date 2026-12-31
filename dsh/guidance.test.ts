@@ -44,18 +44,18 @@ describe("compiled defaults", () => {
     }
   });
 
-  it("renders bullets only for every section in the native format too", () => {
-    for (const section of GUIDANCE_SECTIONS) {
-      const text = section.renderDefault("native");
-      expect(text.length).toBeGreaterThan(0);
-      expect(text.startsWith("- ")).toBe(true);
-      expect(text).not.toContain("\n\n");
+  it("renders every known section's compiled default", () => {
+    for (const name of ["tool:read", "tool:rg", "tool:write", "tool:apply_patch", "tool:edit"]) {
+      expect(renderSectionDefault(name).length).toBeGreaterThan(0);
     }
   });
 
-  it("defaults renderSectionDefault to the anchored guidance", () => {
-    for (const name of ["tool:read", "tool:rg", "tool:write", "tool:apply_patch", "tool:edit"]) {
-      expect(renderSectionDefault(name)).toBe(renderSectionDefault(name, "anchored"));
+  it("renders the native rg brief in native format and ignores the format for other sections", () => {
+    const nativeRg = renderSectionDefault("tool:rg", "native");
+    expect(nativeRg).not.toBe(renderSectionDefault("tool:rg"));
+    expect(nativeRg).toContain("old_string");
+    for (const name of ["tool:read", "tool:write", "tool:apply_patch", "tool:edit"]) {
+      expect(renderSectionDefault(name, "native")).toBe(renderSectionDefault(name));
     }
   });
 
@@ -80,34 +80,41 @@ describe("registerGuidanceSections (static bundled text)", () => {
     dispose();
   });
 
-  it("registers the native guidance text when outputFormat is native", () => {
+  it("registers every enabled section with its compiled anchored text", () => {
     const { registry, registered } = fakeRegistry();
     registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
       read: true,
       applyPatch: true,
       edit: true,
       rg: true,
-      outputFormat: "native",
     });
-    for (const name of ["tool:read", "tool:rg", "tool:write", "tool:apply_patch", "tool:edit"]) {
-      const row = registered.find((section) => section.name === name);
-      expect(row?.text).toBe(renderSectionDefault(name, "native"));
-      if (name !== "tool:write") expect(row?.text).not.toBe(renderSectionDefault(name));
+    for (const section of registered) {
+      expect(section.text).toBe(renderSectionDefault(section.name));
     }
   });
 
-  it("registers the anchored guidance text for the anchored format", () => {
+  it("registers nothing when every hashline tool is off", () => {
     const { registry, registered } = fakeRegistry();
     registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
-      read: true,
-      applyPatch: true,
-      edit: true,
-      rg: true,
-      outputFormat: "anchored",
+      read: false,
+      applyPatch: false,
+      edit: false,
+      rg: false,
     });
-    for (const section of registered) {
-      expect(section.text).toBe(renderSectionDefault(section.name, "anchored"));
-    }
+    expect(registered).toEqual([]);
+  });
+
+  it("registers only the native rg brief in native format", () => {
+    const { registry, registered } = fakeRegistry();
+    registerGuidanceSections(fakeRoot(), ctxWithSystemPrompt(registry), {
+      read: false,
+      applyPatch: false,
+      edit: false,
+      rg: true,
+      outputFormat: "native",
+    });
+    expect(registered.map((section) => section.name)).toEqual(["tool:rg"]);
+    expect(registered[0]?.text).toBe(renderSectionDefault("tool:rg", "native"));
   });
 
   it("honors the enabled toggles", () => {

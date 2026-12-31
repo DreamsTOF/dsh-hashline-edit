@@ -9,8 +9,6 @@
  *  - `tools/post-execute` re-reads a successful write and appends the anchored
  *    rows to the model-facing result, so the model holds fresh anchors without
  *    paying for a separate `read`.
- *    With `outputFormat: "native"` the auto-read instead appends the host's native
- *    whole-file page (under `NATIVE_AUTO_READ_HEADING`) and records no served state.
  *
  * Both run at the agent's scope, so they only ever see that agent's calls.
  * Infrastructure failures fail OPEN: a broken store or an unreadable file must
@@ -42,7 +40,7 @@ import type {
   ToolExecutionResult,
 } from "@deepseek-ai/dsh-tools";
 
-import { decodeNormText, decodeUtf8Strict, prepareFile } from "../src/file-content/index.js";
+import { decodeUtf8Strict, prepareFile } from "../src/file-content/index.js";
 import { resolveTarget } from "../src/fs-write.js";
 import { lineHashes } from "../src/hashline/hash-identity.js";
 import { toCwd } from "../src/paths.js";
@@ -57,14 +55,9 @@ import { snapshotHashFor, upsertSnapshotsFor } from "../src/snapshot-store/index
 import { SERVED_MAX_LINES } from "../src/constants.js";
 import { splitLines } from "../src/utils.js";
 import type { FileIO, FsObservationChannel } from "./contracts.js";
-import { DEFAULT_OUTPUT_FORMAT, type OutputFormat } from "./output-format.js";
-import { renderNativeReadPage } from "./tools/read-native.js";
 
 /** The heading the post-write auto-read appends to the write result. */
 export const AUTO_READ_HEADING = "--- Auto-read (hashline anchors) ---";
-
-/** The heading the post-write auto-read appends in the `native` output format. */
-export const NATIVE_AUTO_READ_HEADING = "--- Auto-read (native format) ---";
 
 /** The served evidence the guard compares a submitted write against. */
 export interface ServedSnapshot {
@@ -98,12 +91,6 @@ export interface WriteHookDeps {
    * success — so the whole-file page is never injected unasked.
    */
   readonly autoReadEnabled?: boolean;
-
-  /**
-   * The configured output format. `native` makes the auto-read append the host's native
-   * whole-file page (under {@link NATIVE_AUTO_READ_HEADING}) and record no served state.
-   */
-  readonly outputFormat?: OutputFormat;
 
   /** Host diagnostic sink; the hook must never throw through this. */
   warn(message: string): void;
@@ -266,15 +253,11 @@ export function createWriteHooks(deps: WriteHookDeps): WriteHooks {
           fresh: true,
           signal: exec.signal,
         });
-        // WHY: the native page carries no anchors, so it gets its own heading; the anchored
-        // WHY: page keeps the heading its resolvable anchors are documented under.
-        const heading =
-          deps.outputFormat === "native" ? NATIVE_AUTO_READ_HEADING : AUTO_READ_HEADING;
         return {
           kind: "accept",
           content: [
             ...(decision.content ?? result.content),
-            { type: "text", text: `\n\n${heading}\n${text}` },
+            { type: "text", text: `\n\n${AUTO_READ_HEADING}\n${text}` },
           ],
         };
       } catch (error) {
@@ -347,27 +330,6 @@ async function defaultAutoRead(
   return prepared.preview;
 }
 
-/**
- * The native-format auto-read: admit the written bytes exactly as the `read` tool does —
- * strict UTF-8, BOM stripped, CRLF→LF — and render the whole-file native page. That page
- * serves no anchors, so nothing is recorded: no snapshot, no lease, no epoch and no refusal
- * clear.
- */
-async function defaultNativeAutoRead(
-  io: FileIO,
-  rawPath: string,
-  cwd: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  const absolutePath = await resolveTarget(toCwd(rawPath, cwd));
-  const decoded = decodeUtf8Strict(await io.read(absolutePath, signal), rawPath);
-  const norm = await decodeNormText(rawPath, cwd, {
-    ...(signal === undefined ? {} : { signal }),
-    preloadedFile: { kind: "text", text: decoded },
-  });
-  return renderNativeReadPage(norm.absolutePath, norm.normalized, undefined).text;
-}
-
 /** Options for the write integration. The auto-read is opt-in: absent means off. */
 export interface WriteHookOptions {
   /**
@@ -375,8 +337,6 @@ export interface WriteHookOptions {
    * `read`. Off by default — the whole-file page is context the write call did not ask for.
    */
   readonly autoReadEnabled?: boolean;
-  /** The configured output format; `native` appends the host's native whole-file page instead. */
-  readonly outputFormat?: OutputFormat;
 }
 
 /** The production dependency set: the byte seam plus core served state, core read pipeline, local paths. */
@@ -386,7 +346,6 @@ export function defaultWriteHookDeps(
   observations?: FsObservationChannel,
   options: WriteHookOptions = {},
 ): WriteHookDeps {
-  const outputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
   return {
     async resolvePath(rawPath, cwd, signal) {
       signal?.throwIfAborted();
@@ -407,13 +366,10 @@ export function defaultWriteHookDeps(
       return { served, canonDigests };
     },
     autoRead(rawPath, cwd, sessionKey, signal) {
-      return outputFormat === "native"
-        ? defaultNativeAutoRead(io, rawPath, cwd, signal)
-        : defaultAutoRead(io, rawPath, cwd, sessionKey, signal);
+      return defaultAutoRead(io, rawPath, cwd, sessionKey, signal);
     },
     ...(observations === undefined ? {} : { observations }),
     ...(options.autoReadEnabled === true ? { autoReadEnabled: true } : {}),
-    outputFormat,
     warn,
   };
 }

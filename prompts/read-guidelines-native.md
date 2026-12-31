@@ -1,1 +1,0 @@
-- read: edit native lines with `old_string`/`new_string` in `edit` or a fragment hunk in `apply_patch`.

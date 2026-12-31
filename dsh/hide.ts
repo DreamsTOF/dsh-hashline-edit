@@ -29,10 +29,12 @@
  * @module dsh-hashline-edit/hide
  */
 /**
- * Native editor tools this bundle always hides while it is installed. Their
+ * Native editor tools this bundle hides in the `anchored` output format. Their
  * visibility never follows the plugin's own `applyPatch`/`edit` switches: those
  * switches only decide which replacement definitions this bundle registers.
- * The host's built-in `write` stays visible for whole-file rewrites.
+ * The `native` output format passes `hideNativeEditors: false`, so only the native
+ * `grep` is hidden there when the `rg` tool replaces it. The host's built-in
+ * `write` stays visible for whole-file rewrites.
  */
 const NATIVE_EDITORS: readonly string[] = ["apply_patch", "edit", "str_replace_editor"];
 
@@ -42,6 +44,12 @@ export interface NativeHideConfig {
   readonly toolNames: readonly string[];
   /** Extra global tool names to hide alongside the native set. */
   readonly hiddenToolNames?: readonly string[];
+  /**
+   * Whether the three native editor tools are hidden. Defaults to true; the `native`
+   * output format passes false so the native editors stay visible and only the `rg`
+   * lane's `grep` replacement is hidden.
+   */
+  readonly hideNativeEditors?: boolean;
   /**
    * The denial text for one hidden name when the default editor wording would be wrong.
    * The caller that configured the name is the only party that knows what replaces it;
@@ -66,16 +74,18 @@ function sanitizeHiddenToolNames(config: NativeHideConfig): string[] {
 }
 
 /**
- * The hidden tool names for one config snapshot: the three native editors are
- * always hidden, plus the configured extras (deduplicated, first occurrence
- * wins). A name this plugin registered itself is removed from the filtered view
- * — its scoped registration must survive — while the deny probe still masks the
- * inherited native definition of that same name.
+ * The hidden tool names for one config snapshot: the three native editors
+ * (unless the caller opts out with `hideNativeEditors: false`) plus the
+ * configured extras (deduplicated, first occurrence wins). A name this plugin
+ * registered itself is removed from the filtered view — its scoped registration
+ * must survive — while the deny probe still masks the inherited native definition
+ * of that same name.
  */
 function hiddenNames(config: NativeHideConfig): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
-  for (const name of [...NATIVE_EDITORS, ...sanitizeHiddenToolNames(config)]) {
+  const editors = config.hideNativeEditors === false ? [] : NATIVE_EDITORS;
+  for (const name of [...editors, ...sanitizeHiddenToolNames(config)]) {
     if (seen.has(name)) continue;
     seen.add(name);
     names.push(name);

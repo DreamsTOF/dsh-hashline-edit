@@ -4,11 +4,14 @@
  * On every `agent/created`, install the hashline tools on the AGENT's
  * own scope layer so they shadow the preset's built-in `read` for that
  * agent (nearest layer wins in dsh's tool registry) and unwind automatically
- * when the agent is disposed. The native `apply_patch`, `edit` and
- * `str_replace_editor` are hidden unconditionally while this plugin is installed;
- * the `applyPatch`/`edit` switches only decide which replacement definitions this
- * plugin registers, never the native hide state. The host's built-in `write` stays
- * visible and is integrated by the write hook.
+ * when the agent is disposed. In the default `anchored` output format the native
+ * `apply_patch`, `edit` and `str_replace_editor` are hidden and this plugin's own
+ * `read` / `apply_patch` / `edit` / `rg` tools replace them. The `native` output
+ * format is a host pass-through for the file editors: none of `read` / `apply_patch` /
+ * `edit` is registered, the native editors are not hidden, their guidance is not
+ * injected and no write/shell hooks are installed. The `rg` tool is format-independent:
+ * it registers in both formats whenever the `rg` switch is on and replaces the native
+ * `grep` (which stays hidden) in both.
  *
  * `inject` deliberately lists only `tools` and `systemPrompt`: the read-path
  * `ctx.fs` bridge is optional and resolved with `ctx.get`, so a minimal
@@ -141,10 +144,14 @@ export interface PluginConfig {
   msysAdapter?: boolean;
 
   /**
-   * How every anchor-producing surface renders. `anchored` (default) serves `HASH│content`
-   * rows and leases them; `native` serves no anchors — `read` returns the native
-   * line-numbered page, `rg` returns line-numbered text, the shell/grep views pass through,
-   * and `writeAutoRead` appends the native page.
+   * How the plugin mounts its anchor tools. `anchored` (default) owns the anchor file
+   * surfaces: the hashline `read` shadows the host read, `apply_patch` / `edit` are
+   * registered, the native editors are hidden, and `HASH│content` rows are served.
+   * `native` hands the file editors back to the host: no `read` / `apply_patch` / `edit`
+   * is registered, no native editor is hidden, no guidance for them is injected and no
+   * write/shell hook is installed; the `read`, `applyPatch`, `edit` and `writeAutoRead`
+   * switches are ignored. `rg` is independent of this key: it registers in both formats
+   * when the `rg` switch is on and always replaces the native `grep`.
    */
   outputFormat?: OutputFormat;
 }
@@ -216,6 +223,44 @@ export function resolveSwitches(config: PluginConfig = {}): ResolvedSwitches {
   };
 }
 
+/** The effective anchor surfaces: every anchored surface is off in the `native` format. */
+function anchoredSurfaces(switches: ResolvedSwitches): {
+  readonly read: boolean;
+  readonly applyPatch: boolean;
+  readonly edit: boolean;
+} {
+  const anchored = switches.outputFormat === "anchored";
+  return {
+    read: anchored && switches.read,
+    applyPatch: anchored && switches.applyPatch,
+    edit: anchored && switches.edit,
+  };
+}
+
+/**
+ * The effective guidance toggles. `rg` registers in both output formats; the read / write /
+ * apply_patch / edit sections exist only in `anchored`, and `tool:rg` picks its native
+ * brief from `outputFormat`.
+ */
+function guidanceToggles(
+  switches: ResolvedSwitches,
+  active: ReturnType<typeof anchoredSurfaces>,
+): {
+  readonly read: boolean;
+  readonly applyPatch: boolean;
+  readonly edit: boolean;
+  readonly rg: boolean;
+  readonly outputFormat: OutputFormat;
+} {
+  return {
+    read: active.read,
+    applyPatch: active.applyPatch,
+    edit: active.edit,
+    rg: switches.rg,
+    outputFormat: switches.outputFormat,
+  };
+}
+
 /** Resolve the standard scoped tools service, tolerating a service-proxy context. */
 function toolsOfAgent(agent: Agent): { register(definition: unknown): () => void } | undefined {
   const direct = (agent.ctx as { tools?: { register?: unknown } }).tools;
@@ -249,6 +294,9 @@ export function installAgentTools(
   config: PluginConfig = {},
 ): () => void {
   const switches = resolveSwitches(config);
+  const active = anchoredSurfaces(switches);
+  const anchored = switches.outputFormat === "anchored";
+  const toggles = guidanceToggles(switches, active);
   return agent.ctx.effect(() => {
     const agentTools = toolsOfAgent(agent);
     if (agentTools === undefined) {
@@ -276,35 +324,32 @@ export function installAgentTools(
     };
     const disposers: Array<() => void> = [];
     try {
-      if (switches.read) {
+      if (active.read) {
         // WHY: one read-expansion provider per agent install, so that agent's reads
         // WHY: share the provider's grammar handle cache and first-use fetch budget.
         const spanProvider = createDefaultReadSpanProvider(coreIo);
-        disposers.push(
-          agentTools.register(
-            buildReadTool(deps, { spanProvider, outputFormat: switches.outputFormat }),
-          ),
-        );
+        disposers.push(agentTools.register(buildReadTool(deps, { spanProvider })));
       }
       const registered: string[] = [];
-      if (switches.applyPatch) {
+      if (active.applyPatch) {
         const applyPatch = registerMutationTool(rootCtx, agent, deps, (toolDeps) =>
-          buildApplyPatchTool(toolDeps, { outputFormat: switches.outputFormat }),
+          buildApplyPatchTool(toolDeps),
         );
         if (applyPatch !== null) {
           registered.push(applyPatch.name);
           disposers.push(applyPatch.dispose);
         }
       }
-      if (switches.edit) {
+      if (active.edit) {
         const edit = registerMutationTool(rootCtx, agent, deps, (toolDeps) =>
-          buildEditTool(toolDeps, { outputFormat: switches.outputFormat }),
+          buildEditTool(toolDeps),
         );
         if (edit !== null) {
           registered.push(edit.name);
           disposers.push(edit.dispose);
         }
       }
+      // WHY: `rg` replaces the host's `grep` in both output formats; only its own switch gates it.
       if (switches.rg) {
         // WHY: a machine without `rg` must not lose the schema (the call itself returns install
         // WHY: guidance), and the ripgrep location is resolved per call so a PATH or `rgPath`
@@ -316,45 +361,49 @@ export function installAgentTools(
         const dispose = registerToolQuietly(rootCtx, agent, rg, "rg");
         if (dispose !== undefined) disposers.push(dispose);
       }
-      // WHY: the native editors are hidden unconditionally: the switches only choose
-      // WHY: this bundle's own registrations. The rg lane additionally replaces the
-      // WHY: native grep, which no same-name registration can shadow.
-      disposers.push(
-        registerNativeToolHiding(rootCtx, agent.ctx, {
-          toolNames: registered,
-          // WHY: the `rg` lane replaces the native search tool under a different name, which
-          // WHY: no same-name probe can mask.
-          hiddenToolNames: switches.rg ? ["grep"] : [],
-          // WHY: the native `grep` brief describes a tool this profile no longer has; the
-          // WHY: replacement carries its own `tool:rg` brief.
-          guidanceToClear: switches.rg ? ["tool:grep"] : [],
-          ...(switches.rg
-            ? {
-                denialText: (name: string) =>
-                  name === "grep"
-                    ? "`grep` is disabled in this profile: file-content search goes through the `rg` tool. Call `rg` — not a shell `grep` or `rg` command."
-                    : undefined,
-              }
-            : {}),
-        }),
-      );
-      disposers.push(registerGuidanceSections(rootCtx, agent.ctx, switches));
-      // WHY: `write` stays visible, so its hook follows the anchor consumers, not
-      // WHY: `read`: without it a served `HASH│` echo can be written back, and no
-      // WHY: fresh anchors or post-write `fs/observed` follow a successful write.
-      if (switches.read || switches.applyPatch || switches.edit) {
+      // WHY: in `anchored` the hide layer masks the native editors and, when `rg` is on,
+      // WHY: the native grep. In `native` the native editors stay visible (the host owns
+      // WHY: read/edit/apply_patch), but an enabled `rg` still replaces the native grep, so
+      // WHY: only the grep deny is installed there.
+      if (anchored || switches.rg) {
+        // WHY: the native editors are hidden only in anchored mode: the switches only choose
+        // WHY: this bundle's own registrations. The rg lane additionally replaces the native
+        // WHY: grep, which no same-name registration can shadow.
         disposers.push(
-          registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations, {
-            autoReadEnabled: switches.writeAutoRead,
-            outputFormat: switches.outputFormat,
+          registerNativeToolHiding(rootCtx, agent.ctx, {
+            toolNames: registered,
+            hideNativeEditors: anchored,
+            // WHY: the `rg` lane replaces the native search tool under a different name, which
+            // WHY: no same-name probe can mask.
+            hiddenToolNames: switches.rg ? ["grep"] : [],
+            // WHY: the native `grep` brief describes a tool this profile no longer has; the
+            // WHY: replacement carries its own `tool:rg` brief.
+            guidanceToClear: switches.rg ? ["tool:grep"] : [],
+            ...(switches.rg
+              ? {
+                  denialText: (name: string) =>
+                    name === "grep"
+                      ? "`grep` is disabled in this profile: file-content search goes through the `rg` tool. Call `rg` — not a shell `grep` or `rg` command."
+                      : undefined,
+                }
+              : {}),
           }),
         );
       }
-      if (switches.read) {
-        // WHY: the shell hook serves bash output through the read seam, so it follows `read`.
+      disposers.push(registerGuidanceSections(rootCtx, agent.ctx, toggles));
+      // WHY: `write` stays visible, so its hook follows the anchor consumers, not
+      // WHY: `read`: without it a served `HASH│` echo can be written back, and no
+      // WHY: fresh anchors or post-write `fs/observed` follow a successful write.
+      if (active.read || active.applyPatch || active.edit) {
         disposers.push(
-          registerShellHook(rootCtx, agent.ctx, deps, { outputFormat: switches.outputFormat }),
+          registerWriteHook(rootCtx, agent.ctx, io, bridge?.observations, {
+            autoReadEnabled: switches.writeAutoRead,
+          }),
         );
+      }
+      if (active.read) {
+        // WHY: the shell hook serves bash output through the read seam, so it follows `read`.
+        disposers.push(registerShellHook(rootCtx, agent.ctx, deps));
       }
       // WHY: registered last: the observer then sits closest to the tool body, so
       // WHY: its duration is the call itself rather than the hooks wrapped around it.
@@ -564,8 +613,14 @@ export function apply(rootCtx: Context, config: PluginConfig = {}): void {
     // WHY: the agent-scoped sections still own the live prompt.
     let refreshGuidance = (): void => {};
     if (hasSystemPrompt(rootCtx)) {
-      const installGuidance = (): (() => void) =>
-        registerGuidanceSections(rootCtx, rootCtx, resolveSwitches(config));
+      const installGuidance = (): (() => void) => {
+        const switches = resolveSwitches(config);
+        return registerGuidanceSections(
+          rootCtx,
+          rootCtx,
+          guidanceToggles(switches, anchoredSurfaces(switches)),
+        );
+      };
       let guidance = installGuidance();
       refreshGuidance = () => {
         guidance();

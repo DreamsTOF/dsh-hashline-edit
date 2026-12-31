@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Features
+
+* **dsh:** `outputFormat: "native"` now hands the file editors back to the host: the plugin registers none of `read`, `edit` or `apply_patch`, hides no native editor, injects no guidance for them and installs no write/shell hooks, so the host's own `read` / `write` / `edit` / `apply_patch` serve the model unchanged and the `read` / `applyPatch` / `edit` / `writeAutoRead` switches are ignored. `rg` is unaffected: it registers in both output formats (its switch is the only gate), keeps the native `grep` hidden, and returns unanchored line-numbered text with `prompts/rg-guidelines-native.md` in `native`. `anchored` is unchanged. The `*-native.md` prompts for read/edit/apply_patch/write, `dsh/tools/read-native.ts` and the `outputFormat` branches of the read/edit/apply_patch builders, the write hook and the shell hook are removed; the settings-card switches are disabled in `native` except `rg`, and the card labels read `Native (host tools + rg)` / `纯原生（宿主工具 + rg）` ([ADR-0039](docs/adr/0039-native-mode-pure-host-passthrough.md)).
+
 ## [0.15.6] - 2026-12-29
 
 ### Bug Fixes

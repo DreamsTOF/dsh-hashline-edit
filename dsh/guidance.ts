@@ -27,7 +27,7 @@ export interface GuidanceSection {
   readonly defaultOrder: number;
   /** The `systemPrompt.getSectionOrder` slot this section shadows, when one exists. */
   readonly orderName?: "TOOL_READ" | "TOOL_WRITE" | "TOOL_EDIT" | "TOOL_APPLY_PATCH" | "TOOL_GREP";
-  /** The compiled default text for the given output format (anchored when omitted). */
+  /** The compiled default text; `format` selects the native wording for `tool:rg`. */
   renderDefault(format?: OutputFormat): string;
 }
 
@@ -47,15 +47,7 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
     name: "tool:read",
     defaultOrder: 1100,
     orderName: "TOOL_READ",
-    renderDefault: (format) =>
-      guidanceText(
-        "",
-        loadGuide(
-          format === "native"
-            ? "../prompts/read-guidelines-native.md"
-            : "../prompts/read-guidelines.md",
-        ),
-      ),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/read-guidelines.md")),
   },
   {
     name: "tool:rg",
@@ -76,43 +68,19 @@ export const GUIDANCE_SECTIONS: readonly GuidanceSection[] = [
     name: "tool:write",
     defaultOrder: 1300,
     orderName: "TOOL_WRITE",
-    renderDefault: (format) =>
-      guidanceText(
-        "",
-        loadGuide(
-          format === "native"
-            ? "../prompts/write-guidelines-native.md"
-            : "../prompts/write-guidelines.md",
-        ),
-      ),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/write-guidelines.md")),
   },
   {
     name: "tool:apply_patch",
     defaultOrder: 1350,
     orderName: "TOOL_APPLY_PATCH",
-    renderDefault: (format) =>
-      guidanceText(
-        "",
-        loadGuide(
-          format === "native"
-            ? "../prompts/apply-patch-guidelines-native.md"
-            : "../prompts/apply-patch-guidelines.md",
-        ),
-      ),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/apply-patch-guidelines.md")),
   },
   {
     name: "tool:edit",
     defaultOrder: 1360,
     orderName: "TOOL_EDIT",
-    renderDefault: (format) =>
-      guidanceText(
-        "",
-        loadGuide(
-          format === "native"
-            ? "../prompts/edit-guidelines-native.md"
-            : "../prompts/edit-guidelines.md",
-        ),
-      ),
+    renderDefault: () => guidanceText("", loadGuide("../prompts/edit-guidelines.md")),
   },
 ];
 
@@ -173,7 +141,7 @@ export interface GuidanceToggles {
   readonly edit: boolean;
   /** Whether the system-`rg` search tool registered; absent keeps its section dark. */
   readonly rg?: boolean;
-  /** The output format the tools serve; absent keeps the anchored guidance. */
+  /** The output format; `tool:rg` renders its native brief in `native`. */
   readonly outputFormat?: OutputFormat;
 }
 

@@ -1,1 +1,0 @@
-Read UTF-8 text as a native line-numbered page (`N: content`, 2000 lines / 50 KB): no anchors are served. `offset`/`limit` or up to 16 `windows`. `mode: "verbatim"` = plain text; `mode: "folded"` falls back to this page with a note. Continue a cut page at the footer `offset`.

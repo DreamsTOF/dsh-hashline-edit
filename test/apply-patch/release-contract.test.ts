@@ -60,20 +60,14 @@ describe("apply_patch release contract — spec §10 items 8–10", () => {
     expect(pkg.files ?? []).toContain("prompts");
     for (const name of [
       "read-description.md",
-      "read-description-native.md",
       "read-guidelines.md",
-      "read-guidelines-native.md",
       "apply-patch.md",
-      "apply-patch-native.md",
       "apply-patch-guidelines.md",
-      "apply-patch-guidelines-native.md",
       "edit.md",
-      "edit-native.md",
       "edit-guidelines.md",
-      "edit-guidelines-native.md",
+      "rg-guidelines.md",
       "rg-guidelines-native.md",
       "write-guidelines.md",
-      "write-guidelines-native.md",
     ]) {
       expect(await pathExists(join(repoRoot, "prompts", name)), `prompts/${name} must ship`).toBe(
         true,

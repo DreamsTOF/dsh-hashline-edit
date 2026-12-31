@@ -21,7 +21,6 @@ import type { FileDiff, ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { DomainError } from "../../src/domain-errors.js";
 import { attributePayloadSubject } from "../../src/error-envelope.js";
 import { loadP } from "../../src/prompts.js";
-import { DEFAULT_OUTPUT_FORMAT, type OutputFormat } from "../output-format.js";
 import { HASH_CLASS } from "../../src/hashline/alphabet.js";
 import { APPLY_PATCH_TOOL_NAME, createApplyPatchTool } from "../../src/apply-patch/tool.js";
 import type { ApplyPatchTool } from "../../src/apply-patch/tool.js";
@@ -37,14 +36,7 @@ import { toDshToolError } from "./errors.js";
 import { HASHLINE_RESULT_OUTPUT, toCanonicalValue, type ToolResultOutput } from "./output.js";
 
 /** The model-facing description; the prompt source is `prompts/apply-patch.md`, read at load time. */
-const APPLY_PATCH_DESCRIPTIONS: Record<OutputFormat, string> = {
-  anchored: loadP("../prompts/apply-patch.md"),
-  native: loadP("../prompts/apply-patch-native.md"),
-};
-
-/** The native input help: fragment hunks are primary, anchored hunks need anchors already held. */
-const APPLY_PATCH_NATIVE_INPUT_DESCRIPTION =
-  "Patch text: start with *** Begin Patch and end with *** End Patch. `*** Update File: path`, optionally `*** Move to: path`, with fragment hunks matched by text: `@@` starts the search at the file start, `@@ <context>` moves it after that line, and body lines are prefixed space/+/- (byte-exact, must match once). `*** Add File: path` with + lines; `*** Delete File: path` deletes; `*** End of File` pins a hunk to the file end. Identity hunks (`@@<a>` / `@@<a>-<b>`) and `*** Copy From:` / `*** Cut From:` need anchors this session already holds; native output format serves none. Paths are workspace-relative or absolute.";
+const APPLY_PATCH_DESCRIPTION = loadP("../prompts/apply-patch.md");
 
 /** The dsh parameter schema: one raw patch string, plus the sandbox host's escalation fields. */
 const APPLY_PATCH_PARAMETERS = {
@@ -162,11 +154,6 @@ const APPLY_PATCH_OUTPUT = {
 export interface ApplyPatchToolOptions {
   /** Test seam: build the use case without touching the real engine/store. */
   readonly create?: () => ApplyPatchTool;
-  /**
-   * The configured output format. `native` selects the plain-text fragment-hunk description
-   * and input help; absent keeps the shipped `anchored` contract.
-   */
-  readonly outputFormat?: OutputFormat;
 }
 
 /**
@@ -184,7 +171,6 @@ export function buildApplyPatchTool(
   deps: ToolDependencies,
   options: ApplyPatchToolOptions = {},
 ): ToolDefinition {
-  const outputFormat = options.outputFormat ?? DEFAULT_OUTPUT_FORMAT;
   const sandboxFields = deps.sandbox.escalationModes.length > 0 ? deps.sandbox.schemaFields() : {};
   let tool: ApplyPatchTool | undefined;
   const useCase = (): ApplyPatchTool => {
@@ -194,17 +180,9 @@ export function buildApplyPatchTool(
 
   return defineTool({
     name: APPLY_PATCH_TOOL_NAME,
-    description: APPLY_PATCH_DESCRIPTIONS[outputFormat],
+    description: APPLY_PATCH_DESCRIPTION,
     parameters: {
       ...APPLY_PATCH_PARAMETERS,
-      ...(outputFormat === "native"
-        ? {
-            input: {
-              ...APPLY_PATCH_PARAMETERS.input,
-              description: APPLY_PATCH_NATIVE_INPUT_DESCRIPTION,
-            },
-          }
-        : {}),
       ...sandboxFields,
     },
     output: APPLY_PATCH_OUTPUT,

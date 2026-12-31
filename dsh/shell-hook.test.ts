@@ -22,13 +22,9 @@ import type {
   ToolRunContext,
 } from "@deepseek-ai/dsh-tools";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveTarget } from "../src/fs-write.js";
 import { initHasher } from "../src/hashline/hash-identity.js";
-import { loadHashStore, shutdownHashStore } from "../src/hash-store.js";
-import { loadLeases } from "../src/served-session/index.js";
+import { shutdownHashStore } from "../src/hash-store.js";
 import type { SandboxController, ToolDependencies } from "./contracts.js";
-import type { ToolMetrics } from "./metrics/instrument.js";
-import type { OutputFormat } from "./output-format.js";
 import { createLocalFileIO } from "./fs.js";
 import {
   createShellHooks,
@@ -74,11 +70,8 @@ function dependencies(): ToolDependencies {
   return { io: createLocalFileIO(), sandbox };
 }
 
-function hookDeps(
-  deps: ToolDependencies = dependencies(),
-  options?: { outputFormat?: OutputFormat },
-): ShellHookDeps {
-  return defaultShellHookDeps(deps, () => {}, options);
+function hookDeps(deps: ToolDependencies = dependencies()): ShellHookDeps {
+  return defaultShellHookDeps(deps, () => {});
 }
 
 /**
@@ -96,42 +89,6 @@ function observingDependencies(): { deps: ToolDependencies; events: string[] } {
     },
   } as unknown as NonNullable<ToolDependencies["observations"]>;
   return { deps: { io: createLocalFileIO(), sandbox, observations }, events };
-}
-
-/** Every served lease this session holds for one file, sorted. */
-async function leaseAnchors(sessionKey: string, file: string): Promise<string[]> {
-  const store = await loadHashStore();
-  return loadLeases(store, sessionKey, await resolveTarget(file))
-    .map((lease) => lease.anchor)
-    .sort();
-}
-
-/** A dependency set that records observations and metrics, for native pass-through checks. */
-function spiedDependencies(): {
-  deps: ToolDependencies;
-  events: string[];
-  metrics: unknown[];
-} {
-  const events: string[] = [];
-  const metrics: unknown[] = [];
-  const observations = {
-    announceWrite: async (absolutePath: string): Promise<void> => {
-      events.push(`intent ${absolutePath}`);
-    },
-    publish: async (absolutePath: string): Promise<void> => {
-      events.push(`observed ${absolutePath}`);
-    },
-  } as unknown as NonNullable<ToolDependencies["observations"]>;
-  const recorder: ToolMetrics = {
-    record(event) {
-      metrics.push(event);
-    },
-  };
-  return {
-    deps: { io: createLocalFileIO(), sandbox, observations, metrics: recorder },
-    events,
-    metrics,
-  };
 }
 
 /** Serve one file's rows through the shell hook, returning its bare anchors in file order. */
@@ -458,130 +415,5 @@ describe("dsh shell hook", () => {
       `observed ${join(dir, "a.ts")}`,
       `observed ${join(dir, "b.ts")}`,
     ]);
-  });
-  it("passes pwsh and bash file views through untouched in native format", async () => {
-    const dir = await tempDir();
-    const file = join(dir, "sample.ts");
-    await writeFile(file, "aaa\nbbb\nccc\n", "utf-8");
-    const { deps, events, metrics } = spiedDependencies();
-    const nativeDeps = hookDeps(deps, { outputFormat: "native" });
-
-    const pwshValue = {
-      foreground: {
-        stdout: { text: "aaa\r\nbbb\r\nccc\r\n", truncated: false },
-        stderr: { text: "", truncated: false },
-        exitCode: 0,
-      },
-    };
-    const pwsh = await runHook(
-      makeExec({ cwd: dir, command: "Get-Content sample.ts" }),
-      pwshValue,
-      nativeDeps,
-    );
-    expect(pwsh.decision).toBe(pwsh.next);
-    expect(pwshValue.foreground.stdout.text).toBe("aaa\r\nbbb\r\nccc\r\n");
-
-    const bashValue = {
-      kind: "foreground",
-      exitCode: 0,
-      stdout: { text: "aaa\nbbb\nccc\n", truncated: false },
-      stderr: { text: "", truncated: false },
-    };
-    const bash = await runHook(
-      makeExec({ cwd: dir, name: "bash", command: "cat sample.ts" }),
-      bashValue,
-      nativeDeps,
-    );
-    expect(bash.decision).toBe(bash.next);
-    expect(bashValue.stdout.text).toBe("aaa\nbbb\nccc\n");
-
-    expect(await leaseAnchors(TEST_SESSION, file)).toEqual([]);
-    expect(events).toEqual([]);
-    expect(metrics).toEqual([]);
-  });
-
-  it("passes grep and rg match results through untouched in native format", async () => {
-    const dir = await tempDir();
-    const file = join(dir, "sample.ts");
-    await writeFile(file, "alpha\nbeta\n", "utf-8");
-    const { deps, events, metrics } = spiedDependencies();
-    const nativeDeps = hookDeps(deps, { outputFormat: "native" });
-    const matches = [
-      { path: "sample.ts", lineNumber: 1, line: "alpha" },
-      { path: "sample.ts", lineNumber: 2, line: "beta" },
-    ];
-
-    const sentinel: PostToolDecision = {
-      kind: "accept",
-      content: [
-        { type: "text", text: "Found 2 matches\n\nsample.ts\nLine 1: alpha\nLine 2: beta" },
-      ],
-    };
-    const grep = await runHook(
-      makeExec({ cwd: dir, name: "grep" }),
-      { matches },
-      nativeDeps,
-      false,
-      sentinel,
-    );
-    expect(grep.decision).toBe(sentinel);
-
-    const rgValue = { matches };
-    const rg = await runHook(
-      makeExec({ cwd: dir, name: "rg", parent: Symbol("run_code") }),
-      rgValue,
-      nativeDeps,
-    );
-    expect(rg.decision).toBe(rg.next);
-    expect(rgValue.matches).toEqual([
-      { path: "sample.ts", lineNumber: 1, line: "alpha" },
-      { path: "sample.ts", lineNumber: 2, line: "beta" },
-    ]);
-    expect(rgValue.matches.every((match) => !("hash" in match))).toBe(true);
-
-    expect(await leaseAnchors(TEST_SESSION, file)).toEqual([]);
-    expect(events).toEqual([]);
-    expect(metrics).toEqual([]);
-  });
-
-  it("forwards the native option through defaultShellHookDeps and registerShellHook", async () => {
-    const dir = await tempDir();
-    const file = join(dir, "sample.ts");
-    await writeFile(file, "alpha\nbeta\n", "utf-8");
-    const { deps, events, metrics } = spiedDependencies();
-
-    expect(defaultShellHookDeps(deps, () => {}).outputFormat).toBeUndefined();
-    expect(defaultShellHookDeps(deps, () => {}, { outputFormat: "native" }).outputFormat).toBe(
-      "native",
-    );
-
-    const handlers = new Map<string, unknown>();
-    const agentCtx = {
-      on(event: string, handler: unknown): () => void {
-        handlers.set(event, handler);
-        return () => {
-          handlers.delete(event);
-        };
-      },
-    } as unknown as Context;
-    const rootCtx = { logger: { warn: () => {} } } as unknown as Context;
-    const dispose = registerShellHook(rootCtx, agentCtx, deps, { outputFormat: "native" });
-    const handler = handlers.get("tools/post-execute") as (
-      exec: ToolRunContext,
-      result: Readonly<ToolExecutionResult>,
-      next: () => Promise<PostToolDecision>,
-    ) => Promise<PostToolDecision>;
-    const next: PostToolDecision = { kind: "accept" };
-    const decision = await handler(
-      makeExec({ cwd: dir, name: "grep" }),
-      makeResult({ matches: [{ path: "sample.ts", lineNumber: 1, line: "alpha" }] }),
-      async () => next,
-    );
-    expect(decision).toBe(next);
-    expect(await leaseAnchors(TEST_SESSION, file)).toEqual([]);
-    expect(events).toEqual([]);
-    expect(metrics).toEqual([]);
-    dispose();
-    expect(handlers.size).toBe(0);
   });
 });
