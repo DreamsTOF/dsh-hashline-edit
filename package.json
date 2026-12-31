@@ -1,6 +1,6 @@
 {
   "name": "dsh-hashline-edit",
-  "version": "0.15.6",
+  "version": "0.16.0",
   "description": "All-in-one DeepSeek Harness (dsh) tool bundle: hash-anchored read/apply_patch/edit plus vendored glob/glob_result/msys_bash and program-output denoise with failure-first shell excerpts. Every line gets a stable 3- or 4-char hash; served rows are bare `HASH│content`.",
   "keywords": [
     "anchors",
